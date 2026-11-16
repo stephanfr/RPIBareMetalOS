@@ -8,9 +8,9 @@
 # expected output for each command, then halts cleanly.
 #
 # Runs the suite twice for the requested machine -- the default (relaxed)
-# alignment policy with stage-2's device allow-list enforced, then
-# strict_align=1 with the allow-list in audit mode -- so regressions in either
-# are caught.
+# alignment policy with stage-2's device allow-list enforced and the SD card at
+# high speed, then strict_align=1 with the allow-list in audit mode and the SD
+# card at default speed (sd_speed=default) -- so regressions in either are caught.
 # The kernel has a single memory model, so the command line does not name
 # one. Board selection in the OS is runtime (MIDR_EL1
 # PARTNUM), so the same kernel8.img and sd.img serve every machine.
@@ -35,6 +35,9 @@ from qemu_machines import cpu_flags
 
 
 PROMPT = '> '
+
+# Where QEMU's generic loader puts the device tree: below both machines' VideoCore memory, clear of the kernel
+DTB_ADDRESS = 0x30000000
 
 
 def hypervisor_abi() -> str:
@@ -97,8 +100,12 @@ def case4_result_ok(output: str) -> bool:
 def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         machine: str = 'raspi3b',
         memory: str = '',
-        extra_cmdline: str = '') -> int:
+        extra_cmdline: str = '',
+        dtb: str = '') -> int:
     audit = 'stage2=audit' in extra_cmdline
+    # QEMU loads the supervisor's ELF over the word the firmware would fill, so the address goes on the command line
+    if dtb:
+        extra_cmdline += f' devicetree={DTB_ADDRESS:#x}'
     cmd = (
         f'{qemu} -M {machine}'
         f'{cpu_flags(machine)}'
@@ -106,6 +113,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         f' -kernel {armstub}'
         f' -device loader,file={kernel},addr=0x80000,force-raw=on'
         f' -device loader,file={hypervisor},addr=0x40000,force-raw=on'
+        f'{f" -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on" if dtb else ""}'
         f' -drive file={sdimage},if=sd,format=raw'
         f' -serial stdio'
         f' -display none'
@@ -153,6 +161,22 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               'HYP S2: VideoCore memory 0x',
               'Stage-2 lockdown done', *(['Stage-2 AUDIT mode'] if audit else []))
 
+        # The device tree: the board's, from the generic loader, or none at all
+        if dtb:
+            check('boot', boot_output, f'Device tree: {os.path.getsize(dtb)} bytes from {DTB_ADDRESS:#x}')
+            output = send_command('show devicetree')
+            check('show devicetree', output, f'/ ({os.path.getsize(dtb)} bytes', 'model = "Raspberry Pi', 'cpus/', 'aliases/')
+            output = send_command('show devicetree serial0')
+            check('show devicetree', output, 'compatible = "', 'reg = <0x')
+            output = send_command('show devicetree /cpus/cpu')
+            check('show devicetree', output, 'device_type = "cpu"')
+            output = send_command('show devicetree /no/such/node')
+            check('show devicetree', output, 'No node /no/such/node')
+        else:
+            check('boot', boot_output, 'Device tree at 0: none passed by the firmware')
+            output = send_command('show devicetree')
+            check('show devicetree', output, 'No device tree: none passed by the firmware')
+
         # list filesystems
         output = send_command('list filesystems')
         check('list filesystems', output, 'Filesystem:')
@@ -187,7 +211,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                   'stage-2 allow-list in AUDIT mode' if audit else 'stage-2 allow-list enforced')
             check(label, output, 'PASS: stage2 test', 'reason=firmware', 'reason=videocore', 'framebuffer: 2 buffer(s)', 'reason=hypervisor', 'reason=pool',
                   'HYP S2 FAULT core=', ' el=0 write ipa=0x7F000', 'reason=mediated refused',
-                  'reason=mediated device-fault', 'reason=mediated not-emulable', 'case 17: mediated echo OK', 'mediated access: ',
+                  'reason=mediated device-fault', 'reason=mediated not-emulable', 'case 17: mediated echo OK', 'mediated access: ', 'device transfer: ',
                   'SD read through EL2: ',
                   'ipa=0x' + ('3F00B898' if machine == 'raspi3b' else 'FE00B898') + ' ')
             if 'case 16: NOT KILLED' in output:
@@ -216,6 +240,112 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               'sd-card: a read failed when its driver was killed', 'sd-card OK',
               *(['case 18: device interrupts OK', 'hw-rng OK'] if machine == 'raspi3b'
                 else ['hw-rng: no hardware RNG']))
+
+        # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
+        # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
+        # and the driver restarted.  Then the IPv4 stack over it: ARP, pings out and in, an ICMP error, a silent
+        # neighbour, a lost ARP request, malformed frames, a burst, and a driver restart while configured.  Then a DHCP
+        # lease after a lost DISCOVER, DNS lookups, cached and lost, UDP echoes, a renewal, a NAK and the release.
+        output = send_command('test net', timeout=300)
+        # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
+        blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
+        blast_datagrams, blast_full = (int(blast.group(1)), int(blast.group(2))) if blast else (0, 0)
+        check('test net', output, 'PASS: net test', 'echo: 10000 frames echoed intact',
+              '10000 generated frames received in sequence', 'link down and up through status posts',
+              'killed mid-burst', 'after the kill: 100 frames echoed intact',
+              'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
+              'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
+              'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 no ARP reply',
+              'ping after a lost ARP request: 1 of 1 replied', 'pinged by the test NIC: 10 of 10 answered',
+              'malformed IP, ICMP and ARP: each counted and ignored', 'ping burst: 200 of 200 replied', 'all reached the driver',
+              'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
+              'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'ping over the lease: 3 of 3 replied',
+              'nslookup peer.tnic: 10.0.2.2, then from the cache',
+              'nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused', 'ping peer.tnic: 3 of 3 replied',
+              'udp echo: 20 of 20 datagrams back intact; a silent port timed out', 'dhcp: the lease renewed, its address kept',
+              'dhcp: a NAK at renewal lost the lease, and a new one followed', 'ping over the new lease: 3 of 3 replied',
+              'dhcp: the lease released on deconfiguring')
+
+        # net and ping at the CLI, with the test NIC's driver stopped.
+        output = send_command('net')
+        check('net', output, 'tnic0: link down, MAC 02:54:4e:00:00:01, MTU 1500', 'not configured',
+              'icmp_echoes_answered     10')
+        output = send_command('ping 10.0.2.2 1')
+        check('ping', output, 'seq=1: no route', '10.0.2.2: 1 sent, 0 received')
+        output = send_command('ping 10.0.2')
+        check('ping', output, 'Usage: ping ADDRESS|NAME [COUNT]')
+        output = send_command('ping nowhere.tnic 1')
+        check('ping', output, 'ping: nowhere.tnic: no DNS server')
+        output = send_command('nslookup nowhere.tnic')
+        check('nslookup', output, 'nowhere.tnic: no DNS server')
+        output = send_command('nslookup bad..name')
+        check('nslookup', output, 'bad..name: bad name')
+        output = send_command('net dhcp wlan9')
+        check('net dhcp', output, 'wlan9: no such interface')
+        output = send_command('net dhcp tnic0')
+        check('net dhcp', output, 'tnic0: DHCP started')
+        output = send_command('net')
+        check('net', output, 'dhcp selecting, 1 discover(s) sent')
+        output = send_command('net down tnic0')
+        check('net down', output, 'tnic0: deconfigured')
+        output = send_command('net up tnic0 10.0.2.255/24')
+        check('net up', output, 'tnic0: bad configuration')
+        output = send_command('net up wlan9 10.0.2.15/24')
+        check('net up', output, 'wlan9: no such interface')
+        output = send_command('net up tnic0 10.0.2.15/24 10.0.2.2 10.0.2.3')
+        check('net up', output, 'tnic0: configured')
+        output = send_command('net')
+        check('net', output, 'inet 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3')
+        output = send_command('net down tnic0')
+        check('net down', output, 'tnic0: deconfigured')
+        output = send_command('net down tnic0')
+        check('net down', output, 'tnic0: not configured')
+
+        # wifi: QEMU has no chip, and on raspi4b the chip's controller holds the SD card.
+        output = send_command('wifi status')
+        check('wifi', output, 'wifi: no WiFi chip here')
+        output = send_command('wifi start GB')
+        check('wifi', output, 'wifi: no WiFi chip here')
+        output = send_command('wifi scan')
+        check('wifi', output, 'wifi: no WiFi chip here')
+        output = send_command('wifi join "some network" "a passphrase"')
+        check('wifi', output, 'wifi: no WiFi chip here')
+        output = send_command('wifi leave')
+        check('wifi', output, 'wifi: no WiFi chip here')
+        output = send_command('test wifi')
+        check('test wifi', output, 'test wifi: no WiFi chip here')
+        output = send_command('net dhcp wlan0')
+        check('wifi', output, 'wlan0: no such interface')
+
+        # `net trace`: the interface's frames, captured from now; none while its link is down
+        output = send_command('net trace')
+        check('net trace', output, 'Usage: net trace INTERFACE [show]')
+        output = send_command('net trace wlan0')
+        check('net trace', output, 'wlan0: no such interface')
+        output = send_command('net trace tnic0')
+        check('net trace', output, 'tnic0: tracing ARP and unicast IPv4 frames both ways')
+        child.sendline('net trace tnic0 show')
+        child.expect(r'tnic0: \d+ frame\(s\) traced', timeout=TIMEOUT)
+        child.expect(PROMPT, timeout=TIMEOUT)
+        print('\nPASS [net trace]: found "tnic0: N frame(s) traced"')
+
+        # `net blast` and `net rate`, for throughput: here only their refusals, since tnic0 has no driver outside `test net`
+        output = send_command('net blast')
+        check('net blast', output, 'Usage: net blast ADDRESS [SECONDS]')
+        output = send_command('net blast 10.0.2.2 1')
+        check('net blast', output, '10.0.2.2: no route, or no ARP reply')
+        output = send_command('net rate tnic0 1')
+        check('net rate', output, 'tnic0: received 0 frames, 0.00 Mbit/s; sent 0 frames, 0.00 Mbit/s')
+
+        # The WiFi firmware, when `make wifi-firmware` has put it on the image: the boot partition's /firmware, which the
+        # kernel loads it from on a Pi 4 or Pi 5, lists with its long names.  `hypervisor update` opens a file the way
+        # the WiFi task does (filesystems::OpenOnBootPartition), so the NVRAM, which is no hypervisor, is found and
+        # rejected, and the running hypervisor stays as it was.
+        if os.path.exists(os.path.join(os.path.dirname(sdimage), 'firmware', 'brcmfmac43455-sdio.bin')):
+            output = send_command('list directory firmware')
+            check('wifi firmware', output, 'brcmfmac43455-sdio', '548728')
+            output = send_command('hypervisor update /firmware/brcmfmac43455-sdio.txt')
+            check('wifi firmware', output, 'Hypervisor update failed: image rejected')
 
         # hypervisor update — live update.  Failures first, each leaving v0.1 running.  Then the v0.2 build on the SD image
         # replaces it on every core without a reboot, and every test after this runs on the updated hypervisor.
@@ -369,10 +499,12 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it.  It started the console and sd-card drivers at boot and restarted each after test
-        # drivers killed it.  On raspi3b the same goes for the hw-rng driver.
+        # drivers killed it.  On raspi3b the same goes for the hw-rng driver.  test net started the test NIC driver and
+        # restarted it five times, each after a kill, then killed it again to stop it; three of those restarts were
+        # for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng), (49, 'drivers.restarts', 5 + hw_rng),
-                                        (50, 'tasks.kills', 4 + hw_rng)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 6), (49, 'drivers.restarts', 5 + hw_rng + 5),
+                                        (50, 'tasks.kills', 4 + hw_rng + 6), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -491,6 +623,44 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         expect_stat(30, 'counter', 'emmc.controller_waits', lambda v: v >= 0, 'present')
         expect_stat(31, 'counter', 'emmc.card_resets', lambda v: v >= 1, '>= 1')
         expect_stat(32, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0')
+        # High speed unless the command line keeps the card at default speed
+        if 'sd_speed=default' in extra_cmdline:
+            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 25000, '== 25000')
+        else:
+            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 50000, '== 50000')
+
+        # test net's frames: 10,300 echoed out and back, 10,000 generated plus at least 500 of the killed burst, and
+        # the frames it tried to send with the link down or the driver broken.  Over the static configuration the stack
+        # sent 226 IPv4 datagrams (216 pings and 10 answers), 6 ARP requests (one for the gateway, three for the silent
+        # neighbour, two around the lost one) and one ARP reply, and dropped 7 of the malformed datagrams at the IP layer.
+        #
+        # Over DHCP it sent 42 datagrams and took 38, and sent 2 ARP requests, one after each lease:
+        #     lease       2 DISCOVERs (the first lost) and a REQUEST out; OFFER and ACK in
+        #     pings       3 + 3 by name + 3 after the NAK, each answered
+        #     DNS         4 queries (peer.tnic, nowhere.tnic, lost.tnic twice) and 3 responses; the rest cached
+        #     UDP         21 datagrams out, 20 echoed
+        #     renewal     REQUEST and ACK; then REQUEST and NAK, a DISCOVER, OFFER, REQUEST and ACK; then the RELEASE
+        # So 33 UDP datagrams out (8 DHCP, 4 DNS, 21 echo) and 29 in (6 DHCP, 3 DNS, 20 echo), two leases, and 9 more
+        # echo replies.  `net dhcp` at the CLI adds one DISCOVER, counted though the link is down.
+        #
+        # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
+        # UDP sent but never reach the IP count or the ring.
+        blast_sent = blast_datagrams + 1
+        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10533 + 42 + 2 + blast_sent, f'== {10577 + blast_sent}')
+        expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 20977 + 38 + 2 + 1, '>= 21018')
+        expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
+        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 38 + 1, '== 273')
+        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 42 + blast_sent, f'== {268 + blast_sent}')
+        expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7, '== 7')
+        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 6 + 2, '== 8')
+        expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')
+        expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10, '== 10')
+        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 215 + 9 + 1, '== 225')
+        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == 33 + 1 + blast_datagrams + blast_full,
+                    f'== {34 + blast_datagrams + blast_full}')
+        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 29, '== 29')
+        expect_stat(65, 'probe', 'net.dhcp_leases', lambda v: v == 2, '== 2')
+        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 4, '== 4')
 
         # test addrspace — checks the address space / page table layer, including
         # that the syscall boundary range-checks before it walks.
@@ -543,18 +713,20 @@ def main() -> int:
                         help='QEMU machine model (default: raspi3b)')
     parser.add_argument('--memory',  default='',
                         help='RAM size passed to QEMU -m (default: machine default)')
+    parser.add_argument('--dtb', default='',
+                        help='Device tree loaded for pass 1; pass 2 always runs without one')
     args = parser.parse_args()
 
     print(f'=== {args.machine} Pass 1: default alignment ===')
     result = run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
-                 machine=args.machine, memory=args.memory)
+                 machine=args.machine, memory=args.memory, dtb=args.dtb)
     if result != 0:
         return result
 
-    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode ===')
+    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed ===')
     return run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
                machine=args.machine, memory=args.memory,
-               extra_cmdline=' strict_align=1 stage2=audit')
+               extra_cmdline=' strict_align=1 stage2=audit sd_speed=default')
 
 if __name__ == '__main__':
     sys.exit(main())

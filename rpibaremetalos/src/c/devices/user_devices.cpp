@@ -10,10 +10,12 @@
 #include "devices/user_device_registry.h"
 #include "platform/address_space_layout.h"
 #include "platform/exception_manager.h"
+#include "platform/hypervisor.h"
 #include "platform/platform_info.h"
 #include "task/channels.h"
 #include "task/io_doorbell.h"
 #include "task/task_impl.h"
+#include "task/user_access.h"
 #include "uapi/user_devices.h"
 
 namespace
@@ -153,6 +155,20 @@ namespace
         return &user_devices[handle];
     }
 
+    bool OverlapsPresentDevice(const UserDeviceDescriptor &descriptor)
+    {
+        for (const UserDevice &other : user_devices)
+        {
+            if (other.Present() && (descriptor.registers_physical < other.Descriptor().registers_physical + other.Descriptor().registers_size) &&
+                (other.Descriptor().registers_physical < descriptor.registers_physical + descriptor.registers_size))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     uint64_t DeviceWindow(UserDeviceId id)
     {
         return USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
@@ -177,6 +193,14 @@ void InitializeUserDevices()
         if (descriptor.id == UserDeviceId::SD_CARD)
         {
             descriptor.registers_physical = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+        }
+
+        //  Two owners must never share registers.  Under QEMU's raspi4b the SD card takes the controller that is the
+        //      WiFi chip's on hardware, so the WiFi device is absent there.
+
+        if (OverlapsPresentDevice(descriptor))
+        {
+            continue;
         }
 
         UserDevice &device = user_devices[id];
@@ -311,6 +335,56 @@ int RouteUserDeviceInterrupt(task::TaskImpl &task, uint32_t device_handle, uint3
     }
 
     device->RouteTo(static_cast<ChannelId>(channel_handle));
+
+    return DEVICE_SUCCESS;
+}
+
+//  Through a bounce buffer in the kernel, so EL2 never touches a user page that could be unmapped under it.  A read's
+//      buffer is checked writable before the device is touched, so the data isn't consumed and then lost.
+
+int TransferUserDevice(task::TaskImpl &task, uint32_t handle, uint64_t offset, uint64_t user_buffer, uint32_t words, uint32_t direction)
+{
+    UserDevice *device = OwnedDevice(task, handle);
+
+    if (device == nullptr)
+    {
+        return DEVICE_INVALID_HANDLE;
+    }
+
+    const UserDeviceDescriptor &descriptor = device->Descriptor();
+
+    if ((offset >= descriptor.registers_size) || ((offset % 4) != 0) || (words == 0) || (words > DEVICE_TRANSFER_MAX_WORDS) ||
+        ((direction != DEVICE_TRANSFER_TO_BUFFER) && (direction != DEVICE_TRANSFER_TO_DEVICE)))
+    {
+        return DEVICE_NOT_SUPPORTED;
+    }
+
+    alignas(64) uint32_t bounce[DEVICE_TRANSFER_MAX_WORDS] = {};
+    const size_t length = static_cast<size_t>(words) * sizeof(uint32_t);
+    const bool to_device = (direction == DEVICE_TRANSFER_TO_DEVICE);
+
+    if (to_device ? !task::CopyToKernelSpaceFromUserSpace(bounce, user_buffer, length)
+                  : !task::CopyToUserSpaceFromKernelSpace(user_buffer, bounce, length))
+    {
+        return DEVICE_BAD_ADDRESS;
+    }
+
+    const int64_t result = Hypervisor::DeviceTransfer(descriptor.registers_physical + offset, bounce, words, to_device);
+
+    if (result == HVC_DEVICE_FAULT)
+    {
+        return DEVICE_FAULTED;
+    }
+
+    if (result != HVC_SUCCESS)
+    {
+        return DEVICE_NOT_SUPPORTED;
+    }
+
+    if (!to_device && !task::CopyToUserSpaceFromKernelSpace(user_buffer, bounce, length))
+    {
+        return DEVICE_BAD_ADDRESS;
+    }
 
     return DEVICE_SUCCESS;
 }

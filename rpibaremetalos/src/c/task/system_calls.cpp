@@ -312,6 +312,13 @@ namespace syscall
         return RouteUserDeviceInterrupt(task::TaskImpl::GetTask(), handle, channel);
     }
 
+    //  buffer is a USER pointer.
+
+    int DeviceTransfer(uint32_t handle, uint64_t offset, void *buffer, uint32_t words, uint32_t direction)
+    {
+        return TransferUserDevice(task::TaskImpl::GetTask(), handle, offset, reinterpret_cast<uint64_t>(buffer), words, direction);
+    }
+
     void Exit()
     {
         task::Task::GetTask().Exit();
@@ -345,6 +352,7 @@ extern "C" void *const __system_call_table[] = {(void *)syscall::Write, (void *)
                                                (void *)syscall::FindProcess, (void *)syscall::Sleep,
                                                (void *)syscall::DeviceOpen, (void *)syscall::InterruptWait, (void *)syscall::InterruptAck,
                                                (void *)syscall::ChannelOpen, (void *)syscall::ChannelReceive, (void *)syscall::ChannelReply,
-                                               (void *)syscall::ChannelPost, (void *)syscall::InterruptRoute};
+                                               (void *)syscall::ChannelPost, (void *)syscall::InterruptRoute,
+                                               (void *)syscall::DeviceTransfer};
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

@@ -109,3 +109,9 @@ sc_InterruptRoute:
     mov     w8, #SYS_INTERRUPT_ROUTE_NUMBER
     svc     #0
     ret
+
+    .globl sc_DeviceTransfer
+sc_DeviceTransfer:
+    mov     w8, #SYS_DEVICE_TRANSFER_NUMBER
+    svc     #0
+    ret

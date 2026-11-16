@@ -80,7 +80,7 @@ static void FindVideoCoreMemory(volatile HypervisorState *state, uint64_t ram_si
     HypMailboxVideoCoreMemoryRequest(videocore_message);
 
     if (!HypervisorMailboxExchange(HypervisorMailboxRegisters(state->board), (uint64_t)(uintptr_t)videocore_message,
-                                   HVC_MAILBOX_TIMEOUT_MS) ||
+                                   sizeof(videocore_message), HVC_MAILBOX_TIMEOUT_MS) ||
         !HypMailboxVideoCoreMemory(videocore_message, &base, &size))
     {
         base = 0;

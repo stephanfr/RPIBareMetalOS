@@ -85,7 +85,7 @@ static uint32_t BCMUartClockHz(uint32_t board)
     uint32_t clock_hz = 0;
 
     if (HypervisorMailboxExchange(HypervisorMailboxRegisters(board), (uint64_t)(uintptr_t)mailbox_message,
-                                  MAILBOX_TIMEOUT_MS))
+                                  sizeof(mailbox_message), MAILBOX_TIMEOUT_MS))
     {
         clock_hz = HypMailboxClockRate(mailbox_message, HYP_MAILBOX_CLOCK_UART);
     }

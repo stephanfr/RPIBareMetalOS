@@ -13,6 +13,14 @@
 
 __hw_board_type : .word RPI_BOARD_ENUM_UNKNOWN
 
+//  Global variable for holding the device tree's physical address, as the firmware passed it in x0 (0 if none)
+
+.global __firmware_device_tree_address
+.data
+.balign 8
+
+__firmware_device_tree_address : .quad 0
+
 //  Global variable for holding the number of cores available
 
 .global __number_of_cores_available

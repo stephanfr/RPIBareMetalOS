@@ -34,9 +34,10 @@ private:
     static constexpr uint64_t GICC_BASE                = 0x107FFFA000ULL;
     static constexpr uint32_t SYSTEM_TIMER_SPI_BASE_INTID = 96;
 
-    static constexpr uint32_t PERIPHERAL_COUNT = 1;
+    static constexpr uint32_t PERIPHERAL_COUNT = 2;
     static constexpr GICPeripheralInterrupt PERIPHERALS[PERIPHERAL_COUNT] = {
         {Interrupts::UART0, RP1InterruptController::GIC_INTID_BASE + RP1InterruptController::UART0_SOURCE, InterruptTrigger::EDGE},
+        {Interrupts::WIFI_SDIO, 306, InterruptTrigger::LEVEL},          //  sdio2, SPI 274
     };
 
     bool RP1DeliverySelfTest(RP1InterruptController &rp1);

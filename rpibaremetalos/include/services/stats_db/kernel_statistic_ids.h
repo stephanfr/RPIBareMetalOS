@@ -78,6 +78,24 @@ namespace system_stats
         TASK_KILLS                      = 50,
 
         CONSOLE_TX_BYPASSED             = 51,
+
+        NET_FRAMES_SENT                 = 52,
+        NET_FRAMES_RECEIVED             = 53,
+        NET_TRANSMIT_DROPS              = 54,
+        NET_PROTOCOL_ERRORS             = 55,
+        NET_IP_RECEIVED                 = 56,
+        NET_IP_SENT                     = 57,
+        NET_IP_DROPPED                  = 58,
+        NET_ARP_REQUESTS_SENT           = 59,
+        NET_ARP_FAILURES                = 60,
+        NET_ICMP_ECHOES_ANSWERED        = 61,
+        NET_ICMP_ECHO_REPLIES           = 62,
+        NET_UDP_SENT                    = 63,
+        NET_UDP_RECEIVED                = 64,
+        NET_DHCP_LEASES                 = 65,
+        NET_DNS_QUERIES_SENT            = 66,
+
+        EMMC_BUS_CLOCK_KHZ              = 67,
     } KernelStatisticId;
 
     constexpr uint32_t KernelStatistic(KernelStatisticId id)

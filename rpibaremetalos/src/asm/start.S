@@ -46,6 +46,7 @@
 //  x24 - holds the number of cores available
 //  x25 - used for local variables that will not be changed by subroutine calls
 //  x26 - used for local variables that will not be changed by subroutine calls
+//  x28 - holds x0 as the firmware (or the supervisor) passed it: the device tree's physical address on core 0
 
 .section ".text.boot"
 
@@ -59,6 +60,7 @@ x21_coreStateTableAddress .req x21
 x22_coreJumpTableAddress .req x22
 x23_arrivedInEL3 .req x23
 x24_numberOfCoresAvailable .req x24
+x28_firmwareDeviceTree .req x28
 
 
 .macro InitializeLocalRegisterVariables
@@ -111,6 +113,14 @@ x24_numberOfCoresAvailable .req x24
     str     x20_boardHWId, [x15]
 .endm
 
+//  Saves the device tree address the firmware passed.  Only works in EL1
+
+.macro SaveFirmwareDeviceTree
+    adrp    x15, __firmware_device_tree_address
+    add     x15, x15, :lo12:__firmware_device_tree_address
+    str     x28_firmwareDeviceTree, [x15]
+.endm
+
 //  Saves the number of cores available.  Only works in EL1
 
 .macro SaveNumberOfCoresAvailable
@@ -146,6 +156,10 @@ x24_numberOfCoresAvailable .req x24
 .global _start
 
 _start:
+
+    //  Before anything overwrites it.  The hypervisor install and every C function preserve x19-x29.
+
+    mov     x28_firmwareDeviceTree, x0
 
     mov     x23_arrivedInEL3, #0
 
@@ -549,6 +563,7 @@ restore_globals_after_bss:
 
     SaveBoardHWType
     SaveNumberOfCoresAvailable
+    SaveFirmwareDeviceTree
 
     //  Initialize the C++ statics
     //      Use registers x25 and x26 to hold the start and end addresses of the C++ statics to be initialized

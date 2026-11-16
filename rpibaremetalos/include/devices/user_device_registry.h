@@ -18,6 +18,7 @@ typedef enum class UserDeviceId : uint32_t
     HW_RNG,
     CONSOLE_UART,
     SD_CARD,
+    WIFI_SDIO,
 
     COUNT
 } UserDeviceId;

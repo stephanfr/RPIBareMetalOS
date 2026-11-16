@@ -34,6 +34,8 @@ const char *ToString(Interrupts interrupt)
         return "ARM_VIRTUAL_TIMER";
     case Interrupts::UART0:
         return "UART0";
+    case Interrupts::WIFI_SDIO:
+        return "WIFI_SDIO";
     default:
         return "NO_SUCH_INTERRUPT";
     }

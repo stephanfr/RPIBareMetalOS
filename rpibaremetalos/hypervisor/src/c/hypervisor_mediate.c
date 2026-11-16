@@ -8,8 +8,10 @@
 #include "hypervisor_internal.h"
 
 #include "hypervisor_memory.h"
+#include "hypervisor_mmu.h"
 #include "hypervisor_mmio.h"
 #include "hypervisor_uart.h"
+#include "hypervisor_update.h"
 
 #define INSTRUCTION_SIZE 4 //  AArch64: ISV = 1 is only ever set for a 32-bit instruction
 
@@ -23,14 +25,13 @@ static uint32_t PassThrough(uint64_t address, const HypervisorMmioAccess *access
     return faulted ? HYP_ACCESS_DEVICE_FAULT : HYP_ACCESS_DONE;
 }
 
-//  A misaligned load: with EL2's MMU off every access is to Device memory, so it takes an alignment fault.
+//  A load from the one address EL2's tables leave unmapped: a translation fault, and nothing on the bus.
 
-static uint32_t FaultOnPurpose(volatile HypervisorState *state)
+static uint32_t FaultOnPurpose(void)
 {
     uint64_t value;
 
-    return HypDeviceLoad((uint64_t)&state->mmio_test_registers[1], 4, &value) ? HYP_ACCESS_DEVICE_FAULT
-                                                                              : HYP_ACCESS_REFUSED;
+    return HypDeviceLoad(HYPERVISOR_EL2_FAULT_ADDRESS, 4, &value) ? HYP_ACCESS_DEVICE_FAULT : HYP_ACCESS_REFUSED;
 }
 
 static void ReportRefusedDma(volatile HypervisorState *state, uint64_t ipa)
@@ -71,7 +72,7 @@ static uint32_t Filter(volatile HypervisorState *state, const HypervisorMediated
     case HYPERVISOR_DEVICE_MMIO_TEST:
         if (ipa - device->base == HYPERVISOR_MMIO_TEST_DEVICE_FAULT)
         {
-            return FaultOnPurpose(state);
+            return FaultOnPurpose();
         }
 
         return HypervisorMmioTestDevice(state->mmio_test_registers, ipa - device->base, access, value)
@@ -143,4 +144,59 @@ uint32_t HypervisorPassThrough(HypervisorFrame *frame, uint64_t esr, uint64_t ip
     const uint32_t result = PassThrough(ipa, &access, &value);
 
     return Complete(frame, &access, value, result);
+}
+
+//  The test device is emulated here, a word at a time.
+
+static void TransferTestDevice(volatile HypervisorState *state, uint64_t offset, uint64_t buffer, uint64_t words,
+                               uint32_t to_device)
+{
+    const HypervisorMmioAccess access = {4, to_device, 0, 0, 0};
+
+    for (uint64_t word = buffer; word < buffer + words * 4; word += 4)
+    {
+        uint64_t value = to_device ? HypRead32(word) : 0;
+
+        (void)HypervisorMmioTestDevice(state->mmio_test_registers, offset, &access, &value);
+
+        if (!to_device)
+        {
+            HypWrite32(word, (uint32_t)value);
+        }
+    }
+}
+
+uint64_t HypervisorDeviceTransfer(HypervisorFrame *frame)
+{
+    volatile HypervisorState *state = HYP_STATE;
+    const uint64_t port = frame->x[1];
+    const uint64_t buffer = frame->x[2];
+    const uint64_t words = frame->x[3];
+    const uint64_t direction = frame->x[4];
+
+    HypervisorMediatedDevice device;
+
+    int64_t result = state->stage2_built ? HypervisorTransferCheck(&state->stage2, state->board, state->stage2.pool_base, port,
+                                                                   buffer, words, direction, &device)
+                                         : HVC_NOT_SUPPORTED;
+
+    if (result == HVC_SUCCESS)
+    {
+        const uint32_t to_device = (direction == HVC_TRANSFER_TO_DEVICE);
+
+        if (device.kind == HYPERVISOR_DEVICE_MMIO_TEST)
+        {
+            TransferTestDevice(state, port - device.base, buffer, words, to_device);
+        }
+        else if (to_device ? HypDeviceWriteBlock(port, buffer, words) : HypDeviceReadBlock(port, buffer, words))
+        {
+            result = HVC_DEVICE_FAULT;
+        }
+    }
+
+    DSB_SY();
+
+    frame->x[0] = (uint64_t)result;
+
+    return HYP_EXIT_ERET;
 }

@@ -19,6 +19,8 @@ typedef enum class DriverId : uint32_t
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
     SD_CARD,                //  the SD card; always started at boot, and the filesystems wait for it
+    TEST_NIC,               //  a simulated NIC for `test net`, embedded; not started at boot
+    WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
 
     COUNT
 } DriverId;

@@ -7,6 +7,7 @@
 #include "devices/emmc.h"
 #include "devices/gpio.h"
 #include "devices/log.h"
+#include "platform/kernel_command_line.h"
 #include "devices/physical_timer.h"
 #include "heaps.h"
 #include "platform/gpu_mailbox_messages.h"
@@ -76,6 +77,9 @@ namespace
 
     system_stats::KernelCounterStatistic<KernelStatisticId::EMMC_TRANSFER_ABORTS>
         transfer_aborts("emmc", "transfer_aborts", "Data commands the driver abandoned, resetting the controller", 0);
+
+    system_stats::KernelGaugeStatistic<KernelStatisticId::EMMC_BUS_CLOCK_KHZ>
+        bus_clock_khz("emmc", "bus_clock_khz", "The card's clock as of the driver's last reply, in kHz: high speed is about 50000", 0);
 
     class SDCardProxy final : public ExternalMassMediaController
     {
@@ -216,6 +220,7 @@ namespace
                 command_retries.Increment(reply.command_retries);
                 transfer_aborts.Increment(reply.transfer_aborts);
                 card_resets.Increment(reply.card_resets);
+                bus_clock_khz.Set(reply.bus_clock_khz);
 
                 if (reply.result == SD_CARD_IO_FAILED)
                 {
@@ -275,13 +280,20 @@ namespace
             return sd_clock_hz;
         }
 
+        //  The Pi 4's card is on EMMC2, whose clock is its own; the other boards' SD controllers run from EMMC's.
+
+        const MailboxClockIdentifiers clock = (GetPlatformInfo().GetEMMCControllerType() == EMMCControllerType::BCM2711_EMMC2)
+                                                  ? MailboxClockIdentifiers::EMMC2
+                                                  : MailboxClockIdentifiers::EMMC;
         GPUMailbox mailbox(GetPlatformInfo().GetMailboxRegisterBase());
-        GetClockRateTag clock_rate_tag(MailboxClockIdentifiers(1));
+        GetClockRateTag clock_rate_tag(clock);
         GPUMailboxPropertyMessage message(clock_rate_tag);
 
         mailbox.sendMessage(message);
 
         const uint32_t rate = clock_rate_tag.GetRateInHz();
+
+        LogInfo("SD card: controller clock %u Hz\n", rate);
 
         //  Not replaced by a default: a guessed base clock is how a card works on one board and corrupts on another.
 
@@ -347,5 +359,5 @@ unsigned long SDCardDriverArgument()
         break;
     }
 
-    return SD_CARD_ARGUMENT(controller, ControllerClockHz());
+    return SD_CARD_ARGUMENT(controller, ControllerClockHz(), KernelCommandLine::HighSpeedBus(KernelCommandLine::SD_SPEED_SETTING));
 }

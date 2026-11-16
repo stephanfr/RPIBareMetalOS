@@ -100,19 +100,37 @@ the code cannot say.  Fewer, shorter comments are better than many distracting o
 
 ## EL0 Drivers
 
-A driver is a user program, `rpibaremetalos/user/<name>_driver.c`, that sees only `include/uapi`.  It is linked into
-the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`), `src/asm/embedded_images.S` and `embedded_images.cpp`.
+A driver is a user program, `rpibaremetalos/user/<name>_driver.c` or `.cpp`, that sees only `include/uapi`.  It is
+linked into the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`), `src/asm/embedded_images.S` and
+`embedded_images.cpp`.  A bigger driver adds `user/<name>/*.c` and `*.cpp`.  What drivers share goes in `user/lib/`
+(EL0 has no libc): the string functions and the SDHCI host.  Pure code there can be host-tested by including the
+source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
+
+- **Driver logic is C++, protocol code may stay C.**  C++ at EL0 has no exceptions, RTTI, heap or libstdc++
+  (`user/lib/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C header
+  called from C++ carries `extern "C"` guards.
+- **Hardware differences are subclasses, chosen once.**  The kernel names the controller in the driver's argument;
+  a factory (`SdhciHost::Create`) turns it into the controller's object, and nothing after asks which it is.  A
+  controller that behaves differently overrides a virtual of the standard one (`sdhci_controllers.cpp`); one that
+  doesn't uses the standard class.
 
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
   - its channel in `channel_registry.h` and `channels.cpp`;
-  - its entry in `DRIVERS` (`driver_manager.cpp`), with those capabilities.
+  - its entry in `DRIVERS` (`driver_manager.cpp`), with those capabilities;
+  - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
+    before every start, restarts included (the WiFi chip's power cycle).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
-  single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.
+  single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.  A block through a mediated data
+  port takes one `sc_DeviceTransfer`, falling back to single reads on `DEVICE_NOT_SUPPORTED`.
 - **The protocol** is a header in `include/uapi`.  The kernel's proxy treats whatever the driver writes as untrusted.
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
+- **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
+  a `RingNetworkInterface` registered in `net/network.cpp`.  `user/test_nic_driver.c` is the reference.  Where the
+  channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
+  ring's posts and `Released()`.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Git Workflow

@@ -3575,7 +3575,8 @@ namespace cli::commands
         }
 
         //  A core that never joins: COMMIT times out, every joiner returns ABORTED (CommitUpdate checks that they
-        //      agree), and the staged image is discarded.
+        //      agree), and the staged image is discarded.  Then an image without EL2's tables, which COMMIT refuses once
+        //      every core has joined.
         //      The withheld core is the last other core, or a core that doesn't exist on a single-core system.
 
         uint32_t CheckUpdateAbort(CLISessionContext &context, uint8_t *image)
@@ -3620,6 +3621,20 @@ namespace cli::commands
 
             failures += CheckResult(context, "commit after the abort", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
 
+            //  Every core joins, so only COMMIT's check that the image carries EL2's tables stops it.
+
+            failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
+
+            const HypervisorUpdateResult without_tables = Hypervisor::CommitUpdate();
+
+            if (without_tables != HypervisorUpdateResult::IMAGE_REJECTED)
+            {
+                context << minstd::format(buffer, "  FAIL: update to an image without EL2's tables: {}\n", Hypervisor::UpdateResultText(without_tables));
+                failures++;
+            }
+
+            failures += CheckResult(context, "commit after the refused image", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
+
             failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
             failures += CheckResult(context, "commit naming its own core", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(1ull << self)) ? 0 : 1;
             failures += CheckResult(context, "commit after the rejected commit", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
@@ -3632,7 +3647,7 @@ namespace cli::commands
 
     namespace hypervisor_test
     {
-        //  MAILBOX_CALL with hand-built messages, so each refusal can be aimed at one rule.  EL2's MMU is off, so the
+        //  MAILBOX_CALL with hand-built messages, so each refusal can be aimed at one rule.  EL2 reads it uncached, so the
         //      message is cleaned to the point of coherency before the call and invalidated after it.
 
         constexpr uint32_t MAILBOX_TAG_GET_BOARD_REVISION = 0x00010002;
@@ -4229,6 +4244,78 @@ namespace cli::commands
             return failures;
         }
 
+        //  DEVICE_TRANSFER on the test device.  Every word goes through the one register, so a write leaves the last
+        //      word in it and a read fills the buffer with what it holds.
+
+        constexpr uint64_t TRANSFER_TEST_REGISTER = 0x30;
+        constexpr uint32_t TRANSFER_GUARD_WORDS = 16;
+        constexpr uint32_t TIMED_TRANSFERS = 100;
+
+        uint32_t CheckDeviceTransfer(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            uint32_t failures = 0;
+
+            alignas(64) uint32_t words[HVC_TRANSFER_MAX_WORDS + TRANSFER_GUARD_WORDS];
+
+            const uint64_t port = MmioTestPage() + TRANSFER_TEST_REGISTER;
+
+            for (uint32_t i = 0; i < HVC_TRANSFER_MAX_WORDS; i++)
+            {
+                words[i] = 0xD0000000 | i;
+            }
+
+            failures += CheckResult(context, "a transfer to the test device", HVC_SUCCESS, Hypervisor::DeviceTransfer(port, words, HVC_TRANSFER_MAX_WORDS, true)) ? 0 : 1;
+            failures += CheckResult(context, "the register after it", 0xD0000000 | (HVC_TRANSFER_MAX_WORDS - 1), TestRegister<uint32_t>(TRANSFER_TEST_REGISTER)) ? 0 : 1;
+
+            TestRegister<uint32_t>(TRANSFER_TEST_REGISTER) = 0x5EED5EED;
+
+            for (uint32_t &word : words)
+            {
+                word = 0xFFFFFFFF;
+            }
+
+            failures += CheckResult(context, "a transfer from the test device", HVC_SUCCESS, Hypervisor::DeviceTransfer(port, words, HVC_TRANSFER_MAX_WORDS, false)) ? 0 : 1;
+
+            uint32_t wrong = 0;
+
+            for (uint32_t i = 0; i < HVC_TRANSFER_MAX_WORDS + TRANSFER_GUARD_WORDS; i++)
+            {
+                wrong += (words[i] != ((i < HVC_TRANSFER_MAX_WORDS) ? 0x5EED5EEDu : 0xFFFFFFFFu)) ? 1 : 0;
+            }
+
+            failures += CheckResult(context, "words wrong or written past the count", 0, wrong) ? 0 : 1;
+
+            const uint64_t sd_controller = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+            uint8_t *bytes = reinterpret_cast<uint8_t *>(words);
+
+            failures += CheckResult(context, "no words", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(port, words, 0, false)) ? 0 : 1;
+            failures += CheckResult(context, "a block and a word", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(port, words, HVC_TRANSFER_MAX_WORDS + 1, false)) ? 0 : 1;
+            failures += CheckResult(context, "a misaligned buffer", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(port, bytes + 2, 4, false)) ? 0 : 1;
+            //  Raw: DeviceTransfer's cache maintenance on the pool would take a stage-2 fault before the HVC.
+
+            failures += CheckResult(context, "a buffer in EL2's pool", HVC_INVALID_PARAMETER,
+                                    Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, MMUManager::Instance().HypervisorPoolPhysical(), 4, HVC_TRANSFER_TO_BUFFER}).x0) ? 0 : 1;
+            failures += CheckResult(context, "a register past the test device's", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(MmioTestPage() + HYPERVISOR_MMIO_TEST_SIZE, words, 4, false)) ? 0 : 1;
+            failures += CheckResult(context, "an SD controller register that isn't its data port", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(sd_controller + 0x24, words, 4, false)) ? 0 : 1;
+            failures += CheckResult(context, "a direction that is neither", HVC_INVALID_PARAMETER,
+                                    Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(words)), 4, 2}).x0) ? 0 : 1;
+
+            const auto start = PhysicalTimer::Now();
+
+            for (uint32_t i = 0; i < TIMED_TRANSFERS; i++)
+            {
+                Hypervisor::DeviceTransfer(port, words, HVC_TRANSFER_MAX_WORDS, false);
+            }
+
+            const int64_t each_ns = minstd::chrono::duration_cast<minstd::chrono::nanoseconds>(PhysicalTimer::Now() - start).count() / TIMED_TRANSFERS;
+
+            context << minstd::format(buffer, "  device transfer: {} ns for {} words, over {} transfers\n", each_ns, HVC_TRANSFER_MAX_WORDS, TIMED_TRANSFERS);
+
+            return failures;
+        }
+
         //  Nanoseconds per mediated access, timed over TIMED_ACCESSES reads of the test device.
 
         int64_t ReportTrapCost(CLISessionContext &context)
@@ -4258,8 +4345,8 @@ namespace cli::commands
             return each_ns;
         }
 
-        //  The SD controller is mediated: its registers past 0xFF are refused, and every PIO read of the data port
-        //      traps.  Times raw block reads, below the filesystem's cache, so the cost can be weighed (plan D4).
+        //  The SD controller is mediated: its registers past 0xFF are refused, and its driver moves each block through
+        //      the data port with one sc_DeviceTransfer.  Times raw block reads, below the filesystem's cache, so the cost can be weighed (plan D4).
 
         constexpr uint32_t SD_READ_BLOCKS = 2048;
         constexpr uint32_t SD_READ_CHUNK_BLOCKS = 64;
@@ -4315,7 +4402,7 @@ namespace cli::commands
             {
                 const int64_t kb_per_s = (static_cast<int64_t>(SD_READ_BLOCKS) * SD_BLOCK_SIZE * 1000000 / 1024) / elapsed_us;
 
-                context << minstd::format(buffer, "  SD read through EL2: {} KB/s, {} us per block; its {} data-port reads cost about {} us\n",
+                context << minstd::format(buffer, "  SD read through EL2: {} KB/s, {} us per block; {} single data-port reads would cost about {} us\n",
                                           kb_per_s, elapsed_us / SD_READ_BLOCKS, SD_DATA_READS_PER_BLOCK,
                                           (trap_ns * SD_DATA_READS_PER_BLOCK) / 1000);
             }
@@ -4458,6 +4545,7 @@ namespace cli::commands
         failures += CheckHypercalls(context);
         failures += CheckUserFault(context);
         failures += CheckMediatedAccesses(context);
+        failures += CheckDeviceTransfer(context);
         failures += CheckMediatedAccessFromEl0(context);
         failures += CheckSdController(context, ReportTrapCost(context));
         failures += CheckAllowList(context);
@@ -5302,15 +5390,16 @@ namespace cli::commands
             minstd::chrono::milliseconds delay_;
         };
 
-        //  The SD card driver killed 50 ms into a 1 MB read, which takes the better part of a second through EL2's
-        //      traps: that read fails, and the next one waits for the restarted driver and reads what the card held
-        //      before.
+        //  The SD card driver killed 50 ms into back-to-back 1 MB reads: the read it dies in fails, and the next one
+        //      waits for the restarted driver and reads what the card held before.  The reads repeat because one can
+        //      take a second under QEMU and 70 ms on a Pi 5 at 50 MHz; they stop at a failure or once the kill is seen.
 
         uint32_t CheckSDCard(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
             constexpr uint32_t LONG_READ_BLOCKS = 2048;
+            constexpr uint32_t MAX_LONG_READS = 50;
             constexpr uint32_t CHECK_BLOCKS = 64;
             constexpr size_t BLOCK_SIZE = 512;
 
@@ -5350,7 +5439,13 @@ namespace cli::commands
             }
             else
             {
-                const bool killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
+                bool killed_read_failed = false;
+
+                for (uint32_t read = 0; (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
+                     read++)
+                {
+                    killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
+                }
 
                 //  Reported after the manager's lines about the exit, so they don't interleave.
 

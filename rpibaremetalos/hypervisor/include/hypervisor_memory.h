@@ -63,6 +63,12 @@ extern "C"
     uint32_t HypervisorMediatedDeviceFor(uint32_t board, uint64_t pool_base, uint64_t ipa,
                                          HypervisorMediatedDevice *device);
 
+    //  DEVICE_TRANSFER's arguments (hypervisor_config.h), with the port's device in '*device'.  The buffer must be
+    //      Normal RAM in VM 1's identity map, so it can't be EL2's region, the pool or a device.
+
+    int64_t HypervisorTransferCheck(const volatile Stage2Tables *tables, uint32_t board, uint64_t pool_base, uint64_t port,
+                                    uint64_t buffer, uint64_t words, uint64_t direction, HypervisorMediatedDevice *device);
+
     //  The VideoCore firmware's memory, which VM 1 must not reach: the VideoCore can write anywhere, so a kernel able
     //      to rewrite its code could have it write EL2.  The framebuffer inside it stays mapped.  A size of 0 means
     //      the memory is unknown, and it stays mapped.

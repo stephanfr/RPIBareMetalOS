@@ -121,4 +121,57 @@ namespace filesystems
         return Result::Success(*boot_filesystem);
     }
 
+    PointerResult<FilesystemResultCodes, File> OpenOnBootPartition(const char *path)
+    {
+        using Result = PointerResult<FilesystemResultCodes, File>;
+
+        auto filesystem = GetBootFilesystem();
+
+        if (filesystem.Failed())
+        {
+            return Result::Failure(FilesystemResultCodes::UNABLE_TO_FIND_BOOT_FILESYSTEM);
+        }
+
+        char directory[MAX_FILENAME_LENGTH + 2] = "/";
+        const char *filename = path;
+        size_t length = 0;
+
+        while ((path[length] != '\0') && (length <= MAX_FILENAME_LENGTH))
+        {
+            if (path[length] == '/')
+            {
+                filename = path + length + 1;
+            }
+
+            length++;
+        }
+
+        const size_t directory_length = static_cast<size_t>(filename - path);
+
+        if ((length > MAX_FILENAME_LENGTH) || (*filename == '\0'))
+        {
+            return Result::Failure(FilesystemResultCodes::FILE_NOT_FOUND);
+        }
+
+        if (directory_length > 1)
+        {
+            const size_t offset = (path[0] == '/') ? 0 : 1;
+
+            for (size_t i = 0; i < directory_length - 1; i++)
+            {
+                directory[offset + i] = path[i];
+            }
+
+            directory[offset + directory_length - 1] = '\0';
+        }
+
+        auto parent = filesystem->GetDirectory(minstd::fixed_string<MAX_FILENAME_LENGTH + 2>(directory));
+
+        if (parent.Failed())
+        {
+            return Result::Failure(parent.ResultCode());
+        }
+
+        return parent->OpenFile(minstd::fixed_string<MAX_FILENAME_LENGTH + 1>(filename), FileModes::READ);
+    }
 } // namespace filesystems

@@ -13,7 +13,18 @@ ENTRY(_start)
 MEMORY { USER_RAM (rwx) : ORIGIN = S_USER_IMAGE_BASE, LENGTH = 4M }
 SECTIONS
 {
-    .text : { KEEP(*(.text.header)) KEEP(*(.text.start)) *(.text .text.*) *(.rodata .rodata.*) . = ALIGN(4096); __text_end = .; } > USER_RAM
+    /*
+     *  C++'s vtables and its constructor list are read-only after the link, so they stay with the text; crt0.S runs
+     *      the constructors before main().
+     */
+
+    .text :
+    {
+        KEEP(*(.text.header)) KEEP(*(.text.start)) *(.text .text.*) *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*)
+        . = ALIGN(8);
+        __init_array_start = .; KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) __init_array_end = .;
+        . = ALIGN(4096); __text_end = .;
+    } > USER_RAM
 
     /*
      *  The program's statistics (USER_*_STATISTIC), in whole pages of their own: the loader
@@ -32,7 +43,7 @@ SECTIONS
      *      sections a hosted toolchain emits by default.
      */
 
-    /DISCARD/ : { *(.comment) *(.gnu*) *(.note*) *(.eh_frame*) *(.interp) *(.dyn*) *(.hash) }
+    /DISCARD/ : { *(.comment) *(.gnu*) *(.note*) *(.eh_frame*) *(.interp) *(.dyn*) *(.hash) *(.fini_array*) }
 }
 __text_size  = __text_end - ORIGIN(USER_RAM);
 __stats_size = __stats_end - __stats_start;

@@ -93,9 +93,32 @@ namespace
                 return;
             }
 
-            if (!TryPush(byte))
+            if (!TryPush(&byte, 1))
             {
                 WaitToPush(byte);
+            }
+        }
+
+        //  A ring without room for all of it gets it a byte at a time, which keeps the order but not the whole.
+
+        void Write(const char *text, size_t length) override
+        {
+            const uint32_t server = ConsoleChannel().Server();
+
+            if ((server == 0) || (task::TaskImpl::GetTask().ProcessId() == server))
+            {
+                Hypervisor::ConsoleWrite(text, length);
+                return;
+            }
+
+            if ((length <= CONSOLE_TX_RING_SIZE) && TryPush(text, length))
+            {
+                return;
+            }
+
+            for (size_t i = 0; i < length; i++)
+            {
+                putc(static_cast<unsigned char>(text[i]));
             }
         }
 
@@ -297,20 +320,26 @@ namespace
             __atomic_store_n(Index(CONSOLE_TX_HEAD_OFFSET), head_, __ATOMIC_RELEASE);
         }
 
-        //  False when the ring is full, or the driver has moved the tail somewhere impossible.
+        //  All or nothing: false when the ring lacks room, or the driver has moved the tail somewhere impossible.
 
-        bool TryPush(char byte)
+        bool TryPush(const char *text, size_t length)
         {
             {
                 Guard guard(lock_);
 
-                if ((head_ - SharedTail()) >= CONSOLE_TX_RING_SIZE)
+                const uint32_t waiting = head_ - SharedTail();
+
+                if ((waiting > CONSOLE_TX_RING_SIZE) || (length > (CONSOLE_TX_RING_SIZE - waiting)))
                 {
                     return false;
                 }
 
-                Ring()[head_ & RING_MASK] = static_cast<uint8_t>(byte);
-                head_++;
+                for (size_t i = 0; i < length; i++)
+                {
+                    Ring()[head_ & RING_MASK] = static_cast<uint8_t>(text[i]);
+                    head_++;
+                }
+
                 PublishHead();
             }
 
@@ -337,7 +366,7 @@ namespace
                     self.SleepFor(milliseconds(1));
                 }
 
-                if (TryPush(byte))
+                if (TryPush(&byte, 1))
                 {
                     return;
                 }

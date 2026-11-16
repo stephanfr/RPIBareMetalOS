@@ -25,8 +25,8 @@
 
 #define GICC_CTRLR	    0x0
 #define GICC_PMR	    0x4
-#define IT_NR		    0x8     			// Number of interrupt enable registers (8 32 bit registers for a total of 256 interrupts)
 #define GICD_CTRLR	    0x0
+#define GICD_TYPER	    0x4
 #define GICD_IGROUPR	0x80
 
 
@@ -73,16 +73,20 @@ gic_base_selected:
 	mov		w9, #3
 	str		w9, [x11, #GICD_CTRLR]					//	Enable the distributor (Group 0 + Group 1)
 
-	//	IGROUPR1..7 cover the SHARED SPIs (INTIDs 32-255) -> Group 1.  IGROUPR0 is
-	//		handled per-core below because it is banked.
-	add		x10, x11, #(GICD_IGROUPR + 4)
-	mov		x9, #((IT_NR - 1) * 4)
+	//	Every SPI -> Group 1: IGROUPR1..N, where N is GICD_TYPER's ITLinesNumber (32 * (N + 1) INTIDs).  The
+	//		Pi 5 has SPIs past INTID 255; one left in Group 0 can't be enabled from non-secure EL1.  IGROUPR0 is
+	//		banked, so each core does its own below.
+	ldr		w9, [x11, #GICD_TYPER]
+	and		w9, w9, #0x1F
+	cbz		w9, configure_per_core
+
+	add		x10, x11, #GICD_IGROUPR
 	mov		w12, #~0
 
 interrupt_grouping_loop :
 
-	subs	x9, x9, #4
-	str		w12, [x10, x9]
+	str		w12, [x10, x9, lsl #2]
+	subs	x9, x9, #1
 	b.ne	interrupt_grouping_loop
 
 configure_per_core:

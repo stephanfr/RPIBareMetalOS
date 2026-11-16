@@ -340,4 +340,8 @@ namespace filesystems
     SimpleSuccessOrFailure MountSDCardFilesystems();
 
     ReferenceResult<FilesystemResultCodes, Filesystem> GetBootFilesystem();
+
+    //  A file on the boot partition, for reading; a path without a leading '/' starts at its root.
+
+    PointerResult<FilesystemResultCodes, File> OpenOnBootPartition(const char *path);
 } // namespace filesystems

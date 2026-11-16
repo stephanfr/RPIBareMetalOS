@@ -10,6 +10,8 @@
 
 #include "platform/platform_info.h"
 #include "platform/exception_manager.h"
+#include "platform/firmware_device_tree.h"
+#include "devices/wifi_chip.h"
 #include "platform/memory_manager.h"
 #include "platform/platform_sw_rngs.h"
 #include "platform/kernel_command_line.h"
@@ -208,6 +210,10 @@ void InitializePlatform()
             break;
     }
 
+    //  Before the memory manager exists, so none of the blob's pages has been handed out yet.
+
+    CaptureFirmwareDeviceTree(__platform_info->GetMemorySizeInBytes());
+
     auto hw_rng = device_registrar->CreateHardwareRNG();
     const bool hardware_rng_present = (hw_rng != nullptr);
 
@@ -240,6 +246,7 @@ void InitializePlatform()
 
     RegisterRandomNumberGenerator(hardware_rng_present, *hw_rng);
     PrepareSDCardPins();
+    PrepareWiFi();
 
     if (!RegisterConsole())
     {

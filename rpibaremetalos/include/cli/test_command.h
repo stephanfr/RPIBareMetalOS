@@ -209,7 +209,37 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<15>
+    //  test net: the packet rings, through the test NIC driver (src/c/cli/test_net_command.cpp)
+
+    class CLITestNetCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestNetCommand instance;
+
+        CLITestNetCommand()
+            : CLICommandExecutor("net")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    //  test wifi [PEER] [NAME]: the joined network, on hardware (src/c/cli/test_wifi_command.cpp)
+
+    class CLITestWiFiCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestWiFiCommand instance;
+
+        CLITestWiFiCommand()
+            : CLICommandExecutor("wifi")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<17>
     {
     public:
         static const CLITestCommand instance;
@@ -229,7 +259,9 @@ namespace cli::commands
                                         CLITestMutexCommand::instance,
                                         CLITestHypervisorCommand::instance,
                                         CLITestStage2Command::instance,
-                                        CLITestDriversCommand::instance})
+                                        CLITestDriversCommand::instance,
+                                        CLITestNetCommand::instance,
+                                        CLITestWiFiCommand::instance})
         {
         }
     };

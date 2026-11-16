@@ -8,6 +8,7 @@
 #include "asm_utility.h"
 #include "psci.h"
 
+#include "platform/firmware_device_tree.h"
 #include "platform/platform_info.h"
 #include "processor_cores.h"
 
@@ -21,6 +22,7 @@
 #include "heaps.h"
 
 #include <format>
+#include <string.h>
 
 extern CharacterIODevice *stdout;
 
@@ -29,6 +31,7 @@ namespace cli::commands
     //  Create instances of the individual show commands
 
     const CLIShowDiagnosticsCommand CLIShowDiagnosticsCommand::instance;
+    const CLIShowDeviceTreeCommand CLIShowDeviceTreeCommand::instance;
 
     //  Create the top-level show command
 
@@ -162,4 +165,131 @@ namespace cli::commands
         context.output_stream_ << "\n\n";
     }
 
-} // namespace cli
+    namespace
+    {
+        constexpr uint32_t MAX_CELLS_SHOWN = 16;
+        constexpr uint32_t MAX_BYTES_SHOWN = 32;
+
+        //  One or more NUL-terminated printable strings, none of them empty.
+
+        bool IsStringList(const DeviceTreeProperty &property)
+        {
+            if ((property.length == 0) || (property.value[0] == 0) || (property.value[property.length - 1] != 0))
+            {
+                return false;
+            }
+
+            for (uint32_t i = 0; i < property.length; i++)
+            {
+                const uint8_t c = property.value[i];
+
+                if ((c == 0) ? (property.value[i - 1] == 0) : ((c < 0x20) || (c > 0x7E)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        void ShowProperty(const DeviceTreeProperty &property, CLISessionContext &context)
+        {
+            minstd::fixed_string<128> format_buffer;
+
+            context.output_stream_ << minstd::format(format_buffer, "  {}", property.name);
+
+            if (property.length == 0)
+            {
+                context.output_stream_ << "\n";
+                return;
+            }
+
+            context.output_stream_ << " = ";
+
+            if (IsStringList(property))
+            {
+                const char *text = reinterpret_cast<const char *>(property.value);
+
+                for (uint32_t i = 0; i < property.length; i += strnlen(text + i, property.length - i) + 1)
+                {
+                    context.output_stream_ << ((i == 0) ? "\"" : ", \"") << (text + i) << "\"";
+                }
+            }
+            else if ((property.length % 4) == 0)
+            {
+                const uint32_t cells = property.length / 4;
+
+                context.output_stream_ << "<";
+
+                for (uint32_t i = 0; (i < cells) && (i < MAX_CELLS_SHOWN); i++)
+                {
+                    context.output_stream_ << minstd::format(format_buffer, (i == 0) ? "{:#010x}" : " {:#010x}",
+                                                             DeviceTree::BigEndian32(property.value + 4 * i));
+                }
+
+                context.output_stream_ << ((cells > MAX_CELLS_SHOWN) ? " ...>" : ">");
+            }
+            else
+            {
+                context.output_stream_ << "[";
+
+                for (uint32_t i = 0; (i < property.length) && (i < MAX_BYTES_SHOWN); i++)
+                {
+                    context.output_stream_ << minstd::format(format_buffer, (i == 0) ? "{:02x}" : " {:02x}",
+                                                             static_cast<uint32_t>(property.value[i]));
+                }
+
+                context.output_stream_ << ((property.length > MAX_BYTES_SHOWN) ? " ...]" : "]");
+            }
+
+            context.output_stream_ << "\n";
+        }
+    } // namespace
+
+    void CLIShowDeviceTreeCommand::ProcessToken(CommandParser &parser,
+                                                CLISessionContext &context) const
+    {
+        minstd::fixed_string<128> format_buffer;
+
+        const DeviceTree &tree = GetFirmwareDeviceTree();
+        const FirmwareDeviceTreeCapture &capture = GetFirmwareDeviceTreeCapture();
+
+        if (!tree.IsValid())
+        {
+            context.output_stream_ << minstd::format(format_buffer, "No device tree: {}\n", ToString(capture.status));
+            return;
+        }
+
+        const char *path = parser.NextToken();
+
+        if (path == nullptr)
+        {
+            path = "/";
+        }
+
+        DeviceTreeNode node;
+
+        if (!tree.FindNode(path, node))
+        {
+            context.output_stream_ << minstd::format(format_buffer, "No node {}\n", path);
+            return;
+        }
+
+        context.output_stream_ << minstd::format(format_buffer, "{} ({} bytes from {:#x})\n", path, tree.TotalSize(),
+                                                 capture.physical_address);
+
+        DeviceTreeProperty property;
+
+        for (bool found = tree.FirstProperty(node, property); found; found = tree.NextProperty(property))
+        {
+            ShowProperty(property, context);
+        }
+
+        DeviceTreeNode child;
+
+        for (bool found = tree.FirstChild(node, child); found; found = tree.NextSibling(child, child))
+        {
+            context.output_stream_ << "  " << tree.NodeName(child) << "/\n";
+        }
+    }
+} // namespace cli::commands

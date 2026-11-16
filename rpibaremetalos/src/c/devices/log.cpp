@@ -41,15 +41,38 @@ void SetLogLevel(LogLevel new_level)
 //  Functions to output logging at the specified level, filtered by the global level
 //
 
-extern "C" void putchar_(char c);
-
-extern "C" void putchar_with_level(char c, void *extra_arg)
+namespace
 {
-    if (*((uint32_t *)extra_arg) <= static_cast<uint32_t>(__current_log_level))
+    //  A line is written in one piece, so lines logged at once on other cores stay whole; a longer one goes out in
+    //      pieces this size.
+
+    struct LogLine
     {
-        putchar_(c);
+        char text[256];
+        size_t length = 0;
+
+        void Flush()
+        {
+            if (length > 0)
+            {
+                WriteStdout(text, length);
+                length = 0;
+            }
+        }
+    };
+
+    void AppendToLine(char c, void *line)
+    {
+        LogLine &log_line = *static_cast<LogLine *>(line);
+
+        if (log_line.length == sizeof(log_line.text))
+        {
+            log_line.Flush();
+        }
+
+        log_line.text[log_line.length++] = c;
     }
-}
+} // namespace
 
 void __LogInternal(LogLevel log_level, const char *filename, int line_number, const char* function, const char *format, ...)
 {
@@ -65,8 +88,6 @@ void __LogInternal(LogLevel log_level, const char *filename, int line_number, co
 
     char line_num_buffer[24];
     char modified_format[MAX_MODIFIED_FORMAT_LENGTH + 1];
-
-    LogLevel requested_level = log_level;
 
     const char *level_literal = LogLevelNames[static_cast<uint32_t>(log_level)];
 
@@ -87,10 +108,12 @@ void __LogInternal(LogLevel log_level, const char *filename, int line_number, co
     current_length += strlcpy(modified_format + current_length, " - ", MAX_MODIFIED_FORMAT_LENGTH - current_length);
     strlcpy(modified_format + current_length, format, MAX_MODIFIED_FORMAT_LENGTH - current_length);
 
+    LogLine line;
     va_list args;
     va_start(args, format);
-    vfctprintf(&putchar_with_level, &requested_level, modified_format, args);
+    vfctprintf(&AppendToLine, &line, modified_format, args);
     va_end(args);
+    line.Flush();
 }
 
 
@@ -108,8 +131,6 @@ void __LogWithoutLineNumberInternal(LogLevel log_level, const char *filename, co
 
     char modified_format[MAX_MODIFIED_FORMAT_LENGTH + 1];
 
-    LogLevel requested_level = log_level;
-
     const char *level_literal = LogLevelNames[static_cast<uint32_t>(log_level)];
 
     char *filename_without_path = strrchr(filename, '/');
@@ -126,8 +147,10 @@ void __LogWithoutLineNumberInternal(LogLevel log_level, const char *filename, co
     current_length += strlcpy(modified_format + current_length, " - ", MAX_MODIFIED_FORMAT_LENGTH - current_length);
     strlcpy(modified_format + current_length, format, MAX_MODIFIED_FORMAT_LENGTH - current_length);
 
+    LogLine line;
     va_list args;
     va_start(args, format);
-    vfctprintf(&putchar_with_level, &requested_level, modified_format, args);
+    vfctprintf(&AppendToLine, &line, modified_format, args);
     va_end(args);
+    line.Flush();
 }

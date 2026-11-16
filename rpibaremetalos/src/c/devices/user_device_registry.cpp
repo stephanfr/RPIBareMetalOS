@@ -38,6 +38,11 @@ namespace
         {RPIBoardType::RPI3, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0x3F300000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI4, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0xFE340000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI5, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0x1000FFF000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
+
+        //  The WiFi chip's SDIO controller: the Pi 4's legacy EMMC, the Pi 5's sdio2.  The card interrupt arrives on it.
+
+        {RPIBoardType::RPI4, {UserDeviceId::WIFI_SDIO, DEVICE_NAME_WIFI_SDIO, 0xFE300000, PAGE_4K, Interrupts::WIFI_SDIO}},
+        {RPIBoardType::RPI5, {UserDeviceId::WIFI_SDIO, DEVICE_NAME_WIFI_SDIO, 0x1001100000, PAGE_4K, Interrupts::WIFI_SDIO}},
     };
 }
 

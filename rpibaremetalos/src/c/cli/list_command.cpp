@@ -59,7 +59,13 @@ namespace cli::commands
 
         if (additional_path != nullptr)
         {
-            directory_absolute_path += "/";
+            //  At the root the path already ends in its separator.
+
+            if ((directory_absolute_path.size() == 0) || (directory_absolute_path[directory_absolute_path.size() - 1] != '/'))
+            {
+                directory_absolute_path += "/";
+            }
+
             directory_absolute_path += additional_path;
         }
 

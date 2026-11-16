@@ -16,15 +16,17 @@
 #include "cli/halt_reboot_commands.h"
 #include "cli/hypervisor_command.h"
 #include "cli/list_command.h"
+#include "cli/net_command.h"
 #include "cli/rename_command.h"
 #include "cli/show_command.h"
 #include "cli/test_command.h"
+#include "cli/wifi_command.h"
 
 namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<10>
+    class CLIRoot : public CLIParentCommand<14>
     {
     public:
         static const CLIRoot instance;
@@ -39,7 +41,11 @@ namespace cli
                                     commands::CLIDeleteCommand::instance,
                                     commands::CLIRenameCommand::instance,
                                     commands::CLITestCommand::instance,
-                                    commands::CLIHypervisorCommand::instance})
+                                    commands::CLIHypervisorCommand::instance,
+                                    commands::CLINetCommand::instance,
+                                    commands::CLIPingCommand::instance,
+                                    commands::CLINslookupCommand::instance,
+                                    commands::CLIWiFiCommand::instance})
         {
         }
 

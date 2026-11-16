@@ -15,6 +15,17 @@
     .section .text.start, "ax"
     .globl  _start
 _start:
+    mov     x19, x0                     //  main's argument, kept across the C++ constructors
+    adrp    x20, __init_array_start
+    add     x20, x20, :lo12:__init_array_start
+    adrp    x21, __init_array_end
+    add     x21, x21, :lo12:__init_array_end
+2:  cmp     x20, x21
+    b.hs    3f
+    ldr     x9, [x20], #8
+    blr     x9
+    b       2b
+3:  mov     x0, x19
     bl      main
     mov     w8, #SYS_EXIT_NUMBER
     svc     #0

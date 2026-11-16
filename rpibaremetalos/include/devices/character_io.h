@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <stddef.h>
+
 #include <character_io>
 
 #include "os_entity.h"
@@ -51,6 +53,16 @@ public:
     {
         (void)c;
         return false;
+    }
+
+    //  Text that another writer's output can't land inside, where the device can manage it.
+
+    virtual void Write(const char *text, size_t length)
+    {
+        for (size_t i = 0; i < length; i++)
+        {
+            putc(static_cast<unsigned char>(text[i]));
+        }
     }
 
     CharacterIODevice &operator <<(const char *str)
@@ -122,6 +134,12 @@ public:
     {
         primary_.putc(c);
         secondary_.putc(c);
+    }
+
+    void Write(const char *text, size_t length) override
+    {
+        primary_.Write(text, length);
+        secondary_.Write(text, length);
     }
 
     unsigned int getc(void) override

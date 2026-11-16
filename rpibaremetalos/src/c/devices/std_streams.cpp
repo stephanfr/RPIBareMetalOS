@@ -41,3 +41,14 @@ extern "C" void putchar_(char c)
     Hypervisor::ConsoleWrite(&c, 1);
 }
 
+void WriteStdout(const char *text, size_t length)
+{
+    if ((stdout != NULL) && !el2_console_only)
+    {
+        stdout->Write(text, length);
+        return;
+    }
+
+    Hypervisor::ConsoleWrite(text, length);
+}
+

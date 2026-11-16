@@ -57,6 +57,23 @@ bool KernelCommandLine::FindSetting(const char *setting, minstd::string &value)
     return true;
 }
 
+bool KernelCommandLine::HighSpeedBus(const char *setting)
+{
+    minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> speed;
+
+    if (!FindSetting(setting, speed) || (speed == "high"))
+    {
+        return true;
+    }
+
+    if (!(speed == "default"))
+    {
+        LogWarning("Kernel command line: %s=%s is neither high nor default: default speed, 25 MHz\n", setting, speed.c_str());
+    }
+
+    return false;
+}
+
 HostType KernelCommandLine::Host()
 {
     minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> host_string;
@@ -93,6 +110,20 @@ bool KernelCommandLine::BoardMACAddress(MACAddress &out_mac)
     }
 
     return MACAddress::FromString(mac_setting.c_str(), out_mac);
+}
+
+bool KernelCommandLine::DeviceTreeAddress(uint64_t &physical_address)
+{
+    minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> setting;
+
+    if (!FindSetting(DEVICE_TREE_SETTING, setting))
+    {
+        return false;
+    }
+
+    physical_address = ParseHexUint32(setting.c_str());
+
+    return physical_address != 0;
 }
 
 bool KernelCommandLine::VideocoreMemoryBase(uint32_t &value)

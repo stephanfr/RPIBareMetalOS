@@ -9,6 +9,8 @@
 #include <fixed_string>
 #include <string.h>
 
+#include "net/network.h"
+#include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
 #include "platform/kernel_command_line.h"
 #include "platform/mmu_manager.h"
@@ -20,6 +22,7 @@
 #include "devices/video/video_framebuffer.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
+#include "devices/wifi_proxy.h"
 #include "task/channels.h"
 #include "services/driver_manager.h"
 #include "devices/scheduler_clock.h"
@@ -56,6 +59,21 @@ extern "C" void kernel_main()
     const Hypervisor::VersionInfo hypervisor_version = Hypervisor::Version();
     printf("Hypervisor v%u.%u (ABI %u.%u)\n", hypervisor_version.major, hypervisor_version.minor,
            hypervisor_version.abi_major, hypervisor_version.abi_minor);
+
+    const FirmwareDeviceTreeCapture &device_tree = GetFirmwareDeviceTreeCapture();
+
+    if (device_tree.status == FirmwareDeviceTreeStatus::CAPTURED)
+    {
+        printf("Device tree: %u bytes from %#lx\n", GetFirmwareDeviceTree().TotalSize(), device_tree.physical_address);
+    }
+    else if (device_tree.status == FirmwareDeviceTreeStatus::REFUSED)
+    {
+        printf("Device tree at %#lx: refused, %s\n", device_tree.physical_address, ToString(device_tree.open_result));
+    }
+    else
+    {
+        printf("Device tree at %#lx: %s\n", device_tree.physical_address, ToString(device_tree.status));
+    }
 
     static const char hvc_hello[] = "HYP console: hello from EL1\n";
     Hypervisor::ConsoleWrite(hvc_hello, sizeof(hvc_hello) - 1);
@@ -106,6 +124,8 @@ extern "C" void kernel_main()
 
     InitializeUserDevices();
     InitializeChannels();
+    InitializeNetwork();
+    InitializeWiFi();
 
     //  This registers an ISR too.  The ISR map is not locked against concurrent dispatch, so every registration
     //      happens here, before interrupts flow.
@@ -154,9 +174,14 @@ extern "C" void kernel_main()
         printf("Failed to start the driver manager\n");
     }
 
+    StartNetworkTask();
+    StartWiFiTask();
+
     //  The SD card's driver runs at EL0, so the filesystems mount once the driver manager has it serving.
 
     filesystems::MountSDCardFilesystems();
+
+    JoinWiFiAtBoot();
 
     //  Start the command line interface
 

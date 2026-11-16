@@ -82,6 +82,13 @@ public:
     static int64_t MailboxCall(uint64_t physical_address, uint32_t size);
     static int64_t MailboxStep(uint64_t physical_address, uint32_t size, uint64_t mode);
 
+    //  DEVICE_TRANSFER: 'words' 32-bit accesses to the data port at physical 'port', moving them to or from 'buffer',
+    //      which must be 4-byte aligned in the kernel's RAM.  The cache maintenance EL2's uncached accesses need is done
+    //      here, so a buffer stage-2 denies faults in the kernel instead of being refused.  Returns an HVC result code: HVC_INVALID_PARAMETER for a port, buffer or count EL2 refuses,
+    //      HVC_NOT_SUPPORTED before stage-2's tables are built.
+
+    static int64_t DeviceTransfer(uint64_t port, void *buffer, uint32_t words, bool to_device);
+
     //  Stage-2 maps only the device pages the kernel uses.  For bringing up a board, Stage2Audit, before
     //      StartStage2, makes a blocked page pass through with a "HYP S2 AUDIT" line instead of faulting.  Lockdown,
     //      once, after the interrupt controllers are up, makes what routes the Pi 5's RP1 DMA and MSIs read-only:
@@ -133,7 +140,7 @@ public:
 
     //  The live-update HVCs, for LiveUpdate and the ABI tests.  Each returns an HVC result code.  'image' must be in
     //      the kernel's linear map, or the result is HVC_INVALID_PARAMETER; UpdatePrepare cleans it to the point of
-    //      coherency, because EL2 reads it with the MMU off.  UpdateJoin blocks this core at EL2 until UpdateCommit, on another
+    //      coherency, because EL2 reads it uncached.  UpdateJoin blocks this core at EL2 until UpdateCommit, on another
     //      core, releases or aborts the update.
 
     static int64_t UpdatePrepare(const void *image, size_t size);

@@ -28,8 +28,11 @@ private:
     static constexpr uint64_t GICC_BASE                = 0xFF842000;
     static constexpr uint32_t SYSTEM_TIMER_SPI_BASE_INTID = 96;
 
-    static constexpr uint32_t PERIPHERAL_COUNT = 1;
+    //  The WiFi chip's SDIO controller shares VC IRQ 62 with EMMC2, whose driver never enables a signal.
+
+    static constexpr uint32_t PERIPHERAL_COUNT = 2;
     static constexpr GICPeripheralInterrupt PERIPHERALS[PERIPHERAL_COUNT] = {
         {Interrupts::UART0, 153, InterruptTrigger::LEVEL},
+        {Interrupts::WIFI_SDIO, 158, InterruptTrigger::LEVEL},
     };
 };

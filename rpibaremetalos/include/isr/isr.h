@@ -23,6 +23,7 @@ typedef enum class Interrupts : uint32_t
     ARM_GENERIC_TIMER = 128,
     ARM_VIRTUAL_TIMER = 129,
     UART0 = 192,
+    WIFI_SDIO = 193,
 } Interrupts;
 
 const char *ToString(Interrupts interrupt);

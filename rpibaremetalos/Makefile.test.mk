@@ -18,7 +18,18 @@ CPP_TEST_SRC_DIRS := test/src
 
 C_SRC   :=
 CPP_SRC :=  src/c/cli/command_parser.cpp \
+			src/c/platform/device_tree.cpp \
 			src/c/devices/user_device_registry.cpp \
+			src/c/devices/wifi_join.cpp \
+			src/c/devices/wifi_scan.cpp \
+			src/c/net/arp.cpp \
+			src/c/net/dhcp.cpp \
+			src/c/net/dns.cpp \
+			src/c/net/icmp.cpp \
+			src/c/net/ipv4.cpp \
+			src/c/net/ipv4_address.cpp \
+			src/c/net/network_stack.cpp \
+			src/c/net/udp.cpp \
 			src/c/platform/platform_sw_rngs.cpp \
 			src/c/services/os_entity_registry.cpp \
 			src/c/services/murmur_hash.cpp \
@@ -48,7 +59,7 @@ TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_T
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -Iinclude -Ihypervisor/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include
+INCLUDE_DIRS := -Iinclude -Ihypervisor/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
 LDFLAGS += -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
 LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 

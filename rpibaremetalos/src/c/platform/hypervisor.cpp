@@ -155,62 +155,6 @@ namespace
     bool stage2_audit = false;
     bool locked_down = false;
 
-    //  'path' is on the boot partition; a path without a leading '/' starts at its root.
-
-    PointerResult<filesystems::FilesystemResultCodes, filesystems::File> OpenOnBootPartition(const char *path)
-    {
-        using Result = PointerResult<filesystems::FilesystemResultCodes, filesystems::File>;
-
-        auto filesystem = filesystems::GetBootFilesystem();
-
-        if (filesystem.Failed())
-        {
-            return Result::Failure(filesystems::FilesystemResultCodes::UNABLE_TO_FIND_BOOT_FILESYSTEM);
-        }
-
-        char directory[MAX_FILENAME_LENGTH + 2] = "/";
-        const char *filename = path;
-        size_t length = 0;
-
-        while ((path[length] != '\0') && (length <= MAX_FILENAME_LENGTH))
-        {
-            if (path[length] == '/')
-            {
-                filename = path + length + 1;
-            }
-
-            length++;
-        }
-
-        const size_t directory_length = static_cast<size_t>(filename - path);
-
-        if ((length > MAX_FILENAME_LENGTH) || (*filename == '\0'))
-        {
-            return Result::Failure(filesystems::FilesystemResultCodes::FILE_NOT_FOUND);
-        }
-
-        if (directory_length > 1)
-        {
-            const size_t offset = (path[0] == '/') ? 0 : 1;
-
-            for (size_t i = 0; i < directory_length - 1; i++)
-            {
-                directory[offset + i] = path[i];
-            }
-
-            directory[offset + directory_length - 1] = '\0';
-        }
-
-        auto parent = filesystem->GetDirectory(minstd::fixed_string<MAX_FILENAME_LENGTH + 2>(directory));
-
-        if (parent.Failed())
-        {
-            return Result::Failure(parent.ResultCode());
-        }
-
-        return parent->OpenFile(minstd::fixed_string<MAX_FILENAME_LENGTH + 1>(filename), filesystems::FileModes::READ);
-    }
-
     HypervisorUpdateResult Update(const char *path)
     {
         const Hypervisor::VersionInfo running = Hypervisor::Version();
@@ -220,7 +164,7 @@ namespace
             return HypervisorUpdateResult::NOT_SUPPORTED;
         }
 
-        auto file = OpenOnBootPartition(path);
+        auto file = filesystems::OpenOnBootPartition(path);
 
         if (file.Failed())
         {
@@ -389,6 +333,33 @@ int64_t Hypervisor::MailboxStep(uint64_t physical_address, uint32_t size, uint64
     return Call(HVC_FN_MAILBOX_CALL, {physical_address, size, mode}).x0;
 }
 
+//  A line cached across the call could be written back over what EL2 stored, or read in place of it.
+
+int64_t Hypervisor::DeviceTransfer(uint64_t port, void *buffer, uint32_t words, bool to_device)
+{
+    const uintptr_t start = reinterpret_cast<uintptr_t>(buffer);
+    const size_t length = static_cast<size_t>(words) * 4;
+
+    if (to_device)
+    {
+        CleanToPointOfCoherency(start, length);
+    }
+    else
+    {
+        CleanAndInvalidateToPointOfCoherency(start, length);
+    }
+
+    const uint64_t direction = to_device ? HVC_TRANSFER_TO_DEVICE : HVC_TRANSFER_TO_BUFFER;
+    const int64_t result = Call(HVC_FN_DEVICE_TRANSFER, {port, KernelVirtualAddressToPhysical(start), words, direction}).x0;
+
+    if (!to_device)
+    {
+        CleanAndInvalidateToPointOfCoherency(start, length);
+    }
+
+    return result;
+}
+
 //  Each step holds the core at EL2 for at most HVC_MAILBOX_SLICE_MS; between steps it takes interrupts as usual.
 
 int64_t Hypervisor::MailboxCall(uint64_t physical_address, uint32_t size)
@@ -445,7 +416,7 @@ int64_t Hypervisor::UpdatePrepare(const void *image, size_t size)
         return HVC_INVALID_PARAMETER;
     }
 
-    CleanToPointOfCoherency(reinterpret_cast<uintptr_t>(image), size); //  EL2 reads it with its MMU off
+    CleanToPointOfCoherency(reinterpret_cast<uintptr_t>(image), size); //  EL2 reads it uncached
 
     return UpdateCall(HVC_FN_UPDATE_PREPARE, KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(image)), size);
 }
@@ -532,6 +503,10 @@ HypervisorUpdateResult Hypervisor::CommitUpdate(uint64_t withheld_cores)
 
     RestoreIRQs(daif);
 
+    //  An image whose EL2 tables differ from the running ones is refused at COMMIT, which releases the joiners with an
+    //      abort.
+
+    const int64_t joiners_expected = (commit == HVC_IMAGE_REJECTED) ? HVC_UPDATE_ABORTED : commit;
     bool joiners_agree = true;
 
     for (uint32_t core = 0; core < MAX_CORES; core++)
@@ -546,7 +521,7 @@ HypervisorUpdateResult Hypervisor::CommitUpdate(uint64_t withheld_cores)
             joiner->Join();
         }
 
-        joiners_agree = joiners_agree && (joiners[core].Result() == commit);
+        joiners_agree = joiners_agree && (joiners[core].Result() == joiners_expected);
     }
 
     if (!joiners_agree)
@@ -561,6 +536,9 @@ HypervisorUpdateResult Hypervisor::CommitUpdate(uint64_t withheld_cores)
 
     case HVC_UPDATE_ABORTED:
         return fork_failed ? HypervisorUpdateResult::FORK_FAILED : HypervisorUpdateResult::ABORTED;
+
+    case HVC_IMAGE_REJECTED:
+        return HypervisorUpdateResult::IMAGE_REJECTED;
 
     default:
         return HypervisorUpdateResult::INTERNAL_ERROR;

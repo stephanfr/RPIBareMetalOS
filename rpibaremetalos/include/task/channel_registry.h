@@ -11,7 +11,9 @@
 
 #include "uapi/channels.h"
 #include "uapi/console.h"
+#include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
+#include "uapi/wifi.h"
 
 typedef enum class ChannelId : uint32_t
 {
@@ -19,6 +21,8 @@ typedef enum class ChannelId : uint32_t
     HW_RNG,
     CONSOLE,
     SD_CARD,
+    TEST_NIC,
+    WIFI,
 
     COUNT
 } ChannelId;
@@ -50,6 +54,10 @@ constexpr size_t ChannelDataSize(ChannelId id)
 
     case ChannelId::SD_CARD:
         return SD_CARD_DATA_SIZE;
+
+    case ChannelId::TEST_NIC:
+    case ChannelId::WIFI:
+        return PACKET_RING_DATA_SIZE;
 
     default:
         return 0;

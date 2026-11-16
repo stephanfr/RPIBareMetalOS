@@ -36,3 +36,17 @@ __embedded_sd_card_driver_start:
 __embedded_sd_card_driver_end:
 
     .balign 4096
+    .globl  __embedded_test_nic_driver_start
+__embedded_test_nic_driver_start:
+    .incbin "build/user/test_nic_driver.bin"
+    .globl  __embedded_test_nic_driver_end
+__embedded_test_nic_driver_end:
+
+    .balign 4096
+    .globl  __embedded_wifi_driver_start
+__embedded_wifi_driver_start:
+    .incbin "build/user/wifi_driver.bin"
+    .globl  __embedded_wifi_driver_end
+__embedded_wifi_driver_end:
+
+    .balign 4096

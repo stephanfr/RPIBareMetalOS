@@ -22,13 +22,30 @@ namespace cli::commands
                           CLISessionContext &context) const override;
     };
 
-    class CLIShowCommand : public CLIParentCommand<1>
+    //  show devicetree [path]: a node of the device tree the firmware passed, its properties and its children's names.
+    //      The path may start with an alias; the default is the root.
+
+    class CLIShowDeviceTreeCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLIShowDeviceTreeCommand instance;
+
+        CLIShowDeviceTreeCommand()
+            : CLICommandExecutor("devicetree")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser,
+                          CLISessionContext &context) const override;
+    };
+
+    class CLIShowCommand : public CLIParentCommand<2>
     {
     public:
         static const CLIShowCommand instance;
 
         CLIShowCommand()
-            : CLIParentCommand("show", {CLIShowDiagnosticsCommand::instance})
+            : CLIParentCommand("show", {CLIShowDiagnosticsCommand::instance, CLIShowDeviceTreeCommand::instance})
         {
         }
     };

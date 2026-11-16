@@ -13,11 +13,13 @@
 #include "uapi/channels.h"
 #include "uapi/console.h"
 #include "uapi/hw_rng.h"
+#include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
 
 namespace
 {
-    constexpr const char *CHANNEL_NAMES[] = {CHANNEL_NAME_TEST_ECHO, CHANNEL_NAME_HW_RNG, CHANNEL_NAME_CONSOLE, CHANNEL_NAME_SD_CARD};
+    constexpr const char *CHANNEL_NAMES[] = {CHANNEL_NAME_TEST_ECHO, CHANNEL_NAME_HW_RNG, CHANNEL_NAME_CONSOLE, CHANNEL_NAME_SD_CARD, CHANNEL_NAME_TEST_NIC,
+                                              CHANNEL_NAME_WIFI};
 
     static_assert(sizeof(CHANNEL_NAMES) / sizeof(CHANNEL_NAMES[0]) == static_cast<uint32_t>(ChannelId::COUNT), "a name per channel");
     static_assert(static_cast<uint64_t>(ChannelId::COUNT) * USER_CHANNEL_SLOT <= USER_CHANNEL_TOP - USER_CHANNEL_BASE, "a slot per channel");

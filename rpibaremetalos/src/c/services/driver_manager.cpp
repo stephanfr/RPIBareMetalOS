@@ -12,6 +12,7 @@
 #include "devices/rng_proxy.h"
 #include "devices/sd_card_proxy.h"
 #include "devices/user_device_registry.h"
+#include "devices/wifi_chip.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/stats_db.h"
 #include "task/channel_registry.h"
@@ -42,6 +43,7 @@ namespace
         DeviceCapabilities devices;
         ChannelCapabilities channels;
         bool (*start_at_boot)();            //  null: only when asked
+        void (*before_start)();             //  on the manager's task before each start, restarts included; may sleep
     };
 
     bool Always()
@@ -55,10 +57,12 @@ namespace
     }
 
     constexpr DriverDefinition DRIVERS[] = {
-        {"test-echo", "embedded:hello.bin", EchoDriverCase, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO), nullptr},
-        {"hw-rng", "embedded:hw_rng_driver.bin", nullptr, CapabilityFor(UserDeviceId::HW_RNG), CapabilityFor(ChannelId::HW_RNG), HardwareRNGPresent},
-        {"console", "embedded:console_driver.bin", nullptr, CapabilityFor(UserDeviceId::CONSOLE_UART), CapabilityFor(ChannelId::CONSOLE), Always},
-        {"sd-card", "embedded:sd_card_driver.bin", SDCardDriverArgument, CapabilityFor(UserDeviceId::SD_CARD), CapabilityFor(ChannelId::SD_CARD), Always},
+        {"test-echo", "embedded:hello.bin", EchoDriverCase, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO), nullptr, nullptr},
+        {"hw-rng", "embedded:hw_rng_driver.bin", nullptr, CapabilityFor(UserDeviceId::HW_RNG), CapabilityFor(ChannelId::HW_RNG), HardwareRNGPresent, nullptr},
+        {"console", "embedded:console_driver.bin", nullptr, CapabilityFor(UserDeviceId::CONSOLE_UART), CapabilityFor(ChannelId::CONSOLE), Always, nullptr},
+        {"sd-card", "embedded:sd_card_driver.bin", SDCardDriverArgument, CapabilityFor(UserDeviceId::SD_CARD), CapabilityFor(ChannelId::SD_CARD), Always, nullptr},
+        {"test-nic", "embedded:test_nic_driver.bin", nullptr, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_NIC), nullptr, nullptr},
+        {"wifi", "embedded:wifi_driver.bin", WiFiDriverArgument, CapabilityFor(UserDeviceId::WIFI_SDIO), CapabilityFor(ChannelId::WIFI), nullptr, CycleWiFiPower},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -172,7 +176,7 @@ namespace
                 {
                     if ((!wanted || restart) && !slot.killed_)
                     {
-                        Kill(id, wanted ? "to restart it" : "to stop it");
+                        Kill(id, wanted);
                     }
 
                     break;
@@ -216,11 +220,18 @@ namespace
         //  The process may finish an uninterruptible wait first, so this only starts it going: the reaper's release
         //      still marks the exit.
 
-        static void Kill(uint32_t id, const char *why)
+        static void Kill(uint32_t id, bool restarting)
         {
             DriverSlot &slot = slots[id];
 
-            LogError("Driver '%s' (process %u) killed %s\n", DRIVERS[id].name, slot.process_id_.load(), why);
+            if (restarting)
+            {
+                LogWarning("Driver '%s' (process %u) killed to restart it\n", DRIVERS[id].name, slot.process_id_.load());
+            }
+            else
+            {
+                LogInfo("Driver '%s' (process %u) killed to stop it\n", DRIVERS[id].name, slot.process_id_.load());
+            }
 
             slot.killed_ = true;
             slot.kills_.fetch_add(1);
@@ -247,6 +258,11 @@ namespace
             minstd::fixed_string<MAX_FILENAME_LENGTH> image(driver.image);
 
             slot.released_.store(false, minstd::memory_order_release);
+
+            if (driver.before_start != nullptr)
+            {
+                driver.before_start();
+            }
 
             const unsigned long argument = (driver.argument != nullptr) ? driver.argument() : 0;
 

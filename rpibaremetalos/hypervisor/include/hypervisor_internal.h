@@ -26,7 +26,7 @@
 
 #define HYP_STATE ((volatile HypervisorState *)HYPERVISOR_STATE_ADDRESS)
 
-//  EL2's own register accesses.  A fault on one is fatal; accesses made for VM 1 use HypDeviceLoad and HypDeviceStore.
+//  EL2's own register accesses.  A fault on one is fatal; accesses made for VM 1 use hypervisor_device_access.S.
 
 static inline uint32_t HypRead32(uint64_t address)
 {
@@ -36,6 +36,26 @@ static inline uint32_t HypRead32(uint64_t address)
 static inline void HypWrite32(uint64_t address, uint32_t value)
 {
     *(volatile uint32_t *)address = value;
+}
+
+//  Writes back and drops [start, start + size) from every cache, to the point of coherency.  For memory in EL2's
+//      cached region that something uncached shares: before it reads what EL2 wrote, and before EL2 reads what it
+//      wrote.
+
+static inline void HypCleanInvalidateToPoC(uint64_t start, uint64_t size)
+{
+    uint64_t ctr;
+
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+
+    const uint64_t line = 4ull << ((ctr >> 16) & 0xF);
+
+    for (uint64_t address = start & ~(line - 1); address < start + size; address += line)
+    {
+        __asm__ volatile("dc civac, %0" : : "r"(address) : "memory");
+    }
+
+    __asm__ volatile("dsb sy" : : : "memory");
 }
 
 //  HCR_EL2: AArch64 EL1, and set/way invalidation override (hardwired on the Pi 3).  With stage-2 on, also VM, and FB
@@ -57,7 +77,7 @@ __attribute__((noreturn)) void HypervisorFatal(const HypervisorFrame *frame, uin
 
 uint64_t HypervisorHandleSync(HypervisorFrame *frame);
 
-//  A synchronous exception from EL2 itself.  Returns only for a device fault in HypDeviceLoad or HypDeviceStore, with
+//  A synchronous exception from EL2 itself.  Returns only for a device fault in hypervisor_device_access.S, with
 //      ELR_EL2 set to resume at HypDeviceAccessFaulted; anything else is fatal.
 
 void HypervisorHandleSyncCurrent(HypervisorFrame *frame);
@@ -67,6 +87,12 @@ void HypervisorHandleSyncCurrent(HypervisorFrame *frame);
 
 uint32_t HypDeviceLoad(uint64_t address, uint32_t size, uint64_t *value);
 uint32_t HypDeviceStore(uint64_t address, uint32_t size, uint64_t value);
+
+//  'words' 32-bit accesses to the port, to or from 'buffer' (4-byte aligned RAM).  0 when all completed; 1 when the
+//      device faulted, with the transfer stopped there and ELR_EL2 and SPSR_EL2 as they were.
+
+uint32_t HypDeviceReadBlock(uint64_t port, uint64_t buffer, uint64_t words);
+uint32_t HypDeviceWriteBlock(uint64_t port, uint64_t buffer, uint64_t words);
 
 //  hypervisor_stage2.c.  The HVC handlers return HYP_EXIT_ERET with the result in frame->x[0].
 
@@ -80,11 +106,12 @@ uint64_t HypervisorLockdown(HypervisorFrame *frame, uint32_t core);
 
 uint64_t HypervisorStage2Fault(HypervisorFrame *frame, uint64_t esr);
 
-//  hypervisor_mailbox_call.c.  One property message at physical 'message' (16-byte aligned, below 1 GB) through the
-//      VideoCore mailbox whose registers are at 'registers', after dropping any stale replies.  1 once the reply is
-//      in the message; 0 on a timeout, after which the reply may still arrive in the message.
+//  hypervisor_mailbox_call.c.  One property message of 'size' bytes at physical 'message' (16-byte aligned, below
+//      1 GB) through the VideoCore mailbox whose registers are at 'registers', after dropping any stale replies.  The
+//      message may be in EL2's cached region: it is cleaned before it is sent and invalidated before the reply is read.
+//      1 once the reply is in the message; 0 on a timeout, after which the reply may still arrive in the message.
 
-uint32_t HypervisorMailboxExchange(uint64_t registers, uint64_t message, uint32_t timeout_ms);
+uint32_t HypervisorMailboxExchange(uint64_t registers, uint64_t message, uint32_t size, uint32_t timeout_ms);
 
 uint64_t HypervisorMailboxCall(HypervisorFrame *frame, uint32_t core);
 
@@ -105,6 +132,10 @@ uint32_t HypervisorMediate(volatile HypervisorState *state, HypervisorFrame *fra
 //  The faulting access done at 'ipa' (== PA) as VM 1 made it.  The same return as HypervisorMediate.
 
 uint32_t HypervisorPassThrough(HypervisorFrame *frame, uint64_t esr, uint64_t ipa);
+
+//  DEVICE_TRANSFER (hypervisor_config.h).
+
+uint64_t HypervisorDeviceTransfer(HypervisorFrame *frame);
 
 //  Live install: HCR_EL2, and VTCR_EL2 and VTTBR_EL2 when this core had stage-2 on, from the state.
 

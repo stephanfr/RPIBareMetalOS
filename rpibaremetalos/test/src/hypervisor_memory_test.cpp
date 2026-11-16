@@ -157,7 +157,7 @@ namespace
             CHECK_TRUE(MappedAs(POOL_PA - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
             CHECK_TRUE(MappedAs(POOL_PA + HYPERVISOR_POOL_SIZE, STAGE2_ATTRIBUTES_NORMAL));
 
-            CHECK(tables.pool_used < 16);
+            CHECK(tables.pool_used < 24);
         }
     }
 
@@ -314,7 +314,7 @@ namespace
         CHECK_TRUE(MappedAs(8 * GB_1 - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
         CHECK_EQUAL(STAGE2_REASON_NONE, UnmappedReason(8 * GB_1));
 
-        const uint64_t allowed[] = {0x107C003000, 0x107D208000, 0x107FFF9000, 0x107FFFA000, 0x107FFFB000,
+        const uint64_t allowed[] = {0x107C003000, 0x107D208000, 0x107D508000, 0x107FFF9000, 0x107FFFA000, 0x107FFFB000,
                                     0x1000120000, 0x100012F000, 0x1000130000,
                                     0x1F00018000, 0x1F00030000, 0x1F00034000, 0x1F000D0000, 0x1F000F0000, 0x1F00108000,
                                     0x1F00410000, 0x1F00800000, 0x1F0080F000};
@@ -326,7 +326,9 @@ namespace
 
         //  RP1's Ethernet, DMA controller, SDIO and USB, among the rest.
 
-        const uint64_t blocked[] = {0x1000000000, 0x1000010000, 0x1000FFE000, 0x107FFFC000,
+        //  The GPIO page is allowed alone: its neighbour, the pin mux, was set at boot before stage-2.
+
+        const uint64_t blocked[] = {0x1000000000, 0x1000010000, 0x1000FFE000, 0x107D504000, 0x107D507000, 0x107D509000, 0x107FFFC000,
                                     0x1F00000000, 0x1F00100000, 0x1F00188000, 0x1F00180000, 0x1F00200000, 0x1F00300000,
                                     0x1F00400000, 0x1F00411000, 0x1F00810000, 0x1FFFFFF000};
 
@@ -489,7 +491,7 @@ namespace
         CHECK_EQUAL(0U, HypervisorMailboxRegisters(0));
     }
 
-    TEST(HypervisorMediatedDeviceTests, EverySdControllerTheKernelMayUseIsMediated)
+    TEST(HypervisorMediatedDeviceTests, EverySdioControllerTheKernelMayUseIsMediated)
     {
         struct Controller
         {
@@ -498,9 +500,10 @@ namespace
         };
 
         const Controller controllers[] = {{RPI_BOARD_ENUM_RPI3, 0x3F300000},
-                                          {RPI_BOARD_ENUM_RPI4, 0xFE300000}, //  QEMU's
+                                          {RPI_BOARD_ENUM_RPI4, 0xFE300000}, //  QEMU's SD card; the WiFi chip's on hardware
                                           {RPI_BOARD_ENUM_RPI4, 0xFE340000}, //  EMMC2
-                                          {RPI_BOARD_ENUM_RPI5, 0x1000FFF000}};
+                                          {RPI_BOARD_ENUM_RPI5, 0x1000FFF000}, //  sdio1, the SD card's
+                                          {RPI_BOARD_ENUM_RPI5, 0x1001100000}}; //  sdio2, the WiFi chip's
 
         for (const Controller &controller : controllers)
         {
@@ -521,6 +524,72 @@ namespace
         CHECK_EQUAL(0U, HypervisorMediatedDeviceFor(RPI_BOARD_ENUM_RPI3, POOL_PA, test_page - 1, &device));
         CHECK_EQUAL(0U, HypervisorMediatedDeviceFor(RPI_BOARD_ENUM_RPI3, POOL_PA, test_page + 0x1000, &device));
         CHECK_EQUAL(0U, HypervisorMediatedDeviceFor(0, POOL_PA, test_page, &device));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorTransferCheckTests)
+    {
+        Stage2Tables tables{};
+        HypervisorMediatedDevice device{};
+
+        static constexpr uint64_t RAM_BUFFER = 0x200000;
+        static constexpr uint64_t TEST_PORT = POOL_PA + HYPERVISOR_MMIO_TEST_OFFSET;
+        static constexpr uint64_t SD_DATA_PORT = 0xFE340000 + 0x20;
+
+        void setup() override
+        {
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+        }
+
+        int64_t Check(uint64_t port, uint64_t buffer, uint64_t words, uint64_t direction = HVC_TRANSFER_TO_BUFFER)
+        {
+            return HypervisorTransferCheck(&tables, RPI_BOARD_ENUM_RPI4, POOL_PA, port, buffer, words, direction, &device);
+        }
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorTransferCheckTests, AnSdhciDataPortAndAnyTestRegisterAreTransferPorts)
+    {
+        CHECK_EQUAL(HVC_SUCCESS, Check(SD_DATA_PORT, RAM_BUFFER, HVC_TRANSFER_MAX_WORDS));
+        CHECK_EQUAL(HYPERVISOR_DEVICE_SDHCI, device.kind);
+        CHECK_EQUAL(HVC_SUCCESS, Check(SD_DATA_PORT, RAM_BUFFER, 1, HVC_TRANSFER_TO_DEVICE));
+
+        for (uint64_t offset = 0; offset < HYPERVISOR_MMIO_TEST_SIZE; offset += 4)
+        {
+            CHECK_EQUAL(HVC_SUCCESS, Check(TEST_PORT + offset, RAM_BUFFER, 4));
+            CHECK_EQUAL(HYPERVISOR_DEVICE_MMIO_TEST, device.kind);
+        }
+    }
+
+    TEST(HypervisorTransferCheckTests, OtherRegistersAndUnmediatedPagesAreRefused)
+    {
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT + 4, RAM_BUFFER, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT - 0x20, RAM_BUFFER, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(TEST_PORT + 2, RAM_BUFFER, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(TEST_PORT + HYPERVISOR_MMIO_TEST_SIZE, RAM_BUFFER, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(TEST_PORT + HYPERVISOR_MMIO_TEST_DEVICE_FAULT, RAM_BUFFER, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0xFE200000, RAM_BUFFER, 4)); //  GPIO, passed through, not mediated
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(RAM_BUFFER, RAM_BUFFER + 0x1000, 4));
+    }
+
+    TEST(HypervisorTransferCheckTests, TheCountAndDirectionMustBeInRange)
+    {
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, RAM_BUFFER, 0));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, RAM_BUFFER, HVC_TRANSFER_MAX_WORDS + 1));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, RAM_BUFFER, UINT64_MAX));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, RAM_BUFFER, 4, 2));
+    }
+
+    TEST(HypervisorTransferCheckTests, TheBufferMustBeAlignedRamOfVm1s)
+    {
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, RAM_BUFFER + 2, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, HYPERVISOR_LOAD_ADDRESS, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, POOL_PA, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, POOL_PA - 8, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, 0xFE340000, 4));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, GB_1 - 8, 4));
+        CHECK_EQUAL(HVC_SUCCESS, Check(SD_DATA_PORT, POOL_PA - 16, 4));
     }
 
 #pragma GCC diagnostic push

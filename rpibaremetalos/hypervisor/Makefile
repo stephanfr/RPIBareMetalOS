@@ -49,7 +49,7 @@ $(shell mkdir -p $(BUILD_ROOT); echo '$(HYP_DEFINES)' | cmp -s - $(FLAGS_STAMP) 
 
 HYP_INCLUDES := -Iinclude -I../include $(INCLUDE_DIRS)
 
-#  EL2 runs with its MMU off: no FP/SIMD (EL2 doesn't save the kernel's), and no loop-to-memset/memcpy
+#  EL2 is freestanding: no FP/SIMD (EL2 doesn't save the kernel's), and no loop-to-memset/memcpy
 #      transformations, whose library calls would not resolve.
 HYP_C_FLAGS := $(C_FLAGS) -mgeneral-regs-only -fno-builtin -fno-tree-loop-distribute-patterns -O2
 

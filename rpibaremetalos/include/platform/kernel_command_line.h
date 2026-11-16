@@ -36,6 +36,9 @@ public:
     static constexpr const char *VC_MEM_BASE_SETTING = "vc_mem.mem_base";
     static constexpr const char *VC_MEM_SIZE_SETTING = "vc_mem.mem_size";
     static constexpr const char *MAC_ADDRESS_SETTING = "smsc95xx.macaddr";
+    static constexpr const char *DEVICE_TREE_SETTING = "devicetree";
+    static constexpr const char *SD_SPEED_SETTING = "sd_speed";
+    static constexpr const char *WIFI_SPEED_SETTING = "wifi_speed";
 
     KernelCommandLine()
     {}
@@ -53,6 +56,16 @@ public:
     static bool VideocoreMemorySize(uint32_t &value);                           //  Added by firmware
 
     static bool BoardMACAddress(MACAddress &out_mac);                           //  Added by firmware
+
+    //  Where QEMU's generic loader put a device tree, since QEMU can't pass one to the supervisor (firmware_device_tree.h)
+
+    static bool DeviceTreeAddress(uint64_t &physical_address);
+
+    //  An SD bus's speed, sd_speed for the SD card and wifi_speed for the WiFi chip: "high" (50 MHz where the card has
+    //      it) or "default" (25 MHz), for a card or board where 50 MHz proves unreliable.  High when absent; an
+    //      unknown value is logged and taken as default, the safe choice.
+
+    static bool HighSpeedBus(const char *setting);
     
 private:
 

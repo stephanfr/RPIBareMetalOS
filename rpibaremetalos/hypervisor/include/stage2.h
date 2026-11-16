@@ -58,7 +58,7 @@ extern "C"
 #define STAGE2_ERROR_NOT_INITIALIZED 4
 
     //  Lives in HypervisorState, so its fields are plain integers.  'pointer_offset' is added to a physical address
-    //      to reach it: 0 at EL2, where the MMU is off; the host tests use it to place the pool in their own memory.
+    //      to reach it: 0 at EL2, whose map is the identity; the host tests use it to place the pool in their own memory.
 
     typedef struct Stage2Tables
     {

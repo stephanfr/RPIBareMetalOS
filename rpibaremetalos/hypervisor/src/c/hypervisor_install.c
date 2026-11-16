@@ -14,9 +14,6 @@
 #define CNTHCTL_EL1PCTEN (1UL << 0) //  EL1/EL0 may read CNTPCT
 #define CNTHCTL_EL1PCEN (1UL << 1)  //  EL1/EL0 may use the CNTP timer
 
-#define SCTLR_EL2_RES1 0x30C50830
-#define SCTLR_EL2_I (1UL << 12) //  instruction cache; MMU and data cache stay off
-
 static int KnownBoard(uint64_t board)
 {
     return (board == RPI_BOARD_ENUM_RPI3) || (board == RPI_BOARD_ENUM_RPI4) || (board == RPI_BOARD_ENUM_RPI5);
@@ -55,7 +52,8 @@ static void PrintLiveUpdate(uint32_t board, uint32_t previous_version)
     HypUartPuts(board, "\n");
 }
 
-//  Every core, every entry into start.S, and every core in a live update: idempotent per core.  Never touches *_EL1,
+//  Every core, every entry into start.S, and every core in a live update: idempotent per core.  SCTLR_EL2 and the MMU
+//      are hypervisor_entry.S's.  Never touches *_EL1,
 //      ELR_EL2 or SPSR_EL2.  A live install leaves the UART alone: the kernel's driver owns its configuration, and it
 //      keeps stage-2 on where it was on.
 
@@ -79,8 +77,6 @@ uint64_t HypervisorInstallCore(uint64_t board, uint64_t core, uint64_t mode)
 
     WRITE_SYSREG(CNTHCTL_EL2, READ_SYSREG(CNTHCTL_EL2) | CNTHCTL_EL1PCTEN | CNTHCTL_EL1PCEN);
     WRITE_SYSREG(CNTVOFF_EL2, 0);
-
-    WRITE_SYSREG(SCTLR_EL2, SCTLR_EL2_RES1 | SCTLR_EL2_I);
 
     //  Secondaries never touch the state on a cold install: after a warm reset it may still hold the last boot's.
 

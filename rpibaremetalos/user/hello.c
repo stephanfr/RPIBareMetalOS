@@ -215,6 +215,21 @@ static int TestDeviceCalls(unsigned long flags)
     failures += Check(sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, (uint64_t *)KERNEL_VA_BASE) == DEVICE_BAD_ADDRESS,
                       "case 18: FAIL a kernel address for the result was not refused\n");
 
+    //  The timer isn't a page EL2 mediates, so a transfer through it is refused, whatever its arguments.
+
+    uint32_t words[4] = {0};
+
+    failures += Check(sc_DeviceTransfer(0x100, 0, words, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_INVALID_HANDLE,
+                      "case 18: FAIL a transfer on a bad handle was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, words, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_NOT_SUPPORTED,
+                      "case 18: FAIL a transfer through an unmediated page was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, words, DEVICE_TRANSFER_MAX_WORDS + 1, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_NOT_SUPPORTED,
+                      "case 18: FAIL a transfer of more than a block was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, 0x1000, words, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_NOT_SUPPORTED,
+                      "case 18: FAIL a transfer past the registers was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)KERNEL_VA_BASE, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_BAD_ADDRESS,
+                      "case 18: FAIL a transfer into kernel memory was not refused\n");
+
     const uint32_t before = DeviceRead32(registers + TIMER_CLO);
     sc_Sleep(2000);
     failures += Check(DeviceRead32(registers + TIMER_CLO) - before >= 2 * TIMER_TICKS_PER_MS, "case 18: FAIL the timer's counter did not advance\n");
