@@ -120,9 +120,9 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -Ikernel/include -Iinclude $(INCLUDE_DIRS)
-LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
-LDLIBS = -lfat32filesystem -lminimalstdio -lminimalclib -lminimalstdlib
+INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/include -Iinclude $(INCLUDE_DIRS)
+LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
+LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -131,7 +131,7 @@ LDLIBS = -lfat32filesystem -lminimalstdio -lminimalclib -lminimalstdlib
 #  and the kernel relinks only when an archive's timestamp actually moves.
 
 DEPS_ROOT := ../deps
-DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem
+DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip
 DEP_LIBS := $(foreach lib,$(DEP_LIB_NAMES),$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
 
 LINKER_SCRIPT_TEMPLATE=kernel/link.template.ld

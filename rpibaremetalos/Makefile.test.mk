@@ -22,14 +22,6 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/devices/user_device_registry.cpp \
 			kernel/src/c/devices/wifi_join.cpp \
 			kernel/src/c/devices/wifi_scan.cpp \
-			kernel/src/c/net/arp.cpp \
-			kernel/src/c/net/dhcp.cpp \
-			kernel/src/c/net/dns.cpp \
-			kernel/src/c/net/icmp.cpp \
-			kernel/src/c/net/ipv4.cpp \
-			kernel/src/c/net/ipv4_address.cpp \
-			kernel/src/c/net/network_stack.cpp \
-			kernel/src/c/net/udp.cpp \
 			kernel/src/c/platform/platform_sw_rngs.cpp \
 			kernel/src/c/services/os_entity_registry.cpp \
 			kernel/src/c/services/murmur_hash.cpp \
@@ -37,7 +29,6 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/services/stats_db/stats_db.cpp \
 			kernel/src/c/services/stats_db/user_statistics.cpp \
 			kernel/src/c/services/uuid.cpp \
-			kernel/src/c/utility/mac_address.cpp \
 			kernel/src/c/utility/regex.cpp
 
 CPP_TEST_SRC := $(foreach sdir,$(CPP_TEST_SRC_DIRS),$(wildcard $(sdir)/*.cpp))
@@ -59,9 +50,9 @@ TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_T
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -Ikernel/include -Iinclude -Ihypervisor/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
-LDFLAGS += -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
-LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
+INCLUDE_DIRS := -Ikernel/include -Iinclude -Ihypervisor/include -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
+LDFLAGS += -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
+LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 
 CDEFINES += -D__NO_LOGGING__
 
@@ -76,7 +67,17 @@ test-local: clean checkdirs $(TEST_EXE)
 
 test: test-local
 
-$(TEST_EXE) : $(TEST_OBJ) $(OBJ)
+#  The network stack's library is built here, as the kernel build does for its archive: the tests link its native one.
+
+MINIMALTCPIP_NATIVE_LIB := ../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR)/libminimaltcpip.a
+
+.PHONY: FORCE
+FORCE:
+
+$(MINIMALTCPIP_NATIVE_LIB): FORCE
+	$(MAKE) -C ../deps/minimaltcpip native
+
+$(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB)
 	$(LD) $(OBJ) $(TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -o $(TEST_EXE)
 	-./$(TEST_EXE)
 
@@ -125,7 +126,7 @@ test-coverage : clean checkdirs $(COVERAGE_EXE)
 	lcov --branch-coverage --remove $(COVERAGE_OBJ_DIR)/test_coverage.info '/usr/include/*' '$(CPPUTEST_PATH)/*' --ignore-errors unused --output-file $(COVERAGE_OBJ_DIR)/test_coverage_filtered.info
 	genhtml $(COVERAGE_OBJ_DIR)/test_coverage_filtered.info --output-directory $(COVERAGE_OBJ_DIR)/coverage_report
 
-$(COVERAGE_EXE) : $(COVERAGE_TEST_OBJ) $(COVERAGE_OBJ) 
+$(COVERAGE_EXE) : $(COVERAGE_TEST_OBJ) $(COVERAGE_OBJ) $(MINIMALTCPIP_NATIVE_LIB)
 	$(LD) $(COVERAGE_OBJ) $(COVERAGE_TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -lgcov -o $(COVERAGE_EXE)
 	./$(COVERAGE_EXE)
 

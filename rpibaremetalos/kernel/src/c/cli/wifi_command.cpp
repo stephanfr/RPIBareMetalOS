@@ -16,7 +16,7 @@
 #include "task/task_impl.h"
 #include "task/tasks.h"
 #include "uapi/wifi.h"
-#include "utility/mac_address.h"
+#include "net/mac_address.h"
 
 namespace cli::commands
 {

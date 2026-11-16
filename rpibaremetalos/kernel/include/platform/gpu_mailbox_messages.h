@@ -6,7 +6,7 @@
 
 #include "platform/gpu_mailbox.h"
 
-#include "utility/mac_address.h"
+#include "net/mac_address.h"
 
 //
 //  Defining GPUMailbox Messages:

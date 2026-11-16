@@ -9,7 +9,7 @@
 #include <array>
 #include <fixed_string>
 
-#include "utility/mac_address.h"
+#include "net/mac_address.h"
 
 
 typedef enum class HostType : uint32_t

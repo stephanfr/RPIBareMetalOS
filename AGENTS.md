@@ -6,7 +6,7 @@ Naming follows the layer a type lives in.  The libraries under `deps/` are stand
 shaped, so they use `snake_case`.  The OS under `rpibaremetalos/` uses CamelCase for its own
 domain types -- 167 CamelCase types to 7 snake_case, and all 50+ enums CamelCase.
 
-### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, fat32filesystem, baremetalbase)
+### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, fat32filesystem, minimaltcpip, baremetalbase)
 
 - **Primary type names** (classes, structs, enums, aliases) use lowercase `snake_case` (e.g., `block_header`, `lru_cache`, `binary_semaphore_array`).
 - **Type aliases** should be descriptive and follow the same convention, often ending in `_type` or `_allocator_type` when it clarifies intent (e.g., `cache_entry_type`, `map_entry_allocator_type`).

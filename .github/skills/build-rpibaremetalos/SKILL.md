@@ -37,6 +37,7 @@ written in C++20 / C17 / AArch64 assembly. It is cross-compiled from a Linux x86
 │   ├── minimalstdio/               ← minimal stdio (printf, etc.)
 │   ├── minimalstdlib/              ← minimal C++ stdlib (containers, etc.)
 │   ├── fat32filesystem/            ← FAT32 filesystem driver
+│   ├── minimaltcpip/               ← TCP/IP stack (ARP, IPv4, ICMP, UDP, DHCP, DNS)
 │   └── baremetalbase/              ← base hardware abstraction
 └── rpibaremetalos/
     ├── Makefile                    ← top-level: dispatches to aarch64.mk or test.mk
