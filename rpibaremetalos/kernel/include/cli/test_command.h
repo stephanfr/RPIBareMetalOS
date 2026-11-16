@@ -209,7 +209,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test net: the packet rings, through the test NIC driver (src/c/cli/test_net_command.cpp)
+    //  test net: the packet rings, through the test NIC driver (kernel/src/c/cli/test_net_command.cpp)
 
     class CLITestNetCommand : public CLICommandExecutor
     {
@@ -224,7 +224,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test wifi [PEER] [NAME]: the joined network, on hardware (src/c/cli/test_wifi_command.cpp)
+    //  test wifi [PEER] [NAME]: the joined network, on hardware (kernel/src/c/cli/test_wifi_command.cpp)
 
     class CLITestWiFiCommand : public CLICommandExecutor
     {

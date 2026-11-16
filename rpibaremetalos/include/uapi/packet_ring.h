@@ -69,7 +69,7 @@ typedef struct PacketRingReceivedPost
     uint32_t kind;                                  //  PACKET_RING_POST_RECEIVED
 } PacketRingReceivedPost;
 
-//  The test NIC (user/test_nic_driver.c): a simulated LAN for `test net`, on its own channel.  Of the frames the
+//  The test NIC (userland/drivers/test_nic/): a simulated LAN for `test net`, on its own channel.  Of the frames the
 //      kernel sends, it echoes those of TEST_NIC_ETHERTYPE, source and destination swapped.  It is also the host
 //      TEST_NIC_PEER_ADDRESS at the peer MAC, the kernel's gateway: it answers ARP for that address, and ICMP echo
 //      to that address and to any address off 10.0.2.0/24, except TEST_NIC_UNREACHABLE_ADDRESS, for which it

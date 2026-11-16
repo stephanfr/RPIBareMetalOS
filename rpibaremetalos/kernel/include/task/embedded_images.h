@@ -4,8 +4,9 @@
 
 #pragma once
 
-//  User images linked into the kernel image (src/asm/embedded_images.S), so a driver starts without a filesystem:
-//      the SD card's driver can't be loaded from the SD card.  The loader takes "embedded:<name>" for one of them.
+//  User images linked into the kernel image (kernel/src/asm/embedded_images.S), so a driver starts without a
+//      filesystem: the SD card's driver can't be loaded from the SD card.  The loader takes "embedded:<name>" for one
+//      of them.
 
 #include <stddef.h>
 #include <stdint.h>

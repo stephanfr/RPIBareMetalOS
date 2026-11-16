@@ -6,7 +6,7 @@
 
 //  The WiFi driver's enumeration ROM scan is pure C in the user tree; it compiles here as it is.
 
-#include "../../user/wifi/chip_erom.c"
+#include "../../userland/drivers/wifi/chip_erom.c"
 
 namespace
 {

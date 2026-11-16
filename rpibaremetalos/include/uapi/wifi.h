@@ -4,10 +4,11 @@
 
 #pragma once
 
-//  The wifi channel: the kernel's calls to the WiFi driver (user/wifi_driver.cpp).  Part of the user ABI (include/uapi):
-//      plain C, also included by the kernel.  Its data area has the packet ring layout (packet_ring.h): while the link
-//      is up the rings carry its Ethernet frames.  The driver posts the ring's status (PACKET_RING_POST_STATUS) once
-//      the firmware runs, with its MAC, and whenever the link goes up or down, before the WIFI_POST_LINK that says why.
+//  The wifi channel: the kernel's calls to the WiFi driver (userland/drivers/wifi/).  Part of the user ABI
+//      (include/uapi): plain C, also included by the kernel.  Its data area has the packet ring layout
+//      (packet_ring.h): while the link is up the rings carry its Ethernet frames.  The driver posts the ring's status
+//      (PACKET_RING_POST_STATUS) once the firmware runs, with its MAC, and whenever the link goes up or down, before
+//      the WIFI_POST_LINK that says why.
 //
 //  The driver serves the channel once the chip answers on its backplane, so a served channel is a chip that works.
 //      It then posts WIFI_POST_CHIP_READY, and the kernel loads the firmware: the image in chunks, each a

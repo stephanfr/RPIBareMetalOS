@@ -23,7 +23,7 @@
 #define PM_RSTS_PART_CLEAR  0xFFFFFAAAu      //  AND-mask: clears the partition bits, keeps the rest
 #define PM_PART_63          0x00000555u      //  partition 63 - tells the firmware this is a halt
 
-extern uint64_t IdentifyBoardType(void);     //  ../src/asm/identify_board_type.S
+extern uint64_t IdentifyBoardType(void);     //  ../kernel/src/asm/identify_board_type.S
 
 //  Physical base of this board's PM block, or 0 for an unknown board.  EL3 runs with the MMU
 //      off, so the address is used directly.

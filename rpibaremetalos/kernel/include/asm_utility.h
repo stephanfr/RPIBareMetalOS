@@ -24,7 +24,7 @@ extern "C"
 
     //  Issues an SMC to whoever owns EL3 - our supervisor on RPi3/RPi4, the firmware on
     //      RPi5.  SMCCC puts the function ID and up to three arguments in x0-x3 and returns
-    //      the result in x0, which is exactly the AAPCS64 mapping, so src/asm/psci_call.S is
+    //      the result in x0, which is exactly the AAPCS64 mapping, so kernel/src/asm/psci_call.S is
     //      one smc and one ret.
     //
     //  PSCI requires unused arguments to be zero, hence the defaults - a caller that needs

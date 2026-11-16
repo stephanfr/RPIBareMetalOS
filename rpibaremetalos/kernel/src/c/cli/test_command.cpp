@@ -4564,7 +4564,7 @@ namespace cli::commands
 
     namespace drivers_test
     {
-        //  hello.bin cases 18 and 19, their flags and reports, and case 19's protocol (user/hello.c).
+        //  hello.bin cases 18 and 19, their flags and reports, and case 19's protocol (userland/apps/hello.c).
 
         constexpr unsigned long CASE_18 = 18;
         constexpr unsigned long CASE_18_EXPECT_DENIED = 0x1;

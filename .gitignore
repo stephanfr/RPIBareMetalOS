@@ -5,7 +5,7 @@ gcc-cross
 **/build
 **/coverage
 **/lib
-!rpibaremetalos/user/lib/
+!rpibaremetalos/userland/drivers/lib/
 **/doc
 **/*.dump
 minimalstdlib/tlaplus/tla2tools.jar

@@ -7,9 +7,9 @@
 //  The WiFi driver's framing, control protocol and NVRAM processing are pure C in the user tree; they compile here
 //      as they are.
 
-#include "../../user/wifi/bcdc.c"
-#include "../../user/wifi/nvram.c"
-#include "../../user/wifi/sdpcm.c"
+#include "../../userland/drivers/wifi/bcdc.c"
+#include "../../userland/drivers/wifi/nvram.c"
+#include "../../userland/drivers/wifi/sdpcm.c"
 
 #include <string.h>
 

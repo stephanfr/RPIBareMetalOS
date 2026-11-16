@@ -4,10 +4,10 @@
 
 #include "cpputest_support.h"
 
-//  The WiFi driver's side of the packet rings (user/wifi/frames.c, pure C compiled here as it is) against the kernel's
+//  The WiFi driver's side of the packet rings (userland/drivers/wifi/frames.c, pure C compiled here as it is) against the kernel's
 //      side (net/packet_ring.h) over one data area.
 
-#include "../../user/wifi/frames.c"
+#include "../../userland/drivers/wifi/frames.c"
 
 #include "net/packet_ring.h"
 

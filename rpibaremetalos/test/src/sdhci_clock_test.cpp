@@ -6,7 +6,7 @@
 
 //  The shared SDHCI host's clock arithmetic is pure in the user tree; it compiles here as it is.
 
-#include "../../user/lib/sdhci_clock.cpp"
+#include "../../userland/drivers/lib/sdhci_clock.cpp"
 
 namespace
 {

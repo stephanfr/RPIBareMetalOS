@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  Deliberate copies of the sc_* stubs from src/asm/system_calls.S.
+//  Deliberate copies of the sc_* stubs from kernel/src/asm/system_calls.S.
 //
 //  They are duplicated rather than shared because the KERNEL's copy must never be linked
 //      into a user image: everything in src/ is built for the kernel's link address and

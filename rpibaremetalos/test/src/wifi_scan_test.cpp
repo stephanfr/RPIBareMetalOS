@@ -7,8 +7,8 @@
 //  The WiFi driver's event and scan parsing is pure C in the user tree, compiled here as it is; the kernel's handling
 //      of the entries it returns is in devices/wifi_scan.h.
 
-#include "../../user/wifi/events.c"
-#include "../../user/wifi/scan.c"
+#include "../../userland/drivers/wifi/events.c"
+#include "../../userland/drivers/wifi/scan.c"
 
 #include "devices/wifi_scan.h"
 

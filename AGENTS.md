@@ -98,17 +98,30 @@ the code cannot say.  Fewer, shorter comments are better than many distracting o
 - **Be correct**: when changing code, update or delete the comments it touches.  A wrong comment is
   worse than none.
 
+## Source Layout
+
+Under `rpibaremetalos/`, one directory per privilege level, each with its own `include/` and `src/`:
+
+- **`kernel/`** -- EL1.  `kernel/include/` holds its own headers; `kernel/src/c/devices/` is the kernel's side of each
+  device: the interfaces kernel code uses, the proxies that call an EL0 driver, and the drivers still in the kernel.
+- **`hypervisor/`** -- EL2, built and updated separately (`hypervisor/AGENTS.md`).
+- **`supervisor/`** -- EL3, the armstub.
+- **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),
+  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share).
+- **`include/`** -- only what components share: `uapi/` (the kernel/userland ABI), `hypervisor_config.h` and the
+  low-level headers the supervisor and hypervisor also read.  A header only the kernel uses goes in `kernel/include/`.
+
 ## EL0 Drivers
 
-A driver is a user program, `rpibaremetalos/user/<name>_driver.c` or `.cpp`, that sees only `include/uapi`.  It is
-linked into the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`), `src/asm/embedded_images.S` and
-`embedded_images.cpp`.  A bigger driver adds `user/<name>/*.c` and `*.cpp`.  What drivers share goes in `user/lib/`
-(EL0 has no libc): the string functions and the SDHCI host.  Pure code there can be host-tested by including the
-source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
+A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
+that sees only `include/uapi`.  It is linked into the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`),
+`kernel/src/asm/embedded_images.S` and `embedded_images.cpp`.  What drivers share goes in `userland/drivers/lib/` (the
+SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).  Pure code can be host-tested
+by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
 
 - **Driver logic is C++, protocol code may stay C.**  C++ at EL0 has no exceptions, RTTI, heap or libstdc++
-  (`user/lib/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C header
-  called from C++ carries `extern "C"` guards.
+  (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C
+  header called from C++ carries `extern "C"` guards.
 - **Hardware differences are subclasses, chosen once.**  The kernel names the controller in the driver's argument;
   a factory (`SdhciHost::Create`) turns it into the controller's object, and nothing after asks which it is.  A
   controller that behaves differently overrides a virtual of the standard one (`sdhci_controllers.cpp`); one that
@@ -128,7 +141,7 @@ source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
-  a `RingNetworkInterface` registered in `net/network.cpp`.  `user/test_nic_driver.c` is the reference.  Where the
+  a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
   ring's posts and `Released()`.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.

@@ -262,7 +262,7 @@ static int TestDeviceCalls(unsigned long flags)
 }
 
 //  Case 19: the test-echo channel's protocol.  The first byte of a request is its operation; `test drivers` sends
-//      them (src/c/cli/test_command.cpp).
+//      them (kernel/src/c/cli/test_command.cpp).
 
 #define CASE_19_REPORT          0x1900LL
 #define CASE_19_EXPECT_DENIED   0x1             /* forked without the capability */

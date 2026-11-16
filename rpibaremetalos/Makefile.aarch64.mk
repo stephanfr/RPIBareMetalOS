@@ -4,7 +4,7 @@
 
 include ../Makefile.aarch64.mk
 
-SRC_ROOT := src
+SRC_ROOT := kernel/src
 BUILD_ROOT := build
 IMAGE_DIR   := image
 
@@ -120,7 +120,7 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -Iinclude $(INCLUDE_DIRS)
+INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -Ikernel/include -Iinclude $(INCLUDE_DIRS)
 LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
 LDLIBS = -lfat32filesystem -lminimalstdio -lminimalclib -lminimalstdlib
 
@@ -134,7 +134,7 @@ DEPS_ROOT := ../deps
 DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem
 DEP_LIBS := $(foreach lib,$(DEP_LIB_NAMES),$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
 
-LINKER_SCRIPT_TEMPLATE=link.template.ld
+LINKER_SCRIPT_TEMPLATE=kernel/link.template.ld
 LINKER_SCRIPT=$(BUILD_ROOT)/link.ld
 
 #  Rule R2: code that can run BEFORE the high-VA jump must not load a symbol's address
@@ -154,7 +154,7 @@ LINKER_SCRIPT=$(BUILD_ROOT)/link.ld
 #  =TCREL1VAL, =MIDR_EL1_*, =RPI_BOARD_ENUM_* and the *_running_at_high_va jump targets
 #  are all outside it by construction.
 
-BOOT_ASM := src/asm/start.S src/asm/mmu.S src/asm/get_boot_time_settings.S src/asm/identify_board_type.S
+BOOT_ASM := $(addprefix $(SRC_ROOT)/asm/,start.S mmu.S get_boot_time_settings.S identify_board_type.S)
 
 check_boot_asm:
 	@if grep -nE 'ldr[[:space:]]+[xw][0-9]+,[[:space:]]*=(__|running_in_)' $(BOOT_ASM) \
@@ -175,33 +175,40 @@ all_clean: clean all
 
 #  ---- User space ------------------------------------------------------------
 #
-#  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a
-#  40-byte UserImageHeader at offset 0 so the loader can tell text, statistics and data
-#  apart (a flat binary has no section table).  It is built with its own flags and its own linker
-#  script and shares NOTHING with the kernel link -- user/syscalls.S deliberately
-#  duplicates the sc_* stubs rather than linking the kernel's copies.  Its only include
-#  path is include/uapi, the user ABI, so a user program cannot include a kernel header.
+#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), and the runtime both link
+#      (runtime/).  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a 40-byte
+#      UserImageHeader at offset 0 so the loader can tell text, statistics and data apart (a flat binary has no section
+#      table).  It is built with its own flags and its own linker script and shares NOTHING with the kernel link --
+#      runtime/syscalls.S deliberately duplicates the sc_* stubs rather than linking the kernel's copies.  Its include
+#      paths are include/uapi, the user ABI, and userland/'s own, so a user program cannot include a kernel header.
 
-USER_DIR      := user
+USERLAND_DIR  := userland
+RUNTIME_DIR   := $(USERLAND_DIR)/runtime
+APPS_DIR      := $(USERLAND_DIR)/apps
+DRIVERS_DIR   := $(USERLAND_DIR)/drivers
 USER_BUILD    := $(BUILD_ROOT)/user
 USER_BIN      := $(USER_BUILD)/hello.bin
 USER_ELF      := $(USER_BUILD)/hello.elf
-USER_LD_TEMPLATE := $(USER_DIR)/user.template.ld
+USER_LD_TEMPLATE := $(RUNTIME_DIR)/user.template.ld
 USER_LD       := $(USER_BUILD)/user.ld
-USER_SRC      := $(USER_DIR)/crt0.S $(USER_DIR)/syscalls.S $(USER_DIR)/hello.c
-USER_RUNTIME  := $(USER_DIR)/crt0.S $(USER_DIR)/syscalls.S
-USER_LIB_SRC  := $(wildcard $(USER_DIR)/lib/*.c) $(wildcard $(USER_DIR)/lib/*.cpp)
+USER_RUNTIME  := $(RUNTIME_DIR)/crt0.S $(RUNTIME_DIR)/syscalls.S
+USER_SRC      := $(USER_RUNTIME) $(APPS_DIR)/hello.c
 
-#  The EL0 drivers: user images like hello.bin, one per user/<name>_driver.c or .cpp, linked into the kernel rather
-#      than put on the SD card.
+#  A driver also links the rest of the runtime (the string functions, C++'s support) and the code drivers share.
+
+DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
+DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
+
+#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/, linked into the kernel rather than
+#      put on the SD card.
 
 USER_DRIVERS := hw_rng console sd_card test_nic wifi
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
-                 -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(USER_DIR)/lib \
+                 -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
                  -fno-tree-loop-distribute-patterns
 
-#  C++ at EL0 has no exceptions, RTTI or heap, and no libstdc++: user/lib/cxx_runtime.cpp holds what it needs instead.
+#  C++ at EL0 has no exceptions, RTTI or heap, and no libstdc++: runtime/cxx_runtime.cpp holds what it needs instead.
 
 USER_CXX_FLAGS := -std=c++20 -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables \
                   -fno-threadsafe-statics -fno-use-cxa-atexit
@@ -245,24 +252,26 @@ $(USER_BIN): $(USER_SRC) $(USER_LD) $(wildcard include/uapi/*.h)
 	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_ELF) $(USER_SRC)
 	$(OBJCOPY) -O binary $(USER_ELF) $(USER_BIN)
 
-#  A driver is user/<name>_driver.c or .cpp, plus user/<name>/*.c and *.cpp if it has more, plus the shared user/lib
-#      sources.  Its C++ compiles to objects first, with its own flags, then links with the C and the runtime.
+#  A driver is userland/drivers/<name>/*.c and *.cpp, one of them <name>_driver.c or .cpp with its main(), plus the
+#      shared drivers/lib and the runtime.  Its C++ compiles to objects first, with its own flags, then links with the C.
+
+DRIVER_INCLUDES = -I$(DRIVERS_DIR)/lib -I$(DRIVERS_DIR)/$*
 
 .SECONDEXPANSION:
-$(USER_BUILD)/%_driver.bin: $(USER_RUNTIME) $(USER_LIB_SRC) \
-                            $$(wildcard $(USER_DIR)/$$*_driver.c $(USER_DIR)/$$*_driver.cpp $(USER_DIR)/$$*/*.c $(USER_DIR)/$$*/*.cpp) \
-                            $$(wildcard $(USER_DIR)/$$*/*.h) $(wildcard $(USER_DIR)/lib/*.h) $(USER_LD) $(wildcard include/uapi/*.h)
+$(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DRIVERS_DIR)/$$*/*.c $(DRIVERS_DIR)/$$*/*.cpp) \
+                            $$(wildcard $(DRIVERS_DIR)/$$*/*.h) $(wildcard $(DRIVERS_DIR)/lib/*.h) $(wildcard $(RUNTIME_DIR)/*.h) \
+                            $(USER_LD) $(wildcard include/uapi/*.h)
 	@mkdir -p $(USER_BUILD)/$*_objects
 	rm -f $(USER_BUILD)/$*_objects/*.o
 	for source in $(filter %.cpp,$^); do \
-		$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) -I$(USER_DIR)/$* -c $$source -o $(USER_BUILD)/$*_objects/$$(basename $$source .cpp).o || exit 1; \
+		$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) $(DRIVER_INCLUDES) -c $$source -o $(USER_BUILD)/$*_objects/$$(basename $$source .cpp).o || exit 1; \
 	done
-	$(CC) $(USER_FLAGS) -I$(USER_DIR)/$* -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
+	$(CC) $(USER_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
 user: checkdirs $(USER_BIN) $(DRIVER_BINS)
 
-#  The user images linked into the kernel (src/asm/embedded_images.S, D8 in STAGE2_EL0_DRIVERS_PLAN.md).  .incbin
+#  The user images linked into the kernel (kernel/src/asm/embedded_images.S, D8 in STAGE2_EL0_DRIVERS_PLAN.md).  .incbin
 #      isn't in the assembler's dependency output, so the object names them here.
 
 EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)
@@ -355,7 +364,7 @@ deps_clean:
 	@for lib in $(DEP_LIB_NAMES); do $(MAKE) -C $(DEPS_ROOT)/$$lib clean || exit 1; done
 
 $(LINKER_SCRIPT): 
-	$(CPREPROCESSOR) -Iinclude  $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
+	$(CPREPROCESSOR) -Ikernel/include -Iinclude $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
 
 define make-asm-goal
 $(BUILD_ROOT)/$1/%.o: $(SRC_ROOT)/$1/%.S

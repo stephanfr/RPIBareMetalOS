@@ -7,7 +7,7 @@
 //  The WiFi driver's join requests and link state are pure C in the user tree, compiled here as they are; the kernel's
 //      choices before a join, and /wifi.txt, are in devices/wifi_join.h.
 
-#include "../../user/wifi/join.c"
+#include "../../userland/drivers/wifi/join.c"
 
 #include "devices/wifi_join.h"
 

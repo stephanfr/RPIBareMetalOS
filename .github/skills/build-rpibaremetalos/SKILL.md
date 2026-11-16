@@ -42,8 +42,10 @@ written in C++20 / C17 / AArch64 assembly. It is cross-compiled from a Linux x86
     ├── Makefile                    ← top-level: dispatches to aarch64.mk or test.mk
     ├── Makefile.aarch64.mk         ← cross-build rules (includes ../Makefile.aarch64.mk)
     ├── Makefile.test.mk            ← unit-test build rules
-    ├── src/                        ← OS source (asm/, c/ sub-trees)
-    ├── include/                    ← OS headers
+    ├── kernel/                     ← the kernel: include/, src/ (asm/, c/ sub-trees), link.template.ld
+    ├── hypervisor/                 ← EL2, its own build
+    ├── userland/                   ← EL0: runtime/, apps/ (hello.c), drivers/ (one directory per driver)
+    ├── include/                    ← headers shared between components (uapi/ is the user ABI)
     ├── supervisor/image/supervisor.bin  ← pre-built ARM stub
     ├── redistrib/                  ← pre-built Broadcom firmware blobs + DTBs
     ├── resources/                  ← config.txt, cmdline.txt, sd.img (QEMU disk)
@@ -131,7 +133,7 @@ cd /workspaces/RPIBareMetalOS/rpibaremetalos
 make all
 ```
 
-This compiles all `.S`, `.c`, and `.cpp` sources under `src/`, links against the
+This compiles all `.S`, `.c`, and `.cpp` sources under `kernel/src/` and `userland/`, links against the
 dep libraries, and produces the final image files in `image/`.
 
 ### Clean Build
@@ -167,7 +169,7 @@ the RPi:
 | `config.txt` | GPU/bootloader configuration |
 | `cmdline.txt` | Kernel command line |
 | `sd.img` | Virtual FAT32 disk image (used by QEMU; also on real hardware) |
-| `hello.bin` | The EL0 test program (`user/hello.c`) that user tasks load from the boot partition. On a real card it is a separate file: copy it every time `hello.c` changes, or `test usertask` runs an old program |
+| `hello.bin` | The EL0 test program (`userland/apps/hello.c`) that user tasks load from the boot partition. On a real card it is a separate file: copy it every time `hello.c` changes, or `test usertask` runs an old program |
 | `LICENCE.broadcom` | Required licence file for Broadcom firmware |
 
 ---
