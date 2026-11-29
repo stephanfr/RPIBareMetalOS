@@ -17,3 +17,6 @@ __pycache__/
 
 # WiFi firmware from `make wifi-firmware`: the Cypress/Infineon licence keeps it out of the repository
 rpibaremetalos/wifi-firmware/
+
+# Local working plans
+/plans/
