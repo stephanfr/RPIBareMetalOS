@@ -570,6 +570,7 @@ namespace task
 
         TaskImpl::FullCPUState &cur_regs = CurrentTask().GetTaskInitialFullCPUState();
         childregs = cur_regs;
+        childregs.fp_simd_ = {};
         childregs.regs[0] = SYS_CLONE_NEW_TASK;
         childregs.sp = stack + task_definition.stack_size_in_bytes_;
 

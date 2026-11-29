@@ -14,9 +14,9 @@ HOST_ARCH := $(shell uname -m)
 
 # ── Cross-compiler: aarch64-none-elf (bare-metal AArch64) ─────────────────────
 
-GCC_AARCH64_BARE_METAL_VERSION    := 13.3.1
-GCC_AARCH64_BARE_METAL_TOOLS_PATH := $(TOOLS)/arm-gnu-toolchain-13.3.rel1-$(HOST_ARCH)-aarch64-none-elf/bin/
-GCC_AARCH64_BARE_METAL_INCLUDE    := $(TOOLS)/arm-gnu-toolchain-13.3.rel1-$(HOST_ARCH)-aarch64-none-elf
+GCC_AARCH64_BARE_METAL_VERSION    := 15.2.1
+GCC_AARCH64_BARE_METAL_TOOLS_PATH := $(TOOLS)/arm-gnu-toolchain-15.2.rel1-$(HOST_ARCH)-aarch64-none-elf/bin/
+GCC_AARCH64_BARE_METAL_INCLUDE    := $(TOOLS)/arm-gnu-toolchain-15.2.rel1-$(HOST_ARCH)-aarch64-none-elf
 
 CC         := $(GCC_AARCH64_BARE_METAL_TOOLS_PATH)aarch64-none-elf-gcc
 LD         := $(GCC_AARCH64_BARE_METAL_TOOLS_PATH)aarch64-none-elf-ld

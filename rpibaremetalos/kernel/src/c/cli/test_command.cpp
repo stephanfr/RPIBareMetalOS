@@ -10,6 +10,7 @@
 #include <format>
 #include <mutex>
 
+#include "devices/console_proxy.h"
 #include "devices/emmc.h"
 #include "devices/physical_timer.h"
 #include "devices/user_devices.h"
@@ -3801,6 +3802,9 @@ namespace cli::commands
 
         line[length++] = '\n';
 
+        //  EL2 writes to the UART directly, so what the driver is still sending would land inside the line.
+
+        FlushConsole();
         Hypervisor::ConsoleWrite(line, length);
 
         //  Live update, short of installing anything.

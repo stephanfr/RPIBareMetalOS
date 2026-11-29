@@ -58,9 +58,19 @@ namespace task
             void *pc;
             unsigned long tpidrro_el0; //  Pointer to thread context for user threads
             unsigned long tpidr_el1;   //  Pointer to thread context for kernel threads
+            uint64_t d8_to_d15_[8];    //  A switch is a function call: the other FP/SIMD registers are caller-saved
+            uint64_t fpcr_;
+            uint64_t fpsr_;
         } PACKED TaskContextCPUState;
 
-        static_assert(sizeof(TaskContextCPUState) == 15 * sizeof(unsigned long), "TaskContextCPUState size is not correct");
+        static_assert(sizeof(TaskContextCPUState) == 25 * sizeof(unsigned long), "TaskContextCPUState size is not correct");
+
+        typedef struct FPSIMDFrame
+        {
+            uint64_t vectors_[64]; //  v0-v31, two words each
+            uint64_t fpcr_;
+            uint64_t fpsr_;
+        } PACKED FPSIMDFrame;
 
         typedef struct ALIGN FullCPUState
         {
@@ -70,9 +80,11 @@ namespace task
             unsigned long pstate;
             unsigned long tpidrro_el0; //  Pointer to thread context for user threads
             unsigned long tpidr_el1;   //  Pointer to thread context for kernel threads
+            FPSIMDFrame fp_simd_;
         } PACKED FullCPUState;
 
         static_assert(sizeof(FullCPUState) == FULL_CPU_STATE_FRAME_SIZE, "FullCPUState size is not correct");
+        static_assert(__builtin_offsetof(FullCPUState, fp_simd_) == S_FP_SIMD_FRAME_OFFSET, "KernelEntry writes this layout");
 
         static TaskImpl &GetTask();
 
@@ -418,6 +430,7 @@ namespace task
         ChannelCapabilities channel_capabilities_ = NO_CHANNEL_CAPABILITIES;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
+
 
     public:
         AddressSpace *UserAddressSpace() const { return address_space_; }

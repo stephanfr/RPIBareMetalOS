@@ -82,7 +82,7 @@ $(BUILD_ROOT)/shared/%.o: $(SHARED_SRC_ROOT)/%.S | $(BUILD_DIRS)
 	$(CC) -x assembler-with-cpp $(STUB_INCLUDES) $(ASM_FLAGS) -MMD -MP -g3 -c $< -o $@
 
 $(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c | $(BUILD_DIRS)
-	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -MMD -MP -g3 -Og -c $< -o $@
+	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only -MMD -MP -g3 -Og -c $< -o $@	#  EL3 doesn't save the kernel's FP/SIMD registers
 
 $(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/supervisor_config.h | $(BUILD_DIRS)
 	$(CPREPROCESSOR) -P -Iinclude -I../include $< -o $@

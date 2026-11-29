@@ -80,83 +80,114 @@ namespace cli::commands
             return (deadline_ms > now) ? (deadline_ms - now) / 1000 : 0;
         }
 
-        void ShowDhcp(CLISessionContext &context, const char *name)
+        void ShowDhcp(CLISessionContext &context, minstd::string_view name)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            IPv4Address::ToStringBuffer server;
-            NetworkStack::DhcpStatus status;
+            const DhcpStatusResult dhcp = GetDhcpStatus(name);
 
-            if (!GetDhcpStatus(name, status) || (status.state == DhcpClient::State::STOPPED))
+            if (!dhcp || (dhcp->state_ == dhcp_client::client_state::STOPPED))
             {
                 return;
             }
 
-            if (status.lease.address.IsUnspecified())
+            const network_stack::dhcp_status &status = *dhcp;
+
+            if (status.lease_.ip_address_.is_unspecified())
             {
-                context << minstd::format(buffer, "  dhcp {}, {} discover(s) sent\n", ToString(status.state), status.statistics.discovers);
+                if ((status.state_ == dhcp_client::client_state::SELECTING) || (status.state_ == dhcp_client::client_state::REQUESTING))
+                {
+                    context << minstd::format(buffer, "  dhcp {}, {} discover(s) sent\n", dhcp_client::to_string(status.state_), status.statistics_.discovers_);
+                }
+                else
+                {
+                    context << minstd::format(buffer, "  dhcp {}\n", dhcp_client::to_string(status.state_));
+                }
+
                 return;
             }
 
-            if (status.lease.lease_seconds == DHCP_INFINITE_LEASE)
+            if (status.lease_.lease_seconds_ == dhcp_message::INFINITE_LEASE)
             {
-                context << minstd::format(buffer, "  dhcp {}, server {}, lease infinite\n", ToString(status.state),
-                                          status.lease.server.ToString(server));
+                context << minstd::format(buffer, "  dhcp {}, server {}, lease infinite\n", dhcp_client::to_string(status.state_),
+                                          status.lease_.server_.to_string());
                 return;
             }
 
-            context << minstd::format(buffer, "  dhcp {}, server {}, lease {} s, renew in {} s, expires in {} s\n", ToString(status.state),
-                                      status.lease.server.ToString(server), status.lease.lease_seconds, SecondsUntil(status.lease.renew_ms),
-                                      SecondsUntil(status.lease.expires_ms));
+            context << minstd::format(buffer, "  dhcp {}, server {}, lease {} s, renew in {} s, expires in {} s\n", dhcp_client::to_string(status.state_),
+                                      status.lease_.server_.to_string(), status.lease_.lease_seconds_, SecondsUntil(status.lease_.renew_ms_),
+                                      SecondsUntil(status.lease_.expires_ms_));
+        }
+
+        //  A static address not yet in use; DHCP shows its own check.
+
+        void ShowAddressCheck(CLISessionContext &context, minstd::string_view name)
+        {
+            const AddressStatusResult status = GetAddressStatus(name);
+            const DhcpStatusResult dhcp = GetDhcpStatus(name);
+
+            if (!status || (dhcp && (dhcp->state_ != dhcp_client::client_state::STOPPED)))
+            {
+                return;
+            }
+
+            if (*status == network_stack::address_state::CHECKING)
+            {
+                context << "  address being checked with ARP\n";
+            }
+            else if (*status == network_stack::address_state::CONFLICT)
+            {
+                context << "  address conflict: another host has it\n";
+            }
         }
 
         void ShowInterfaces(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            MACAddress::ToStringBuffer mac;
-            IPv4Address::ToStringBuffer address;
-            IPv4Address::ToStringBuffer gateway;
 
             for (uint32_t i = 0; i < NetworkInterfaceCount(); i++)
             {
-                NetworkInterface &nic = *GetNetworkInterface(i);
-                NetworkStack::Configuration configuration;
+                network_interface &nic = *GetNetworkInterface(i);
 
-                const InterfaceCounters counters = nic.Counters();
+                const interface_counters counters = nic.counters();
 
-                context << minstd::format(buffer, "{}: link {}, MAC {}, MTU {}\n", nic.Name(), nic.LinkUp() ? "up" : "down",
-                                          nic.Address().ToString(mac), nic.MTU());
-                context << minstd::format(buffer, "  {} frames ({} bytes) received, {} ({} bytes) sent\n", counters.frames_received,
-                                          counters.bytes_received, counters.frames_sent, counters.bytes_sent);
+                context << minstd::format(buffer, "{}: link {}, MAC {}, MTU {}\n", nic.name(), nic.link_up() ? "up" : "down",
+                                          nic.address().to_string(), nic.mtu());
+                context << minstd::format(buffer, "  {} frames ({} bytes) received, {} ({} bytes) sent\n", counters.frames_received_,
+                                          counters.bytes_received_, counters.frames_sent_, counters.bytes_sent_);
 
-                if (!GetNetworkInterfaceConfiguration(nic.Name(), configuration))
+                const ConfigurationResult configured = GetNetworkInterfaceConfiguration(nic.name());
+
+                if (!configured)
                 {
                     context << "  not configured\n";
                     continue;
                 }
 
-                ShowDhcp(context, nic.Name());
+                const network_stack::configuration &configuration = *configured;
 
-                if (configuration.address.IsUnspecified())
+                ShowDhcp(context, nic.name());
+
+                if (configuration.ip_address_.is_unspecified())
                 {
+                    ShowAddressCheck(context, nic.name());
                     continue;
                 }
 
-                IPv4Address::ToStringBuffer dns;
 
-                context << minstd::format(buffer, "  inet {}/{}, gateway {}, DNS {}\n", configuration.address.ToString(address),
-                                          configuration.prefix_length,
-                                          configuration.gateway.IsUnspecified() ? "none" : configuration.gateway.ToString(gateway),
-                                          configuration.dns_server.IsUnspecified() ? "none" : configuration.dns_server.ToString(dns));
+                context << minstd::format(buffer, "  inet {}/{}, gateway {}, DNS {}\n", configuration.ip_address_.to_string(),
+                                          configuration.prefix_length_,
+                                          configuration.gateway_ip_address_.is_unspecified() ? "none" : configuration.gateway_ip_address_.to_string(),
+                                          configuration.dns_server_ip_address_.is_unspecified() ? "none" : configuration.dns_server_ip_address_.to_string());
 
-                ArpCache::Entry neighbours[ArpCache::ENTRIES];
-                const uint32_t count = GetNeighbours(nic.Name(), neighbours, ArpCache::ENTRIES);
+                const NeighboursResult neighbours = GetNeighbours(nic.name());
 
-                for (uint32_t n = 0; n < count; n++)
+                for (uint32_t n = 0; neighbours && (n < neighbours->count_); n++)
                 {
-                    const bool resolved = (neighbours[n].state == ArpCache::State::RESOLVED);
+                    const arp_cache::entry &neighbour = neighbours->entries_[n];
+                    const bool resolved = (neighbour.state_ == arp_cache::entry_state::RESOLVED);
 
-                    context << minstd::format(buffer, "  neighbour {:<16} {}\n", neighbours[n].address.ToString(address),
-                                              resolved ? neighbours[n].hardware.ToString(mac) : "(resolving)");
+                    context << minstd::format(buffer, "  neighbour {:<16} {}\n", neighbour.ip_address_.to_string(),
+                                              resolved ? neighbour.mac_address_.to_string() : "(resolving)");
                 }
             }
         }
@@ -167,11 +198,11 @@ namespace cli::commands
 
             context << "counters:\n";
 
-            for (uint32_t i = 0; i < static_cast<uint32_t>(NetworkStack::Counter::COUNT); i++)
+            for (uint32_t i = 0; i < static_cast<uint32_t>(network_stack::counter::COUNT); i++)
             {
-                const NetworkStack::Counter counter = static_cast<NetworkStack::Counter>(i);
+                const network_stack::counter counter = static_cast<network_stack::counter>(i);
 
-                context << minstd::format(buffer, "  {:<24} {}\n", ToString(counter), GetNetworkCounter(counter));
+                context << minstd::format(buffer, "  {:<24} {}\n", network_stack::to_string(counter), GetNetworkCounter(counter));
             }
         }
 
@@ -182,19 +213,35 @@ namespace cli::commands
             const char *prefix = parser.NextToken();
             const char *gateway = parser.NextToken();
             const char *dns = parser.NextToken();
-            NetworkStack::Configuration configuration;
+            const ipv4_address::prefix_parse_result address = ipv4_address::from_prefix_string(minstd::string_view(prefix));
+            const ipv4_address::parse_result gateway_address = ipv4_address::from_string(minstd::string_view(gateway));
+            const ipv4_address::parse_result dns_address = ipv4_address::from_string(minstd::string_view(dns));
 
-            if ((name == nullptr) || !IPv4Address::FromPrefixString(prefix, configuration.address, configuration.prefix_length) ||
-                ((gateway != nullptr) && !IPv4Address::FromString(gateway, configuration.gateway)) ||
-                ((dns != nullptr) && !IPv4Address::FromString(dns, configuration.dns_server)))
+            if ((name == nullptr) || !address || ((gateway != nullptr) && !gateway_address) || ((dns != nullptr) && !dns_address))
             {
                 context << "Usage: net up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]]\n";
                 return;
             }
 
-            const NetworkResult result = ConfigureNetworkInterface(name, configuration);
+            network_stack::configuration configuration;
 
-            context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "configured" : ToString(result));
+            configuration.ip_address_ = address->ip_address_;
+            configuration.prefix_length_ = address->length_;
+
+            if (gateway != nullptr)
+            {
+                configuration.gateway_ip_address_ = *gateway_address;
+            }
+
+            if (dns != nullptr)
+            {
+                configuration.dns_server_ip_address_ = *dns_address;
+            }
+
+            const NetworkResult result = ConfigureNetworkInterface(minstd::string_view(name), configuration);
+
+            context << minstd::format(buffer, "{}: {}\n", name,
+                                      (result == NetworkResult::SUCCESS) ? "configured, checking the address with ARP" : ToString(result));
         }
 
         void Dhcp(CommandParser &parser, CLISessionContext &context)
@@ -208,7 +255,7 @@ namespace cli::commands
                 return;
             }
 
-            const NetworkResult result = StartDhcp(name);
+            const NetworkResult result = StartDhcp(minstd::string_view(name));
 
             context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "DHCP started" : ToString(result));
         }
@@ -224,27 +271,26 @@ namespace cli::commands
                 return;
             }
 
-            const NetworkResult result = DeconfigureNetworkInterface(name);
+            const NetworkResult result = DeconfigureNetworkInterface(minstd::string_view(name));
 
             context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "deconfigured" : ToString(result));
         }
 
-        //  An IPv4 packet as the stack would judge it, so a dropped one shows why.  'captured' bytes of a packet of
-        //      'length' are at 'data'.
+        //  An IPv4 packet as the stack would judge it, so a dropped one shows why.  The frame has its whole length, but
+        //      only its first 'captured' bytes are the packet's; the rest are zeros.
 
-        void DescribeIPv4(CLISessionContext &context, const uint8_t *data, size_t captured, size_t length)
+        void DescribeIPv4(CLISessionContext &context, const ethernet_frame &frame, size_t captured)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            IPv4Address::ToStringBuffer source;
-            IPv4Address::ToStringBuffer destination;
-            IPv4Header header;
-            const IPv4ParseResult result = ParseIPv4Header(data, length, header);
+            const ipv4_header::parse_result header = ipv4_header::parse(frame);
 
-            if (result != IPv4ParseResult::SUCCESS)
+            if (!header)
             {
-                context << minstd::format(buffer, "IPv4, malformed: {}; header", ToString(result));
+                const byte_view data = frame.payload();
 
-                for (size_t i = 0; (i < IPV4_HEADER_SIZE) && (i < captured); i++)
+                context << minstd::format(buffer, "IPv4, malformed: {}; header", ipv4_header::to_string(header.error()));
+
+                for (size_t i = 0; (i < ipv4_header::SIZE) && (ethernet_header::SIZE + i < captured); i++)
                 {
                     context << minstd::format(buffer, " {:02x}", static_cast<uint32_t>(data[i]));
                 }
@@ -252,83 +298,106 @@ namespace cli::commands
                 return;
             }
 
-            context << minstd::format(buffer, "IPv4 {} > {}, ttl {}, length {}", header.source.ToString(source),
-                                      header.destination.ToString(destination), static_cast<uint32_t>(header.ttl), header.total_length);
+            context << minstd::format(buffer, "IPv4 {} > {}, ttl {}, length {}", header->source().to_string(),
+                                      header->destination().to_string(), static_cast<uint32_t>(header->ttl()), header->total_length());
 
-            const uint8_t *payload = data + header.header_length;
-            const size_t held = (captured > header.header_length) ? captured - header.header_length : 0;
+            const byte_view payload = header->payload();
+            const size_t payload_offset = ethernet_header::SIZE + header->header_length();
+            const size_t held = (captured > payload_offset) ? captured - payload_offset : 0;
 
-            if (header.IsFragment())
+            if (header->is_fragment())
             {
                 context << ", a fragment";
             }
-            else if ((header.protocol == IP_PROTOCOL_ICMP) && (held >= ICMP_HEADER_SIZE))
+            else if ((header->protocol() == ipv4_header::PROTOCOL_ICMP) && (held >= icmp_message::HEADER_SIZE))
             {
-                const bool echo = (payload[0] == ICMP_ECHO_REQUEST) || (payload[0] == ICMP_ECHO_REPLY);
+                const bool echo = (payload[0] == icmp_message::ECHO_REQUEST) || (payload[0] == icmp_message::ECHO_REPLY);
 
                 context << minstd::format(buffer, ", ICMP type {} code {}", static_cast<uint32_t>(payload[0]), static_cast<uint32_t>(payload[1]));
 
                 if (echo)
                 {
-                    context << minstd::format(buffer, " id {:#x} seq {}", static_cast<uint32_t>(LoadBE16(payload + 4)), static_cast<uint32_t>(LoadBE16(payload + 6)));
+                    context << minstd::format(buffer, " id {:#x} seq {}", static_cast<uint32_t>(payload.be16(4)), static_cast<uint32_t>(payload.be16(6)));
                 }
             }
-            else if ((header.protocol == IP_PROTOCOL_UDP) && (held >= UDP_HEADER_SIZE))
+            else if ((header->protocol() == ipv4_header::PROTOCOL_UDP) && (held >= udp_datagram::HEADER_SIZE))
             {
-                context << minstd::format(buffer, ", UDP {} > {}", static_cast<uint32_t>(LoadBE16(payload)), static_cast<uint32_t>(LoadBE16(payload + 2)));
+                context << minstd::format(buffer, ", UDP {} > {}", static_cast<uint32_t>(payload.be16(0)), static_cast<uint32_t>(payload.be16(2)));
             }
             else
             {
-                context << minstd::format(buffer, ", protocol {}", static_cast<uint32_t>(header.protocol));
+                context << minstd::format(buffer, ", protocol {}", static_cast<uint32_t>(header->protocol()));
             }
         }
 
-        void ShowTrace(CLISessionContext &context, const NetworkInterface &nic)
+        void ShowTrace(CLISessionContext &context, const network_interface &nic)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            FrameTrace frame;
             uint32_t index = 0;
 
-            for (; nic.TracedFrame(index, frame); index++)
+            for (;; index++)
             {
-                MACAddress::ToStringBuffer source;
-                MACAddress::ToStringBuffer destination;
-                IPv4Address::ToStringBuffer address;
-                const size_t captured = (frame.length < FrameTrace::BYTES) ? frame.length : FrameTrace::BYTES;
-                EthernetHeader header;
-                ArpPacket arp;
+                const network_interface::trace_result traced = nic.traced_frame(index);
 
-                ParseEthernetHeader(frame.bytes, captured, header);
-
-                context << minstd::format(buffer, "{:>3} {} {} > {}, {} bytes: ", index + 1, frame.outbound ? "out" : "in ",
-                                          header.source.ToString(source), header.destination.ToString(destination), static_cast<uint32_t>(frame.length));
-
-                if (header.ethertype == ETHERTYPE_IPV4)
+                if (!traced)
                 {
-                    DescribeIPv4(context, frame.bytes + ETHERNET_HEADER_SIZE, captured - ETHERNET_HEADER_SIZE,
-                                 frame.length - ETHERNET_HEADER_SIZE);
+                    break;
                 }
-                else if ((header.ethertype == ETHERTYPE_ARP) &&
-                         ParseArpPacket(frame.bytes + ETHERNET_HEADER_SIZE, captured - ETHERNET_HEADER_SIZE, arp))
-                {
-                    context << minstd::format(buffer, "ARP {} {}", (arp.operation == ARP_REQUEST) ? "who has" : "reply,",
-                                              (arp.operation == ARP_REQUEST) ? arp.target_address.ToString(address)
-                                                                             : arp.sender_address.ToString(address));
 
-                    if (arp.operation != ARP_REQUEST)
+                const frame_trace &frame = *traced;
+                const size_t captured = frame.bytes_.length();
+                byte_buffer<ethernet_frame::CAPACITY> padded(frame.bytes_.view());
+
+                padded.append_zeros(frame.length_ - captured);
+
+                const ethernet_frame copy(padded.view());
+
+                const ethernet_header::parse_result header = ethernet_header::parse(copy);
+
+                if (!header)
+                {
+                    context << minstd::format(buffer, "{:>3} {} {} bytes: Ethernet, {}\n", index + 1, frame.outbound_ ? "out" : "in ",
+                                              static_cast<uint32_t>(frame.length_), ethernet_header::to_string(header.error()));
+                    continue;
+                }
+
+                context << minstd::format(buffer, "{:>3} {} {} > {}, {} bytes: ", index + 1, frame.outbound_ ? "out" : "in ",
+                                          header->source().to_string(), header->destination().to_string(),
+                                          static_cast<uint32_t>(frame.length_));
+
+                if (header->ethertype() == ethernet_header::ETHERTYPE_IPV4)
+                {
+                    DescribeIPv4(context, copy, captured);
+                }
+                else if (header->ethertype() == ethernet_header::ETHERTYPE_ARP)
+                {
+                    const arp_packet::parse_result arp = arp_packet::parse(copy);
+
+                    if (!arp)
                     {
-                        context << minstd::format(buffer, " is at {}", arp.sender_hardware.ToString(source));
+                        context << minstd::format(buffer, "ARP, malformed: {}", arp_packet::to_string(arp.error()));
+                    }
+                    else
+                    {
+                        context << minstd::format(buffer, "ARP {} {}", (arp->operation() == arp_packet::REQUEST) ? "who has" : "reply,",
+                                                  (arp->operation() == arp_packet::REQUEST) ? arp->target_address().to_string()
+                                                                                           : arp->sender_address().to_string());
+
+                        if (arp->operation() != arp_packet::REQUEST)
+                        {
+                            context << minstd::format(buffer, " is at {}", arp->sender_hardware().to_string());
+                        }
                     }
                 }
                 else
                 {
-                    context << minstd::format(buffer, "ethertype {:#06x}", static_cast<uint32_t>(header.ethertype));
+                    context << minstd::format(buffer, "ethertype {:#06x}", static_cast<uint32_t>(header->ethertype()));
                 }
 
                 context << "\n";
             }
 
-            context << minstd::format(buffer, "{}: {} frame(s) traced\n", nic.Name(), index);
+            context << minstd::format(buffer, "{}: {} frame(s) traced\n", nic.name(), index);
         }
 
         void Trace(CommandParser &parser, CLISessionContext &context)
@@ -336,13 +405,16 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const char *name = parser.NextToken();
             const char *action = parser.NextToken();
-            NetworkInterface *nic = (name != nullptr) ? FindNetworkInterface(name) : nullptr;
 
             if ((name == nullptr) || ((action != nullptr) && !Matches(action, "show")))
             {
                 context << "Usage: net trace INTERFACE [show]\n";
+                return;
             }
-            else if (nic == nullptr)
+
+            const NetworkInterfaceResult nic = FindNetworkInterface(minstd::string_view(name));
+
+            if (!nic)
             {
                 context << minstd::format(buffer, "{}: no such interface\n", name);
             }
@@ -350,7 +422,7 @@ namespace cli::commands
             {
                 ShowTrace(context, *nic);
             }
-            else if (nic->StartTrace())
+            else if (nic->start_trace())
             {
                 context << minstd::format(buffer, "{}: tracing ARP and unicast IPv4 frames both ways; `net trace {} show` to see them\n", name, name);
             }
@@ -377,40 +449,39 @@ namespace cli::commands
         void Blast(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            IPv4Address::ToStringBuffer text;
-            const char *target = parser.NextToken();
-            IPv4Address destination;
+            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
             uint32_t seconds;
 
-            if (!IPv4Address::FromString(target, destination) || !ParseSeconds(parser.NextToken(), seconds))
+            if (!parsed || !ParseSeconds(parser.NextToken(), seconds))
             {
                 context << "Usage: net blast ADDRESS [SECONDS]\n";
                 return;
             }
 
-            context << minstd::format(buffer, "{}: {} s of {}-byte UDP datagrams to port {}\n", destination.ToString(text), seconds,
+            const ipv4_address destination = *parsed;
+
+            context << minstd::format(buffer, "{}: {} s of {}-byte UDP datagrams to port {}\n", destination.to_string(), seconds,
                                       BLAST_PAYLOAD, DISCARD_PORT);
 
             const UdpBlastResult result = UdpBlast(destination, DISCARD_PORT, BLAST_PAYLOAD, milliseconds(seconds * 1000ULL));
 
-            if (result.state != UdpExchangeResult::REPLIED)
+            if (result.state_ != UdpResultCode::SUCCESS)
             {
-                context << minstd::format(buffer, "{}: {}\n", destination.ToString(text),
-                                          (result.state == UdpExchangeResult::NO_ROUTE) ? "no route, or no ARP reply" : ToString(result.state));
+                context << minstd::format(buffer, "{}: {}\n", destination.to_string(),
+                                          (result.state_ == UdpResultCode::NO_ROUTE) ? "no route, or no ARP reply" : ToString(result.state_));
                 return;
             }
 
-            const uint64_t rate = CentiMbps(result.datagrams * BLAST_PAYLOAD, result.elapsed_us);
+            const uint64_t rate = CentiMbps(result.datagrams_ * BLAST_PAYLOAD, result.elapsed_us_);
 
             context << minstd::format(buffer, "{} datagrams in {} ms: {}.{:02} Mbit/s of UDP payload; the ring was full {} time(s)\n",
-                                      result.datagrams, result.elapsed_us / 1000, rate / 100, rate % 100, result.full_waits);
+                                      result.datagrams_, result.elapsed_us_ / 1000, rate / 100, rate % 100, result.full_waits_);
         }
 
         void Rate(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const char *name = parser.NextToken();
-            NetworkInterface *nic = (name != nullptr) ? FindNetworkInterface(name) : nullptr;
             uint32_t seconds;
 
             if ((name == nullptr) || !ParseSeconds(parser.NextToken(), seconds))
@@ -419,7 +490,9 @@ namespace cli::commands
                 return;
             }
 
-            if (nic == nullptr)
+            const NetworkInterfaceResult nic = FindNetworkInterface(minstd::string_view(name));
+
+            if (!nic)
             {
                 context << minstd::format(buffer, "{}: no such interface\n", name);
                 return;
@@ -427,19 +500,19 @@ namespace cli::commands
 
             context << minstd::format(buffer, "{}: counting for {} s\n", name, seconds);
 
-            const InterfaceCounters before = nic->Counters();
+            const interface_counters before = nic->counters();
             const uint64_t start_ms = NowMs();
 
             task::Task::GetTask().SleepFor(milliseconds(seconds * 1000ULL));
 
-            const InterfaceCounters after = nic->Counters();
+            const interface_counters after = nic->counters();
             const uint64_t elapsed_us = (NowMs() - start_ms) * 1000;
-            const uint64_t in = CentiMbps(after.bytes_received - before.bytes_received, elapsed_us);
-            const uint64_t out = CentiMbps(after.bytes_sent - before.bytes_sent, elapsed_us);
+            const uint64_t in = CentiMbps(after.bytes_received_ - before.bytes_received_, elapsed_us);
+            const uint64_t out = CentiMbps(after.bytes_sent_ - before.bytes_sent_, elapsed_us);
 
             context << minstd::format(buffer, "{}: received {} frames, {}.{:02} Mbit/s; sent {} frames, {}.{:02} Mbit/s\n", name,
-                                      after.frames_received - before.frames_received, in / 100, in % 100,
-                                      after.frames_sent - before.frames_sent, out / 100, out % 100);
+                                      after.frames_received_ - before.frames_received_, in / 100, in % 100,
+                                      after.frames_sent_ - before.frames_sent_, out / 100, out % 100);
         }
     } // namespace
 
@@ -486,34 +559,37 @@ namespace cli::commands
     void CLIPingCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-        IPv4Address destination;
-        IPv4Address::ToStringBuffer text;
+        ipv4_address destination;
         uint32_t count = DEFAULT_PING_COUNT;
 
         const char *target = parser.NextToken();
         const char *count_text = parser.NextToken();
-        char name[DNS_NAME_BUFFER_SIZE];
+        const ipv4_address::parse_result literal = ipv4_address::from_string(minstd::string_view(target));
 
         if ((target == nullptr) || ((count_text != nullptr) && !ParseCount(count_text, count)) ||
-            (!IPv4Address::FromString(target, destination) && !NormalizeDnsName(target, name)))
+            (!literal && !dns_name::parse(minstd::string_view(target))))
         {
             context << "Usage: ping ADDRESS|NAME [COUNT]\n";
             return;
         }
 
-        if (!IPv4Address::FromString(target, destination))
+        if (literal)
         {
-            const ResolveResult resolved = Resolve(target, RESOLVE_TIMEOUT);
+            destination = *literal;
+        }
+        else
+        {
+            const network_stack::lookup_status resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
 
-            if (resolved.state != NetworkStack::LookupState::RESOLVED)
+            if (resolved.state_ != network_stack::lookup_state::RESOLVED)
             {
                 context << minstd::format(buffer, "ping: {}: {}\n", target,
-                                          (resolved.state == NetworkStack::LookupState::WAITING) ? "timed out" : ToString(resolved.state));
+                                          (resolved.state_ == network_stack::lookup_state::WAITING) ? "timed out" : network_stack::to_string(resolved.state_));
                 return;
             }
 
-            destination = resolved.address;
-            context << minstd::format(buffer, "{} is {}\n", target, destination.ToString(text));
+            destination = resolved.ip_address_;
+            context << minstd::format(buffer, "{} is {}\n", target, destination.to_string());
         }
 
         uint32_t received = 0;
@@ -522,30 +598,30 @@ namespace cli::commands
         {
             const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT);
 
-            switch (result.state)
+            switch (result.state_)
             {
-            case NetworkStack::EchoState::REPLIED:
+            case network_stack::echo_state::REPLIED:
                 received++;
                 context << minstd::format(buffer, "{} bytes from {}: seq={} time={}.{:03} ms\n", PING_PAYLOAD + 8,
-                                          result.responder.ToString(text), sequence, result.round_trip_us / 1000,
-                                          result.round_trip_us % 1000);
+                                          result.responder_.to_string(), sequence, result.round_trip_us_ / 1000,
+                                          result.round_trip_us_ % 1000);
                 break;
 
-            case NetworkStack::EchoState::UNREACHABLE:
-                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result.responder.ToString(text), sequence,
-                                          result.error_type, result.error_code);
+            case network_stack::echo_state::UNREACHABLE:
+                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result.responder_.to_string(), sequence,
+                                          result.error_type_, result.error_code_);
                 break;
 
-            case NetworkStack::EchoState::WAITING:
+            case network_stack::echo_state::WAITING:
                 context << minstd::format(buffer, "seq={}: timed out\n", sequence);
                 break;
 
-            case NetworkStack::EchoState::FREE:
+            case network_stack::echo_state::FREE:
                 context << minstd::format(buffer, "seq={}: too many pings at once\n", sequence);
                 break;
 
             default:
-                context << minstd::format(buffer, "seq={}: {}\n", sequence, ToString(result.state));
+                context << minstd::format(buffer, "seq={}: {}\n", sequence, network_stack::to_string(result.state_));
                 break;
             }
 
@@ -555,13 +631,12 @@ namespace cli::commands
             }
         }
 
-        context << minstd::format(buffer, "{}: {} sent, {} received\n", destination.ToString(text), count, received);
+        context << minstd::format(buffer, "{}: {} sent, {} received\n", destination.to_string(), count, received);
     }
 
     void CLINslookupCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-        IPv4Address::ToStringBuffer text;
         const char *name = parser.NextToken();
 
         if (name == nullptr)
@@ -570,18 +645,18 @@ namespace cli::commands
             return;
         }
 
-        const ResolveResult result = Resolve(name, RESOLVE_TIMEOUT);
+        const network_stack::lookup_status result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-        if (result.state == NetworkStack::LookupState::RESOLVED)
+        if (result.state_ == network_stack::lookup_state::RESOLVED)
         {
-            context << minstd::format(buffer, "{}: {}{}\n", name, result.address.ToString(text), result.cached ? " (cached)" : "");
+            context << minstd::format(buffer, "{}: {}{}\n", name, result.ip_address_.to_string(), result.cached_ ? " (cached)" : "");
         }
         else
         {
             context << minstd::format(buffer, "{}: {}\n", name,
-                                      (result.state == NetworkStack::LookupState::WAITING) ? "timed out"
-                                      : (result.state == NetworkStack::LookupState::FREE)  ? "too many lookups at once"
-                                                                                          : ToString(result.state));
+                                      (result.state_ == network_stack::lookup_state::WAITING) ? "timed out"
+                                      : (result.state_ == network_stack::lookup_state::FREE)  ? "too many lookups at once"
+                                                                                           : network_stack::to_string(result.state_));
         }
     }
 } // namespace cli::commands

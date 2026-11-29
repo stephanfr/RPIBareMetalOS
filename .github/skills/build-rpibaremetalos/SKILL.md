@@ -59,11 +59,11 @@ written in C++20 / C17 / AArch64 assembly. It is cross-compiled from a Linux x86
 
 ### Location
 
-The ARM GNU toolchain (`arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf`) must
+The ARM GNU toolchain (`arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf`) must
 be accessible at:
 
 ```
-~/dev_tools/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf/
+~/dev_tools/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf/
 ```
 
 This is the **default** value of the `TOOLS` make variable
@@ -73,15 +73,15 @@ In the dev container the toolchain is pre-installed at `/opt/`. A symlink is
 created automatically on container creation:
 
 ```
-~/dev_tools/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf
-  → /opt/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf
+~/dev_tools/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf
+  → /opt/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf
 ```
 
 To create the symlink manually (if missing):
 
 ```bash
 mkdir -p ~/dev_tools
-ln -sf /opt/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf ~/dev_tools/
+ln -sf /opt/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf ~/dev_tools/
 ```
 
 ### Overriding TOOLS
@@ -97,7 +97,7 @@ export TOOLS=/path/to/toolchains && make all
 ### Verifying the Toolchain
 
 ```bash
-~/dev_tools/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-gcc --version
+~/dev_tools/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-gcc --version
 ```
 
 ---
@@ -239,7 +239,7 @@ If starting from scratch or after a toolchain change, run these steps in order:
 ```bash
 # 1. Ensure toolchain is accessible
 mkdir -p ~/dev_tools
-ln -sf /opt/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf ~/dev_tools/
+ln -sf /opt/arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf ~/dev_tools/
 
 # 2. Rebuild dependency libraries
 cd /workspaces/RPIBareMetalOS/deps/minimalclib   && make aarch64

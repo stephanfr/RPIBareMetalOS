@@ -25,6 +25,13 @@ namespace
         }
     }
 
+    ethernet_frame FrameOfLength(size_t length)
+    {
+        static const uint8_t zeros[ethernet_frame::CAPACITY] = {};
+
+        return ethernet_frame(byte_view(zeros).first(length));
+    }
+
     bool Matches(const uint8_t *frame, uint32_t length, uint32_t seed)
     {
         for (uint32_t i = 0; i < length; i++)
@@ -80,7 +87,7 @@ namespace
     {
         Rings rings;
         uint8_t frame[PACKET_RING_MAX_FRAME];
-        uint8_t taken[PACKET_RING_MAX_FRAME];
+        ethernet_frame taken;
         uint32_t next = 0;
 
         for (uint32_t sent = 0; sent < 1000; sent++)
@@ -92,14 +99,12 @@ namespace
 
             if ((sent % 7) == 6)
             {
-                size_t received = 0;
-
-                while (rings.kernel.Receive(taken, sizeof(taken), received) == PacketRing::Result::SUCCESS)
+                while (rings.kernel.Receive(taken) == PacketRing::Result::SUCCESS)
                 {
                     const uint32_t expected = PACKET_RING_MIN_FRAME + (next * 37) % (PACKET_RING_MAX_FRAME - PACKET_RING_MIN_FRAME + 1);
 
-                    CHECK_EQUAL(expected, received);
-                    CHECK_TRUE(Matches(taken, static_cast<uint32_t>(received), next));
+                    CHECK_EQUAL(expected, taken.length());
+                    CHECK_TRUE(Matches(taken.bytes().data(), static_cast<uint32_t>(taken.length()), next));
                     next++;
                 }
             }
@@ -114,7 +119,7 @@ namespace
     {
         Rings rings;
         uint8_t frame[64];
-        size_t received = 0;
+        ethernet_frame taken;
 
         Fill(frame, sizeof(frame), 1);
 
@@ -126,7 +131,7 @@ namespace
         CHECK_EQUAL(FRAMES_FULL, FramesPut(&rings.driver, frame, sizeof(frame)));
         CHECK_EQUAL(1, rings.driver.statistics.receive_drops);
 
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Receive(frame, sizeof(frame), received)));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Receive(taken)));
         CHECK_EQUAL(FRAMES_OK, FramesPut(&rings.driver, frame, sizeof(frame)));
         CHECK_EQUAL(FRAMES_FULL, FramesPut(&rings.driver, frame, sizeof(frame)));
     }
@@ -186,7 +191,7 @@ namespace
     TEST(FrameRingTransmitTests, TheKernelsFramesArePeekedInOrderUntilConsumed)
     {
         Rings rings;
-        uint8_t frame[PACKET_RING_MAX_FRAME];
+        ethernet_frame frame;
         const uint8_t *peeked = nullptr;
         uint32_t length = 0;
 
@@ -194,8 +199,11 @@ namespace
 
         for (uint32_t i = 0; i < 3; i++)
         {
-            Fill(frame, 60 + i, i);
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame, 60 + i)));
+            uint8_t bytes[ethernet_frame::CAPACITY];
+
+            Fill(bytes, 60 + i, i);
+            frame = ethernet_frame(byte_view(bytes).first(60 + i));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
         }
 
         for (uint32_t i = 0; i < 3; i++)
@@ -214,22 +222,22 @@ namespace
     TEST(FrameRingTransmitTests, ConsumingMakesRoomForTheKernelAgain)
     {
         Rings rings;
-        uint8_t frame[64] = {};
+        const ethernet_frame frame = FrameOfLength(64);
         const uint8_t *peeked = nullptr;
         uint32_t length = 0;
 
         for (uint32_t i = 0; i < PACKET_RING_SLOTS; i++)
         {
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame, sizeof(frame))));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
         }
 
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::FULL), static_cast<int>(rings.kernel.Transmit(frame, sizeof(frame))));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::FULL), static_cast<int>(rings.kernel.Transmit(frame)));
 
         for (uint32_t lap = 0; lap < 5 * PACKET_RING_SLOTS; lap++)
         {
             CHECK_TRUE(FramesPeek(&rings.driver, &peeked, &length));
             FramesConsume(&rings.driver);
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame, sizeof(frame))));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
         }
     }
 
@@ -270,16 +278,16 @@ namespace
     TEST(FrameRingTransmitTests, AKernelResetStartsASuccessorFromZero)
     {
         Rings rings;
-        uint8_t frame[64] = {};
+        const ethernet_frame frame = FrameOfLength(64);
         const uint8_t *peeked = nullptr;
         uint32_t length = 0;
 
         for (uint32_t i = 0; i < 10; i++)
         {
-            rings.kernel.Transmit(frame, sizeof(frame));
+            rings.kernel.Transmit(frame);
             FramesPeek(&rings.driver, &peeked, &length);
             FramesConsume(&rings.driver);
-            FramesPut(&rings.driver, frame, sizeof(frame));
+            FramesPut(&rings.driver, frame.bytes().data(), static_cast<uint32_t>(frame.length()));
         }
 
         rings.kernel.Reset();
@@ -288,7 +296,7 @@ namespace
         CHECK_EQUAL(0, rings.driver.tx_tail);
         CHECK_EQUAL(0, rings.driver.rx_head);
         CHECK_EQUAL(0, rings.driver.statistics.received);
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame, sizeof(frame))));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
         CHECK_TRUE(FramesPeek(&rings.driver, &peeked, &length));
     }
 } // namespace

@@ -171,9 +171,9 @@ namespace
 
             if ((kind == PACKET_RING_POST_STATUS) || (kind == PACKET_RING_POST_RECEIVED))
             {
-                RingNetworkInterface *interface = GetWiFiInterface();
+                const RingNetworkInterfaceResult interface = GetWiFiInterface();
 
-                if (interface != nullptr)
+                if (interface)
                 {
                     interface->Posted(message, length);
                 }
@@ -218,9 +218,9 @@ namespace
 
         void Released() override
         {
-            RingNetworkInterface *interface = GetWiFiInterface();
+            const RingNetworkInterfaceResult interface = GetWiFiInterface();
 
-            if (interface != nullptr)
+            if (interface)
             {
                 interface->Released();
             }
@@ -698,9 +698,9 @@ namespace
         }
     }
 
-    bool WiFiDhcpRunning(NetworkStack::DhcpStatus &status)
+    bool DhcpRunning(const DhcpStatusResult &status)
     {
-        return GetDhcpStatus(WIFI_INTERFACE_NAME, status) && (status.state != DhcpClient::State::STOPPED);
+        return status && (status->state_ != dhcp_client::client_state::STOPPED);
     }
 
     //  On link up wlan0 asks for a lease, unless it was configured by hand (`net up`) or still holds one from before
@@ -708,18 +708,16 @@ namespace
 
     void StartWiFiDhcp()
     {
-        NetworkStack::Configuration configuration;
-        NetworkStack::DhcpStatus status;
-
-        if (GetWiFiInterface() == nullptr)
+        if (!GetWiFiInterface())
         {
             return;
         }
 
-        const bool configured = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME, configuration);
-        const bool dhcp = WiFiDhcpRunning(status);
-        const bool leased = dhcp && ((status.state == DhcpClient::State::BOUND) || (status.state == DhcpClient::State::RENEWING) ||
-                                     (status.state == DhcpClient::State::REBINDING));
+        const DhcpStatusResult status = GetDhcpStatus(WIFI_INTERFACE_NAME);
+        const bool configured = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME).has_value();
+        const bool dhcp = DhcpRunning(status);
+        const bool leased = dhcp && ((status->state_ == dhcp_client::client_state::BOUND) || (status->state_ == dhcp_client::client_state::RENEWING) ||
+                                     (status->state_ == dhcp_client::client_state::REBINDING));
 
         if (configured && (!dhcp || leased))
         {
@@ -728,7 +726,7 @@ namespace
 
         if (StartDhcp(WIFI_INTERFACE_NAME) == NetworkResult::SUCCESS)
         {
-            LogInfo("WiFi: asking for an address on %s by DHCP\n", WIFI_INTERFACE_NAME);
+            LogInfo("WiFi: asking for an address on %.*s by DHCP\n", static_cast<int>(WIFI_INTERFACE_NAME.size()), WIFI_INTERFACE_NAME.data());
         }
     }
 
@@ -736,9 +734,7 @@ namespace
 
     void ReleaseWiFiDhcp()
     {
-        NetworkStack::DhcpStatus status;
-
-        if (WiFiDhcpRunning(status))
+        if (DhcpRunning(GetDhcpStatus(WIFI_INTERFACE_NAME)))
         {
             DeconfigureNetworkInterface(WIFI_INTERFACE_NAME);
         }
@@ -767,9 +763,7 @@ namespace
 
         if (post.state == WIFI_LINK_UP)
         {
-            MACAddress::ToStringBuffer bssid;
-
-            LogInfo("WiFi: link up on '%s', BSSID %s\n", name, MACAddress(post.bssid).ToString(bssid));
+            LogInfo("WiFi: link up on '%s', BSSID %s\n", name, mac_address(post.bssid).to_string().c_str());
             StartWiFiDhcp();
         }
         else if (post.cause == WIFI_CAUSE_LOST)

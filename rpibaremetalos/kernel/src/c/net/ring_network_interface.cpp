@@ -6,8 +6,12 @@
 
 #include <string.h>
 
+#include <memory>
+#include <new>
+
 #include "asm_utility.h"
 #include "net/ethernet.h"
+#include "net/network.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
 #include "task/task_impl.h"
@@ -56,14 +60,15 @@ namespace
 
     constexpr uint32_t MIN_MTU = 68; //  IPv4's minimum
 
-    NetworkInterface *interfaces[MAX_NETWORK_INTERFACES] = {};
+    minstd::optional<minstd::reference_wrapper<network_interface>> interfaces[network_stack_limits::MAX_NETWORK_INTERFACES];
     uint32_t interface_count = 0;
 } // namespace
 
-RingNetworkInterface::RingNetworkInterface(const char *name, ChannelId channel, DriverId driver)
-    : name_(name),
+RingNetworkInterface::RingNetworkInterface(minstd::string_view name, ChannelId channel, DriverId driver, minstd::pmr::memory_resource &frame_resource)
+    : name_(name.data(), name.size()),
       channel_(channel),
-      driver_(driver)
+      driver_(driver),
+      frame_resource_(frame_resource)
 {
 }
 
@@ -86,25 +91,32 @@ bool RingNetworkInterface::Served() const
     return GetChannel(channel_).Server() != 0;
 }
 
-MACAddress RingNetworkInterface::Address() const
+mac_address RingNetworkInterface::address() const
 {
     Guard guard(lock_);
 
-    return address_;
+    return ip_address_;
 }
 
-uint32_t RingNetworkInterface::MTU() const
+uint32_t RingNetworkInterface::mtu() const
 {
     Guard guard(lock_);
 
     return mtu_;
 }
 
-bool RingNetworkInterface::LinkUp() const
+bool RingNetworkInterface::link_up() const
 {
     Guard guard(lock_);
 
     return link_up_ && !broken_;
+}
+
+uint32_t RingNetworkInterface::link_ups() const
+{
+    Guard guard(lock_);
+
+    return link_ups_;
 }
 
 bool RingNetworkInterface::MarkBroken()
@@ -122,7 +134,7 @@ bool RingNetworkInterface::MarkBroken()
     return true;
 }
 
-NetworkInterface::TransmitResult RingNetworkInterface::Transmit(const uint8_t *frame, size_t length)
+network_interface::transmit_result RingNetworkInterface::transmit(const ethernet_frame &frame)
 {
     PacketRing::Result result;
     bool restart = false;
@@ -133,22 +145,22 @@ NetworkInterface::TransmitResult RingNetworkInterface::Transmit(const uint8_t *f
         if (broken_)
         {
             transmit_drops.Increment();
-            return TransmitResult::DRIVER_FAILED;
+            return minstd::unexpected(transmit_result_code::DRIVER_FAILED);
         }
 
         if (!link_up_ || !Served())
         {
             transmit_drops.Increment();
-            return TransmitResult::LINK_DOWN;
+            return minstd::unexpected(transmit_result_code::LINK_DOWN);
         }
 
-        result = ring_.Transmit(frame, length);
+        result = ring_.Transmit(frame);
 
         if (result == PacketRing::Result::SUCCESS)
         {
-            counters_.frames_sent++;
-            counters_.bytes_sent += length;
-            Trace(true, frame, length);
+            counters_.frames_sent_++;
+            counters_.bytes_sent_ += frame.length();
+            Trace(true, frame);
         }
         else if (result == PacketRing::Result::PROTOCOL_ERROR)
         {
@@ -161,14 +173,14 @@ NetworkInterface::TransmitResult RingNetworkInterface::Transmit(const uint8_t *f
     case PacketRing::Result::SUCCESS:
         frames_sent.Increment();
         GetChannel(channel_).Signal();
-        return TransmitResult::SENT;
+        return {};
 
     case PacketRing::Result::FULL:
         transmit_drops.Increment();
-        return TransmitResult::FULL;
+        return minstd::unexpected(transmit_result_code::FULL);
 
     case PacketRing::Result::BAD_LENGTH:
-        return TransmitResult::BAD_LENGTH;
+        return minstd::unexpected(transmit_result_code::BAD_LENGTH);
 
     default:
         if (restart)
@@ -177,12 +189,38 @@ NetworkInterface::TransmitResult RingNetworkInterface::Transmit(const uint8_t *f
         }
 
         transmit_drops.Increment();
-        return TransmitResult::DRIVER_FAILED;
+        return minstd::unexpected(transmit_result_code::DRIVER_FAILED);
     }
 }
 
-bool RingNetworkInterface::Receive(uint8_t *frame, size_t capacity, size_t &length)
+//  The frame is allocated with the lock released, so only once one is known to be waiting, and taken from the ring
+//      only once it has somewhere to go.  The network task is the only caller, so a frame seen waiting is still there
+//      unless the driver was released in between.
+
+network_interface::receive_result RingNetworkInterface::receive()
 {
+    {
+        Guard guard(lock_);
+
+        if (broken_)
+        {
+            return minstd::unexpected(receive_result_code::DRIVER_FAILED);
+        }
+
+        if (ring_.ReceiveWaiting() == 0)
+        {
+            return minstd::unexpected(receive_result_code::EMPTY);
+        }
+    }
+
+    void *memory = frame_resource_.allocate(sizeof(ethernet_frame), alignof(ethernet_frame));
+
+    if (memory == nullptr)
+    {
+        return minstd::unexpected(receive_result_code::NO_MEMORY);
+    }
+
+    minstd::unique_ptr<ethernet_frame> frame(new (memory) ethernet_frame(), frame_resource_);
     PacketRing::Result result;
     bool restart = false;
 
@@ -191,16 +229,16 @@ bool RingNetworkInterface::Receive(uint8_t *frame, size_t capacity, size_t &leng
 
         if (broken_)
         {
-            return false;
+            return minstd::unexpected(receive_result_code::DRIVER_FAILED);
         }
 
-        result = ring_.Receive(frame, capacity, length);
+        result = ring_.Receive(*frame);
 
         if (result == PacketRing::Result::SUCCESS)
         {
-            counters_.frames_received++;
-            counters_.bytes_received += length;
-            Trace(false, frame, length);
+            counters_.frames_received_++;
+            counters_.bytes_received_ += frame->length();
+            Trace(false, *frame);
         }
         else if (result == PacketRing::Result::PROTOCOL_ERROR)
         {
@@ -214,24 +252,28 @@ bool RingNetworkInterface::Receive(uint8_t *frame, size_t capacity, size_t &leng
         Notify();
     }
 
-    if (result != PacketRing::Result::SUCCESS)
+    switch (result)
     {
-        return false;
+    case PacketRing::Result::SUCCESS:
+        frames_received.Increment();
+        return minstd::move(frame);
+
+    case PacketRing::Result::EMPTY:
+        return minstd::unexpected(receive_result_code::EMPTY);
+
+    default:
+        return minstd::unexpected(receive_result_code::DRIVER_FAILED);
     }
-
-    frames_received.Increment();
-
-    return true;
 }
 
-InterfaceCounters RingNetworkInterface::Counters() const
+interface_counters RingNetworkInterface::counters() const
 {
     Guard guard(lock_);
 
     return counters_;
 }
 
-bool RingNetworkInterface::StartTrace()
+bool RingNetworkInterface::start_trace()
 {
     Guard guard(lock_);
 
@@ -241,46 +283,55 @@ bool RingNetworkInterface::StartTrace()
     return true;
 }
 
-bool RingNetworkInterface::TracedFrame(uint32_t index, FrameTrace &frame) const
+network_interface::trace_result RingNetworkInterface::traced_frame(uint32_t index) const
 {
     Guard guard(lock_);
 
     if (index >= traced_)
     {
-        return false;
+        return minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
     }
 
-    frame = trace_[index];
-
-    return true;
+    return trace_[index];
 }
 
-void RingNetworkInterface::Trace(bool outbound, const uint8_t *frame, size_t length)
+void RingNetworkInterface::Trace(bool outbound, const ethernet_frame &frame)
 {
-    EthernetHeader header;
-
-    if (!tracing_ || (traced_ >= TRACE_FRAMES) || !ParseEthernetHeader(frame, length, header) ||
-        ((header.ethertype != ETHERTYPE_ARP) && ((header.ethertype != ETHERTYPE_IPV4) || IsGroupAddress(header.destination))))
+    if (!tracing_ || (traced_ >= TRACE_FRAMES))
     {
         return;
     }
 
-    FrameTrace &entry = trace_[traced_++];
+    const ethernet_header::parse_result header = ethernet_header::parse(frame);
 
-    entry.outbound = outbound;
-    entry.length = static_cast<uint16_t>(length);
-    memset(entry.bytes, 0, sizeof(entry.bytes));
-    memcpy(entry.bytes, frame, (length < sizeof(entry.bytes)) ? length : sizeof(entry.bytes));
+    if (!header || ((header->ethertype() != ethernet_header::ETHERTYPE_ARP) &&
+                    ((header->ethertype() != ethernet_header::ETHERTYPE_IPV4) || is_group_address(header->destination()))))
+    {
+        return;
+    }
+
+    frame_trace &entry = trace_[traced_++];
+
+    entry.outbound_ = outbound;
+    entry.length_ = static_cast<uint16_t>(frame.length());
+    entry.bytes_.clear();
+    entry.bytes_.append(frame.bytes().first(frame_trace::BYTES));
 }
 
-bool RingNetworkInterface::WaitForActivity(minstd::chrono::microseconds timeout)
+bool RingNetworkInterface::wait_for_activity(minstd::chrono::microseconds timeout)
 {
     return activity_.Wait(task::WaitReason::DEVICE, timeout);
 }
 
-void RingNetworkInterface::SetActivityListener(NetworkActivityListener *listener)
+void RingNetworkInterface::set_activity_listener(network_activity_listener &listener)
 {
-    __atomic_store_n(&listener_, listener, __ATOMIC_RELEASE);
+    __atomic_store_n(&listener_, &listener, __ATOMIC_RELEASE);
+    Notify();
+}
+
+void RingNetworkInterface::clear_activity_listener()
+{
+    __atomic_store_n(&listener_, nullptr, __ATOMIC_RELEASE);
     Notify();
 }
 
@@ -288,11 +339,11 @@ void RingNetworkInterface::Notify()
 {
     activity_.Ring();
 
-    NetworkActivityListener *listener = __atomic_load_n(&listener_, __ATOMIC_ACQUIRE);
+    network_activity_listener *listener = __atomic_load_n(&listener_, __ATOMIC_ACQUIRE);
 
     if (listener != nullptr)
     {
-        listener->Activity();
+        listener->activity();
     }
 }
 
@@ -326,11 +377,12 @@ void RingNetworkInterface::Posted(const uint8_t *message, size_t length)
 
             memcpy(&post, message, sizeof(post));
 
-            if ((post.link_up <= 1) && (post.mtu >= MIN_MTU) && (post.mtu <= PACKET_RING_MAX_FRAME - ETHERNET_HEADER_SIZE))
+            if ((post.link_up <= 1) && (post.mtu >= MIN_MTU) && (post.mtu <= PACKET_RING_MAX_FRAME - ethernet_header::SIZE))
             {
+                link_ups_ += ((post.link_up == 1) && !link_up_) ? 1 : 0;
                 link_up_ = (post.link_up == 1);
                 mtu_ = post.mtu;
-                address_ = MACAddress(post.mac);
+                ip_address_ = mac_address(post.mac);
             }
             else
             {
@@ -364,14 +416,14 @@ void RingNetworkInterface::Released()
     Notify();
 }
 
-bool RegisterNetworkInterface(NetworkInterface &interface)
+bool RegisterNetworkInterface(network_interface &interface)
 {
-    if (interface_count >= MAX_NETWORK_INTERFACES)
+    if (interface_count >= network_stack_limits::MAX_NETWORK_INTERFACES)
     {
         return false;
     }
 
-    interfaces[interface_count++] = &interface;
+    interfaces[interface_count++] = minstd::reference_wrapper<network_interface>(interface);
 
     return true;
 }
@@ -381,39 +433,27 @@ uint32_t NetworkInterfaceCount()
     return interface_count;
 }
 
-NetworkInterface *GetNetworkInterface(uint32_t index)
+NetworkInterfaceResult GetNetworkInterface(uint32_t index)
 {
-    return (index < interface_count) ? interfaces[index] : nullptr;
+    if (index >= interface_count)
+    {
+        return minstd::unexpected(NetworkResult::NO_SUCH_INTERFACE);
+    }
+
+    return interfaces[index]->get();
 }
 
-NetworkInterface *FindNetworkInterface(const char *name)
+NetworkInterfaceResult FindNetworkInterface(minstd::string_view name)
 {
     for (uint32_t i = 0; i < interface_count; i++)
     {
-        if (strncmp(interfaces[i]->Name(), name, 32) == 0)
+        network_interface &interface = interfaces[i]->get();
+
+        if (minstd::string_view(interface.name()) == name)
         {
-            return interfaces[i];
+            return interface;
         }
     }
 
-    return nullptr;
-}
-
-const char *ToString(NetworkInterface::TransmitResult result)
-{
-    switch (result)
-    {
-    case NetworkInterface::TransmitResult::SENT:
-        return "sent";
-    case NetworkInterface::TransmitResult::LINK_DOWN:
-        return "link down";
-    case NetworkInterface::TransmitResult::FULL:
-        return "ring full";
-    case NetworkInterface::TransmitResult::BAD_LENGTH:
-        return "bad length";
-    case NetworkInterface::TransmitResult::DRIVER_FAILED:
-        return "driver failed";
-    }
-
-    return "unknown";
+    return minstd::unexpected(NetworkResult::NO_SUCH_INTERFACE);
 }

@@ -239,7 +239,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<17>
+    //  test fpsimd: FP/SIMD registers across tasks, interrupts and kernel sections (kernel/src/c/cli/test_fpsimd_command.cpp)
+
+    class CLITestFPSIMDCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestFPSIMDCommand instance;
+
+        CLITestFPSIMDCommand()
+            : CLICommandExecutor("fpsimd")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<18>
     {
     public:
         static const CLITestCommand instance;
@@ -261,7 +276,8 @@ namespace cli::commands
                                         CLITestStage2Command::instance,
                                         CLITestDriversCommand::instance,
                                         CLITestNetCommand::instance,
-                                        CLITestWiFiCommand::instance})
+                                        CLITestWiFiCommand::instance,
+                                        CLITestFPSIMDCommand::instance})
         {
         }
     };

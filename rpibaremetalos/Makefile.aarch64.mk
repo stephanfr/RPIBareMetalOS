@@ -208,6 +208,8 @@ USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--bu
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
                  -fno-tree-loop-distribute-patterns
 
+USER_C_FLAGS  := -std=c17
+
 #  C++ at EL0 has no exceptions, RTTI or heap, and no libstdc++: runtime/cxx_runtime.cpp holds what it needs instead.
 
 USER_CXX_FLAGS := -std=c++20 -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables \
@@ -249,7 +251,7 @@ $(USER_LD): $(USER_LD_TEMPLATE) $(wildcard include/uapi/*.h)
 	$(CPREPROCESSOR) -P -Iinclude/uapi $(USER_LD_TEMPLATE) -o $(USER_LD)
 
 $(USER_BIN): $(USER_SRC) $(USER_LD) $(wildcard include/uapi/*.h)
-	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_ELF) $(USER_SRC)
+	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) -T $(USER_LD) -o $(USER_ELF) $(USER_SRC)
 	$(OBJCOPY) -O binary $(USER_ELF) $(USER_BIN)
 
 #  A driver is userland/drivers/<name>/*.c and *.cpp, one of them <name>_driver.c or .cpp with its main(), plus the
@@ -266,7 +268,7 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	for source in $(filter %.cpp,$^); do \
 		$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) $(DRIVER_INCLUDES) -c $$source -o $(USER_BUILD)/$*_objects/$$(basename $$source .cpp).o || exit 1; \
 	done
-	$(CC) $(USER_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
+	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
 user: checkdirs $(USER_BIN) $(DRIVER_BINS)
@@ -399,6 +401,7 @@ clean:
 	@rm -rf $(BUILD_ROOT)
 	@rm -f image/*.*
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
+	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html
 
 echo:

@@ -8,9 +8,11 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "net/ethernet.h"
 #include "uapi/packet_ring.h"
 
 static_assert((PACKET_RING_SLOTS & (PACKET_RING_SLOTS - 1)) == 0, "the slot count is a power of two");
+static_assert(ethernet_frame::CAPACITY >= PACKET_RING_MAX_FRAME, "any frame in a slot fits an ethernet_frame");
 static_assert(PACKET_RING_FRAME_OFFSET + PACKET_RING_MAX_FRAME <= PACKET_RING_SLOT_SIZE, "a frame fits its slot");
 static_assert(PACKET_RING_DATA_SIZE <= CHANNEL_DATA_MAX, "the rings fit a channel's data area");
 
@@ -29,7 +31,7 @@ public:
         SUCCESS = 0,
         EMPTY,          //  nothing to receive
         FULL,           //  no room to transmit
-        BAD_LENGTH,     //  the caller's: a frame outside PACKET_RING_MIN_FRAME..MAX_FRAME, or a buffer too small
+        BAD_LENGTH,     //  the caller's: a frame outside PACKET_RING_MIN_FRAME..MAX_FRAME
         PROTOCOL_ERROR, //  the driver's: an impossible index or slot length
     } Result;
 
@@ -57,8 +59,10 @@ public:
         }
     }
 
-    Result Transmit(const uint8_t *frame, size_t length)
+    Result Transmit(const ethernet_frame &frame)
     {
+        const size_t length = frame.length();
+
         if ((length < PACKET_RING_MIN_FRAME) || (length > PACKET_RING_MAX_FRAME))
         {
             return Result::BAD_LENGTH;
@@ -80,7 +84,7 @@ public:
         const uint16_t slot_length = static_cast<uint16_t>(length);
 
         memcpy(slot, &slot_length, sizeof(slot_length));
-        memcpy(slot + PACKET_RING_FRAME_OFFSET, frame, length);
+        memcpy(slot + PACKET_RING_FRAME_OFFSET, frame.bytes().data(), length);
 
         tx_head_++;
         __atomic_store_n(Index(PACKET_RING_TX_HEAD_OFFSET), tx_head_, __ATOMIC_RELEASE);
@@ -88,7 +92,7 @@ public:
         return Result::SUCCESS;
     }
 
-    Result Receive(uint8_t *frame, size_t capacity, size_t &length)
+    Result Receive(ethernet_frame &frame)
     {
         const uint32_t waiting = __atomic_load_n(Index(PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - rx_tail_;
 
@@ -110,18 +114,21 @@ public:
             return Result::PROTOCOL_ERROR;
         }
 
-        if (slot_length > capacity)
-        {
-            return Result::BAD_LENGTH;
-        }
-
-        memcpy(frame, slot + PACKET_RING_FRAME_OFFSET, slot_length);
-        length = slot_length;
+        frame = ethernet_frame(byte_view(slot + PACKET_RING_FRAME_OFFSET, slot_length));
 
         rx_tail_++;
         __atomic_store_n(Index(PACKET_RING_RX_TAIL_OFFSET), rx_tail_, __ATOMIC_RELEASE);
 
         return Result::SUCCESS;
+    }
+
+    //  Frames the driver has posted that Receive() hasn't taken; PACKET_RING_SLOTS + 1 if its index is impossible.
+
+    uint32_t ReceiveWaiting() const
+    {
+        const uint32_t waiting = __atomic_load_n(Index(PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - rx_tail_;
+
+        return (waiting > PACKET_RING_SLOTS) ? PACKET_RING_SLOTS + 1 : waiting;
     }
 
     //  Frames the driver hasn't taken yet; PACKET_RING_SLOTS + 1 if its index is impossible.

@@ -31,6 +31,13 @@ SwitchCPUState:
 	mrs x2, tpidrro_el0
 	mrs x3, tpidr_el1
 	stp x2, x3, [x0], #16
+	stp	d8, d9, [x0], #16
+	stp	d10, d11, [x0], #16
+	stp	d12, d13, [x0], #16
+	stp	d14, d15, [x0], #16
+	mrs	x2, fpcr
+	mrs	x3, fpsr
+	stp	x2, x3, [x0]
 
 	ldp	x19, x20, [x1], #16
 	ldp	x21, x22, [x1], #16
@@ -42,5 +49,16 @@ SwitchCPUState:
 	ldp x2, x3, [x1], #16
 	msr tpidrro_el0, x2
 	msr tpidr_el1, x3
+	ldp	d8, d9, [x1], #16
+	ldp	d10, d11, [x1], #16
+	ldp	d12, d13, [x1], #16
+	ldp	d14, d15, [x1], #16
+	ldp	x2, x3, [x1]
+	mrs	x4, fpcr
+	cmp	x4, x2
+	b.eq	1f							// Writing FPCR can be self-synchronizing, so only when it changes
+	msr	fpcr, x2
+1:
+	msr	fpsr, x3
 	mov	sp, x9
 	ret

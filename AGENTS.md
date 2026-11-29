@@ -12,14 +12,64 @@ domain types -- 167 CamelCase types to 7 snake_case, and all 50+ enums CamelCase
 - **Type aliases** should be descriptive and follow the same convention, often ending in `_type` or `_allocator_type` when it clarifies intent (e.g., `cache_entry_type`, `map_entry_allocator_type`).
 - **Type-trait aliases** may use the standard C++ `_t` suffix (e.g., `common_type_t`, `remove_cvref_t`).
 - **Avoid CamelCase** for new type names unless matching a standard-library type or existing external API.
+- **Data members** are `snake_case_` with a trailing underscore, which marks a member as opposed to a local.  Public
+  or private, struct or class makes no difference: `entry.state_`, `lease.address_`.  Only names that mirror the
+  standard library keep theirs (`pair::first`, `from_chars_result::ptr`).
+- **Name the fields when building a struct whose members share a type**, with designated initializers:
+  `{.source_ = our_address, .destination_ = server}`.  A swapped pair then reads wrong at the call site, and
+  members named out of order don't compile.  Rather than give a function two same-typed parameters a caller could
+  swap, have it take such a struct (`ipv4_endpoints`, `link_addresses`, `udp_ports`).
+- **Fallible operations return their result, not a `bool` and output references.**  Use the `<result>` types from
+  minimalstdlib under a class's own alias: `value_result<Code, T>`, `status_result<Code>` when there is no value,
+  `pointer_result<Code, T>` for a `unique_ptr`, `reference_result<Code, T>`, and `value_result_with_error_info`.  The
+  code is an enum named `*_result_code` whose first value is `SUCCESS = 0`, with a `to_string` for it:
+  `using parse_result = minstd::value_result<parse_result_code, arp_packet>;`.  A failure with no reason worth naming
+  uses `minstd::simple_success_or_failure`.  Return a failure as `minstd::unexpected(code)`, never with `SUCCESS`.
+  What an operation produces comes back in its result, never through a caller's buffer (see below).
 
 ### OS -- `rpibaremetalos/`
 
 - **Classes, structs and enums** use `CamelCase` (e.g., `PlatformInfo`, `SDCardController`, `SchedulerClock`, `HostType`).  Acronyms stay upper-case: `EMMCControllerType`, `BCM2711ExceptionManager`, `RPI5PlatformInfo`.
 - **Enums** are declared `typedef enum class Name : uint32_t { ... } Name;` with **ALL_CAPS values** (e.g., `LogLevel::DEBUG_1`, `TaskResultCodes::USER_BINARY_NOT_FOUND`).
-- **Methods** are `PascalCase`.  **Member variables** are `snake_case_` with a trailing underscore.  **Local variables** are `snake_case`.
+- **Methods** are `PascalCase`.  **Member variables** are `snake_case_` with a trailing underscore, public struct members included.  **Local variables** are `snake_case`.
 - **File names** are `snake_case`, named for the primary type they declare (`platform_info.h` holds `PlatformInfo`).
 - **snake_case remains correct for library-style types written inside the OS** -- allocators and standard-library adapters (`dynamic_allocator`, `static_allocator`, `xoroshiro_random_device`, `numeric_limits`) -- and for names mirroring an external API (`iproc_rng200_dev`, after Linux's `iproc-rng200`).
+
+## Strings, Buffers and Pointers
+
+No naked pointers.  Text is a string, bytes are a buffer, an object that may be absent is a result or an optional.
+A pointer is the last resort, used only where nothing else can do the job, and it stays inside the class that needs it.
+
+### Rules
+- **Text is a string.**  Take text as `minstd::string_view`: it accepts a literal, a `minstd::string` and a character
+  array, and reads an array only to its end.  Return text a class holds as `const minstd::string &`.  Return text
+  made on the spot as a `minstd::fixed_string<N>` sized for the longest result (`ipv4_address::string_type`), and an
+  enum's name as a `minstd::string_view` of a literal.  Never `const char *`, and never a `char[]` parameter (it
+  decays to a pointer and its size is never checked).
+- **Bytes are a buffer.**  Take bytes to read as a `byte_view`.  Bytes an object owns live in a `byte_buffer<N>`,
+  exposed read-only through its `view()`.  A function that produces bytes returns them, owned, by value
+  (`dhcp_message::to_bytes()`, `dns_query::to_bytes()`), and never writes through a caller's `uint8_t *`.
+- **Reads and writes are bounds-checked by the type.**  Read with `byte_view`'s `operator[]`, `be16()`, `be32()`,
+  `first()` and `subview()`, which give zeros or an empty view past the end.  Build with `byte_buffer`'s `append*()`,
+  which cut off what doesn't fit, and patch with `put_be16()`, which only rewrites bytes already written.  No pointer
+  arithmetic, no `memcpy` to a computed address.
+- **An invariant is a type.**  A value that must be valid (a normalized host name, a parsed address) is a class only a
+  validating factory can make (`dns_name::parse()`), not a `const char *` with a precondition in a comment.
+- **Something that may be absent is a result, not a null pointer.**  Return `reference_result<Code, T>` for a
+  reference that may be missing, and hold a reseatable one as `minstd::optional<minstd::reference_wrapper<T>>`.
+  Split "set or clear" into two methods (`set_activity_listener(listener &)`, `clear_activity_listener()`) rather
+  than taking a pointer that may be null.
+- **Where a pointer is unavoidable, contain it.**  Memory from outside -- a device ring, a C struct, a CLI token --
+  enters through one explicit boundary (`byte_view(const uint8_t *, size_t)`, `minstd::string_view(token)`), and
+  `data()` exists only to copy back out to such an interface.  An atomic slot read from an ISR may hold a pointer,
+  private to its class.  `unique_ptr` and `pointer_result` own heap objects; a raw owning pointer never appears.
+
+```cpp
+const ipv4_address::parse_result gateway = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+const dns_query::bytes_type query = dns_query{id, name}.to_bytes();      //  owns its bytes; can't overflow
+send(query.view());
+context << minstd::format(buffer, "{} is {}\n", name.text(), address.to_string());
+```
 
 ## Class `static constexpr` Constants
 
@@ -145,6 +195,39 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
   ring's posts and `Released()`.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
+
+## Toolchain
+
+The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds C with `-std=c17` and C++ with
+`-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
+`__asm__`.  `TOOLCHAIN_UPGRADE.md` records the move from GCC 13.3 and how to revert it.
+
+## Floating Point and SIMD
+
+FP/SIMD is on at EL0 and EL1 all the time.  `float`, `double` and SIMD work in all kernel and library code, interrupt
+handlers included, with no guard, special file or section.
+
+### Rules
+- **Every kernel entry saves all of FP/SIMD** in its exception frame (`KernelEntry`), runs the kernel on the default
+  FPCR, and restores everything on exit (`KernelExit`).  `FullCPUState`, `S_FP_SIMD_FRAME_OFFSET` and
+  `S_FULL_CPU_STATE_FRAME_SIZE` describe one layout and change together.
+- **A task switch saves only d8-d15, FPCR and FPSR** (`SwitchCPUState`).  It is a function call, so the other registers
+  are caller-saved, and an interrupted task's are already in its exception frame.
+- **Hand-written assembly follows AAPCS64:** it preserves d8-d15 and FPCR for its caller.
+- **EL2 and EL3 stay on `-mgeneral-regs-only`.**  They don't save the kernel's registers, so a single FP instruction
+  there corrupts whatever they interrupted.  Nothing they link may be built with FP.
+- **After changing these flags, rebuild from clean** (`make deps_clean`, `make clean`, `make all`).  Make does not
+  track flags.
+
+### Validation
+
+Run `test fpsimd` and the QEMU regression, whose second pass enforces alignment.  This must print nothing, as EL2 and
+EL3 may not touch FP/SIMD:
+
+```bash
+aarch64-none-elf-objdump -d --no-show-raw-insn image/hypervisor.elf image/supervisor.elf |
+  grep -E '[ ,\[{][qdsv]([0-9]|[12][0-9]|3[01])([,. ]|$)'
+```
 
 ## Git Workflow
 

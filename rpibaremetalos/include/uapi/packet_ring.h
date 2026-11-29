@@ -88,6 +88,11 @@ typedef struct PacketRingReceivedPost
 #define TEST_NIC_REQUEST_SEND_HOSTILE   7       /* the TEST_NIC_HOSTILE_* frames, to 'address' */
 #define TEST_NIC_REQUEST_SET_LEASE      8       /* DHCP leases last 'count' seconds, from the next ACK */
 #define TEST_NIC_REQUEST_NAK            9       /* refuse the next 'count' DHCP requests */
+#define TEST_NIC_REQUEST_FRAGMENT       10      /* send the next 'count' UDP datagrams in two fragments, the last first */
+#define TEST_NIC_REQUEST_REFUSE         11      /* answer the next 'count' datagrams to its DNS or echo port with port unreachable */
+#define TEST_NIC_REQUEST_SEND_UDP       12      /* a datagram from the peer to 'address', port 'length' */
+#define TEST_NIC_REQUEST_REDIRECT       13      /* redirect the next 'count' echo requests for off-link hosts to
+                                                   TEST_NIC_ROUTER_ADDRESS, still answering them */
 
 #define TEST_NIC_BREAK_RX_HEAD          1       /* move RX head far past RX tail */
 #define TEST_NIC_BREAK_OVERSIZE_SLOT    2       /* a slot whose length is over PACKET_RING_MAX_FRAME */
@@ -97,6 +102,7 @@ typedef struct PacketRingReceivedPost
 
 #define TEST_NIC_PEER_ADDRESS           0x0A000202U     /* 10.0.2.2 */
 #define TEST_NIC_UNREACHABLE_ADDRESS    0xC0000201U     /* 192.0.2.1 */
+#define TEST_NIC_ROUTER_ADDRESS         0x0A000203U     /* 10.0.2.3, a second gateway with its own MAC */
 #define TEST_NIC_PING_IDENTIFIER        0x7E57
 
 #define TEST_NIC_LEASE_ADDRESS          0x0A00020FU     /* 10.0.2.15 */
@@ -110,7 +116,7 @@ typedef struct PacketRingReceivedPost
 
 #define TEST_NIC_HOSTILE_IP_MALFORMED   5       /* bad checksum, total length past the frame, header length 16,
                                                    version 6, and a truncated header */
-#define TEST_NIC_HOSTILE_FRAGMENTS      1
+#define TEST_NIC_HOSTILE_FRAGMENTS      1       /* more fragments set, in a length that isn't a multiple of 8 */
 #define TEST_NIC_HOSTILE_ICMP_MALFORMED 1       /* bad checksum */
 #define TEST_NIC_HOSTILE_UNKNOWN        1       /* an IP protocol the kernel doesn't speak */
 #define TEST_NIC_HOSTILE_ARP_MALFORMED  1       /* hardware address length 8 */
@@ -141,6 +147,9 @@ typedef struct TestNicReply
     uint32_t dhcp_releases;
     uint32_t dns_answered;                      //  addresses and name errors alike
     uint32_t udp_echoed;
+    uint32_t port_unreachables;                 //  ICMP errors the kernel sent it
+    uint32_t protocol_unreachables;
+    uint32_t frames_via_router;                 //  IPv4 frames the kernel sent to TEST_NIC_ROUTER_ADDRESS's MAC
 } TestNicReply;
 
 //  A generated frame's payload starts with its sequence number, little-endian, counting from 0 per request; the

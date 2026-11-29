@@ -1,14 +1,43 @@
-{ 
-    BasedOnStyle: LLVM, 
-    UseTab: Never, 
-    IndentWidth: 4, 
-    TabWidth: 4, 
-    BreakBeforeBraces: Allman, 
-    AllowShortIfStatementsOnASingleLine: false, 
-    IndentCaseLabels: false, 
-    ColumnLimit: 0, 
-    AccessModifierOffset: -4, 
-    NamespaceIndentation: All, 
-    FixNamespaceComments: false,
-    ForEachMacros: [TEST_GROUP]
-}
+---
+BasedOnStyle: LLVM
+
+IndentWidth: 4
+TabWidth: 4
+UseTab: Always
+ColumnLimit: 0
+
+BreakBeforeBraces: Allman
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+BinPackParameters: false
+BinPackArguments: false
+AlignAfterOpenBracket: Align
+ContinuationIndentWidth: 8
+
+IndentCaseLabels: false
+AccessModifierOffset: -4
+NamespaceIndentation: All
+FixNamespaceComments: false
+
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+
+AlignEscapedNewlines: Left
+AlignTrailingComments: true
+
+AlignConsecutiveDeclarations:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+
+SortIncludes: true
+ForEachMacros: [TEST_GROUP]
+SpacesInContainerLiterals: false
+SpacesInParens: Custom
+SpacesInParensOptions:
+  InEmptyParentheses: false
+  InConditionalStatements: false
+  InCStyleCasts: false
+  Other: false

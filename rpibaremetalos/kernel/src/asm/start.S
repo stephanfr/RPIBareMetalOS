@@ -339,7 +339,7 @@ hypervisor_rejected:
 
 hypervisor_installed:
 
-    //  FP/SIMD at EL1 and EL0
+    //  FP/SIMD always available at EL1 and EL0: every exception entry and task switch saves the registers
 
     mov     x9, #(3 << 20)
     msr     CPACR_EL1, x9
@@ -361,6 +361,8 @@ hypervisor_installed:
     eret                                                        //  Exception level may only change on an exception return
 
 running_in_el1:
+
+    msr     fpcr, xzr                                           //  FPCR is UNKNOWN at reset
 
     //  Set up exception handlers
 

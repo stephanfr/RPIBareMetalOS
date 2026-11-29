@@ -15,6 +15,7 @@
 
 bool RegisterConsole();
 
-//  Gives the driver a moment to send what the kernel has written: before a halt or a reboot.
+//  Gives the driver a moment to send what the kernel has written: before the UART stops, or is written
+//      some other way.
 
 void FlushConsole();

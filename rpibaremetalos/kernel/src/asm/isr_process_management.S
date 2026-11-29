@@ -106,10 +106,64 @@ SOFTWARE.
 	mrs x22, tpidrro_el0
 	mrs x23, tpidr_el1
 	stp	x22, x23, [sp, #16 * 17]			//  The EL0 and EL1 thread pointers
+
+	//  All of FP/SIMD: any kernel code, an interrupt handler included, may use it
+
+	add	x21, sp, #S_FP_SIMD_FRAME_OFFSET
+	stp	q0, q1, [x21, #16 * 0]
+	stp	q2, q3, [x21, #16 * 2]
+	stp	q4, q5, [x21, #16 * 4]
+	stp	q6, q7, [x21, #16 * 6]
+	stp	q8, q9, [x21, #16 * 8]
+	stp	q10, q11, [x21, #16 * 10]
+	stp	q12, q13, [x21, #16 * 12]
+	stp	q14, q15, [x21, #16 * 14]
+	stp	q16, q17, [x21, #16 * 16]
+	stp	q18, q19, [x21, #16 * 18]
+	stp	q20, q21, [x21, #16 * 20]
+	stp	q22, q23, [x21, #16 * 22]
+	stp	q24, q25, [x21, #16 * 24]
+	stp	q26, q27, [x21, #16 * 26]
+	stp	q28, q29, [x21, #16 * 28]
+	stp	q30, q31, [x21, #16 * 30]
+	mrs	x22, fpcr
+	mrs	x23, fpsr
+	add	x21, x21, #16 * 32
+	stp	x22, x23, [x21]
+	cbz	x22, 77f
+	msr	fpcr, xzr							//  What was interrupted may have chosen a rounding mode: the kernel runs on the default
+77:
 .endm
 
 .macro	KernelExit, el
 	DisableIRQs								//  Disable IRQs - we do not want to be interrupted during the context switch
+
+	add	x21, sp, #S_FP_SIMD_FRAME_OFFSET
+	ldp	q0, q1, [x21, #16 * 0]
+	ldp	q2, q3, [x21, #16 * 2]
+	ldp	q4, q5, [x21, #16 * 4]
+	ldp	q6, q7, [x21, #16 * 6]
+	ldp	q8, q9, [x21, #16 * 8]
+	ldp	q10, q11, [x21, #16 * 10]
+	ldp	q12, q13, [x21, #16 * 12]
+	ldp	q14, q15, [x21, #16 * 14]
+	ldp	q16, q17, [x21, #16 * 16]
+	ldp	q18, q19, [x21, #16 * 18]
+	ldp	q20, q21, [x21, #16 * 20]
+	ldp	q22, q23, [x21, #16 * 22]
+	ldp	q24, q25, [x21, #16 * 24]
+	ldp	q26, q27, [x21, #16 * 26]
+	ldp	q28, q29, [x21, #16 * 28]
+	ldp	q30, q31, [x21, #16 * 30]
+	add	x21, x21, #16 * 32
+	ldp	x22, x23, [x21]
+	mrs	x21, fpcr
+	cmp	x21, x22
+	b.eq	78f									//  Writing FPCR can be self-synchronizing, so only when it changes
+	msr	fpcr, x22
+78:
+	msr	fpsr, x23
+
 	ldp	x22, x23, [sp, #16 * 17]
 	msr	tpidrro_el0, x22
 	msr	tpidr_el1, x23
@@ -327,7 +381,8 @@ EL1_SynchronousFault:
 	HandleInvalidEntryNoFrame EL1, SYNC_ERROR
 
 EL1_SyscallDispatcher:
-	adr		syscall_table_ptr, __system_call_table				//	load syscall table pointer
+	adrp	syscall_table_ptr, __system_call_table				//	load syscall table pointer: .rodata is beyond adr's 1 MB
+	add		syscall_table_ptr, syscall_table_ptr, :lo12:__system_call_table
 	uxtw	syscall_number, w8									//	syscall number in w8
 	mov		num_system_calls, #NUMBER_OF_SYSTEM_CALLS
 	cmp     syscall_number, num_system_calls        			//	check upper syscall limit
@@ -395,7 +450,8 @@ EL0_UserFault:
 
 EL0_SyscallDispatcher:
 
-	adr		syscall_table_ptr, __system_call_table				//	load syscall table pointer
+	adrp	syscall_table_ptr, __system_call_table				//	load syscall table pointer: .rodata is beyond adr's 1 MB
+	add		syscall_table_ptr, syscall_table_ptr, :lo12:__system_call_table
 	uxtw	syscall_number, w8									//	syscall number in w8
 	mov		num_system_calls, #NUMBER_OF_SYSTEM_CALLS
 	cmp     syscall_number, num_system_calls        			//	check upper syscall limit

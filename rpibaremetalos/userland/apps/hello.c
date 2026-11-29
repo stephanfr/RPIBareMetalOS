@@ -34,6 +34,8 @@
 //                driver runs it from the copy embedded in the kernel).  With CASE_19_CHECKS it first reports 0x1900 +
 //                its start-up failures in the gauge.  With CASE_19_EXPECT_* it only checks that opening the channel
 //                is refused, and reports 0x1900 + its failure count as case 18 does
+//      20 -> checks its FP/SIMD registers start at zero and survive switches and syscalls; reports 0x2000 + its failure
+//                count in the gauge, then waits for the kernel to set it to 2 (a service)
 
 
 #include <stdint.h>
@@ -477,6 +479,161 @@ static __attribute__((noinline)) int TouchDeepStack(void)
 }
 
 
+//  Case 20: the FP/SIMD registers, as a task holds them.
+
+#define CASE_20_REPORT          0x2000LL
+#define CASE_20_MAX_FAILURES    0xFF
+#define CASE_20_RUN_SECONDS     2
+
+typedef struct __attribute__((aligned(16))) FPImage
+{
+    uint64_t vectors[64];
+    uint64_t fpcr;
+    uint64_t fpsr;
+} FPImage;
+
+static FPImage fp_expected;
+static FPImage fp_seen;
+
+static void ReadFPRegisters(FPImage *image)
+{
+    __asm__ volatile("stp q0, q1, [%0, #0]\n"
+                     "stp q2, q3, [%0, #32]\n"
+                     "stp q4, q5, [%0, #64]\n"
+                     "stp q6, q7, [%0, #96]\n"
+                     "stp q8, q9, [%0, #128]\n"
+                     "stp q10, q11, [%0, #160]\n"
+                     "stp q12, q13, [%0, #192]\n"
+                     "stp q14, q15, [%0, #224]\n"
+                     "stp q16, q17, [%0, #256]\n"
+                     "stp q18, q19, [%0, #288]\n"
+                     "stp q20, q21, [%0, #320]\n"
+                     "stp q22, q23, [%0, #352]\n"
+                     "stp q24, q25, [%0, #384]\n"
+                     "stp q26, q27, [%0, #416]\n"
+                     "stp q28, q29, [%0, #448]\n"
+                     "stp q30, q31, [%0, #480]\n"
+                     "mrs x9, fpcr\n"
+                     "mrs x10, fpsr\n"
+                     "add x11, %0, #512\n"
+                     "stp x9, x10, [x11]\n"
+                     : : "r"(image) : "x9", "x10", "x11", "memory");
+}
+
+//  Assembly at file scope: a compiled function would restore d8-d15 on its way out, undoing what this writes.
+
+void WriteFPRegisters(const FPImage *image);
+
+__asm__(".pushsection .text\n"
+        ".type WriteFPRegisters, %function\n"
+        "WriteFPRegisters:\n"
+        "    add x11, x0, #512\n"
+        "    ldp x9, x10, [x11]\n"
+        "    msr fpcr, x9\n"
+        "    msr fpsr, x10\n"
+        "    ldp q0, q1, [x0, #0]\n"
+        "    ldp q2, q3, [x0, #32]\n"
+        "    ldp q4, q5, [x0, #64]\n"
+        "    ldp q6, q7, [x0, #96]\n"
+        "    ldp q8, q9, [x0, #128]\n"
+        "    ldp q10, q11, [x0, #160]\n"
+        "    ldp q12, q13, [x0, #192]\n"
+        "    ldp q14, q15, [x0, #224]\n"
+        "    ldp q16, q17, [x0, #256]\n"
+        "    ldp q18, q19, [x0, #288]\n"
+        "    ldp q20, q21, [x0, #320]\n"
+        "    ldp q22, q23, [x0, #352]\n"
+        "    ldp q24, q25, [x0, #384]\n"
+        "    ldp q26, q27, [x0, #416]\n"
+        "    ldp q28, q29, [x0, #448]\n"
+        "    ldp q30, q31, [x0, #480]\n"
+        "    ret\n"
+        ".size WriteFPRegisters, . - WriteFPRegisters\n"
+        ".popsection\n");
+
+static int SameFPImage(const FPImage *a, const FPImage *b)
+{
+    for (uint32_t i = 0; i < 64; i++)
+    {
+        if (a->vectors[i] != b->vectors[i])
+        {
+            return 0;
+        }
+    }
+
+    return (a->fpcr == b->fpcr) && (a->fpsr == b->fpsr);
+}
+
+//  A new task's registers are all zero, whatever ran on this core before.  Then its own values must survive every
+//      switch, interrupt and syscall for CASE_20_RUN_SECONDS.  Returns how many checks failed.
+
+static long long TestFPRegisters(uint64_t seed)
+{
+    long long failures = 0;
+
+    ReadFPRegisters(&fp_seen);
+
+    for (uint32_t i = 0; i < 64; i++)
+    {
+        fp_expected.vectors[i] = 0;
+    }
+
+    fp_expected.fpcr = 0;
+    fp_expected.fpsr = 0;
+
+    if (!SameFPImage(&fp_expected, &fp_seen))
+    {
+        sc_Write("case 20: FAIL a new task's FP/SIMD registers weren't zero\n");
+        failures++;
+    }
+
+    for (uint32_t i = 0; i < 64; i++)
+    {
+        fp_expected.vectors[i] = (seed * ((2ULL * i) + 1)) ^ (0x9E3779B97F4A7C15ULL << (i % 8));
+    }
+
+    fp_expected.fpcr = (seed & 3) << 22;
+    fp_expected.fpsr = (seed & 0x1F) | (1ULL << 27);
+
+    WriteFPRegisters(&fp_expected);
+
+    const uint64_t end = CounterTicks() + (CASE_20_RUN_SECONDS * CounterFrequency());
+    uint32_t round = 0;
+
+    while (CounterTicks() < end)
+    {
+        for (volatile uint32_t spin = 0; spin < 2000; spin++)
+        {
+        }
+
+        if ((round & 0x3F) == 0)
+        {
+            sc_Sleep(500);
+        }
+        else
+        {
+            sc_Yield();
+        }
+
+        round++;
+
+        ReadFPRegisters(&fp_seen);
+
+        if (!SameFPImage(&fp_expected, &fp_seen))
+        {
+            if (failures == 0)
+            {
+                sc_Write("case 20: FAIL the task's FP/SIMD registers changed\n");
+            }
+
+            failures++;
+            WriteFPRegisters(&fp_expected);
+        }
+    }
+
+    return (failures < CASE_20_MAX_FAILURES) ? failures : CASE_20_MAX_FAILURES;
+}
+
 int main(unsigned long arg)
 {
     const unsigned long test_case = arg & 0xFF;
@@ -564,7 +721,7 @@ int main(unsigned long arg)
             //      this to HandleUserTaskFault, so the task must die here.
 
             sc_Write("case 5: invalid syscall (w8=99)\n");
-            asm volatile("mov w8, #99\n\t"
+            __asm__ volatile("mov w8, #99\n\t"
                          "svc #0"
                          :
                          :
@@ -905,6 +1062,10 @@ int main(unsigned long arg)
             ServeEchoChannel(payload);
             break;
         }
+
+        case 20:
+            ReportToTheKernel(CASE_20_REPORT + TestFPRegisters(payload));
+            break;
 
         default:
             sc_Write("unknown case\n");

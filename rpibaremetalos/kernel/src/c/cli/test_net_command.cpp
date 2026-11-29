@@ -33,23 +33,20 @@ namespace cli::commands
         constexpr uint32_t IN_FLIGHT = PACKET_RING_SLOTS - 8; //  so an echo always finds room in the receive ring
         constexpr uint32_t ETHERNET_HEADER = 14;
 
-        const MACAddress PEER(0x02, 0x54, 0x4E, 0x00, 0x00, 0x02);
-        const MACAddress NIC(0x02, 0x54, 0x4E, 0x00, 0x00, 0x01);
+        const mac_address PEER(0x02, 0x54, 0x4E, 0x00, 0x00, 0x02);
+        const mac_address NIC(0x02, 0x54, 0x4E, 0x00, 0x00, 0x01);
 
-        const IPv4Address KERNEL_ADDRESS(10, 0, 2, 15);
-        const IPv4Address PEER_ADDRESS(TEST_NIC_PEER_ADDRESS);
-        const IPv4Address REMOTE_ADDRESS(198, 51, 100, 7);
-        const IPv4Address UNREACHABLE_ADDRESS(TEST_NIC_UNREACHABLE_ADDRESS);
-        const IPv4Address SILENT_ADDRESS(10, 0, 2, 99);
+        const ipv4_address KERNEL_ADDRESS(10, 0, 2, 15);
+        const ipv4_address PEER_ADDRESS(TEST_NIC_PEER_ADDRESS);
+        const ipv4_address REMOTE_ADDRESS(198, 51, 100, 7);
+        const ipv4_address UNREACHABLE_ADDRESS(TEST_NIC_UNREACHABLE_ADDRESS);
+        const ipv4_address SILENT_ADDRESS(10, 0, 2, 99);
 
         constexpr milliseconds PING_TIMEOUT(2000);
         constexpr milliseconds UNRESOLVED_TIMEOUT(6000);
         constexpr size_t PING_PAYLOAD = 56;
         constexpr uint32_t BURST_PINGS = 200;
         constexpr uint32_t KERNEL_PINGED = 10;
-
-        uint8_t frame[PACKET_RING_MAX_FRAME];
-        uint8_t received[PACKET_RING_MAX_FRAME];
 
         struct Session
         {
@@ -76,36 +73,18 @@ namespace cli::commands
             return static_cast<uint64_t>(minstd::chrono::duration_cast<milliseconds>(PhysicalTimer::Now().time_since_epoch()).count());
         }
 
-        void SetHeader(uint8_t *at, const MACAddress &destination, const MACAddress &source)
+        bool HeaderIs(const ethernet_frame &frame, const mac_address &destination, const mac_address &source)
         {
-            for (uint32_t i = 0; i < MACAddress::MAC_ADDRESS_LENGTH; i++)
-            {
-                at[i] = destination[i];
-                at[MACAddress::MAC_ADDRESS_LENGTH + i] = source[i];
-            }
+            const ethernet_header::parse_result header = ethernet_header::parse(frame);
 
-            at[12] = static_cast<uint8_t>(TEST_NIC_ETHERTYPE >> 8);
-            at[13] = static_cast<uint8_t>(TEST_NIC_ETHERTYPE & 0xFF);
-        }
-
-        bool HeaderIs(const uint8_t *at, const MACAddress &destination, const MACAddress &source)
-        {
-            for (uint32_t i = 0; i < MACAddress::MAC_ADDRESS_LENGTH; i++)
-            {
-                if ((at[i] != destination[i]) || (at[MACAddress::MAC_ADDRESS_LENGTH + i] != source[i]))
-                {
-                    return false;
-                }
-            }
-
-            return (at[12] == static_cast<uint8_t>(TEST_NIC_ETHERTYPE >> 8)) && (at[13] == static_cast<uint8_t>(TEST_NIC_ETHERTYPE & 0xFF));
+            return header && (header->destination() == destination) && (header->source() == source) && (header->ethertype() == TEST_NIC_ETHERTYPE);
         }
 
         //  The test NIC's generated payload: the sequence number, little-endian, then (sequence + offset) bytes.
 
-        bool PayloadIs(const uint8_t *payload, size_t length, uint32_t sequence)
+        bool PayloadIs(byte_view payload, uint32_t sequence)
         {
-            for (size_t offset = 0; offset < length; offset++)
+            for (size_t offset = 0; offset < payload.length(); offset++)
             {
                 const uint8_t expected = (offset < 4) ? static_cast<uint8_t>(sequence >> (8 * offset))
                                                       : static_cast<uint8_t>(sequence + offset);
@@ -139,46 +118,53 @@ namespace cli::commands
             return result;
         }
 
-        void Drain(NetworkInterface &nic)
+        void Drain(network_interface &nic)
         {
-            size_t length;
-
-            while (nic.Receive(received, sizeof(received), length))
+            while (nic.receive())
             {
             }
+        }
+
+        //  A frame of 'length' zeros, for the checks where only its length matters.
+
+        ethernet_frame Outbound(size_t length)
+        {
+            static const uint8_t zeros[ethernet_frame::CAPACITY] = {};
+
+            return ethernet_frame(byte_view(zeros).first(length));
         }
 
         //  The driver serving the channel as a process other than 'previous', with its link as 'up'; its process id,
         //      or 0.
 
-        uint32_t AwaitDriver(NetworkInterface &nic, uint32_t previous, bool up)
+        uint32_t AwaitDriver(network_interface &nic, uint32_t previous, bool up)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
                 const DriverStatus status = GetDriverStatus(DriverId::TEST_NIC);
 
                 if ((status.state == DriverState::RUNNING) && (status.process_id != 0) && (status.process_id != previous) &&
-                    (GetChannel(ChannelId::TEST_NIC).Server() == status.process_id) && (nic.LinkUp() == up))
+                    (GetChannel(ChannelId::TEST_NIC).Server() == status.process_id) && (nic.link_up() == up))
                 {
                     return status.process_id;
                 }
 
-                nic.WaitForActivity(milliseconds(POLL_MS));
+                nic.wait_for_activity(milliseconds(POLL_MS));
             }
 
             return 0;
         }
 
-        bool AwaitLink(NetworkInterface &nic, bool up)
+        bool AwaitLink(network_interface &nic, bool up)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                if (nic.LinkUp() == up)
+                if (nic.link_up() == up)
                 {
                     return true;
                 }
 
-                nic.WaitForActivity(milliseconds(POLL_MS));
+                nic.wait_for_activity(milliseconds(POLL_MS));
             }
 
             return false;
@@ -189,7 +175,7 @@ namespace cli::commands
         void CheckEcho(Session &session, uint32_t count, const char *label)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const MACAddress self = session.nic.Address();
+            const mac_address self = session.nic.address();
             const uint64_t deadline = NowMs() + BURST_TIMEOUT_MS;
             uint32_t sent = 0;
             uint32_t echoed = 0;
@@ -200,48 +186,48 @@ namespace cli::commands
                 while ((sent < count) && (sent - echoed < IN_FLIGHT))
                 {
                     const size_t length = EchoLength(sent);
-
-                    SetHeader(frame, PEER, self);
+                    byte_buffer<ETHERNET_MAX_PAYLOAD> payload;
 
                     for (size_t i = ETHERNET_HEADER; i < length; i++)
                     {
-                        frame[i] = static_cast<uint8_t>(sent * 7 + i);
+                        payload.append(static_cast<uint8_t>(sent * 7 + i));
                     }
 
-                    const NetworkInterface::TransmitResult result = session.nic.Transmit(frame, length);
+                    const network_interface::transmit_result result =
+                        session.nic.transmit(ethernet_frame({.source_ = self, .destination_ = PEER}, TEST_NIC_ETHERTYPE, payload.view()));
 
-                    if (result == NetworkInterface::TransmitResult::FULL)
+                    if (result.result_code() == network_interface::transmit_result_code::FULL)
                     {
                         full++;
                         break;
                     }
 
-                    if (!session.Check(result == NetworkInterface::TransmitResult::SENT, "a transmit failed"))
+                    if (!session.Check(result.has_value(), "a transmit failed"))
                     {
-                        session.context << minstd::format(buffer, "  {}: {} of {} sent, {}\n", label, sent, count, ToString(result));
+                        session.context << minstd::format(buffer, "  {}: {} of {} sent, {}\n", label, sent, count, network_interface::to_string(result.result_code()));
                         return;
                     }
 
                     sent++;
                 }
 
-                size_t length = 0;
                 bool any = false;
 
-                while (session.nic.Receive(received, sizeof(received), length))
+                for (network_interface::receive_result echo = session.nic.receive(); echo; echo = session.nic.receive())
                 {
                     any = true;
 
-                    bool intact = (length == EchoLength(echoed)) && HeaderIs(received, self, PEER);
+                    const ethernet_frame &received = **echo;
+                    bool intact = (received.length() == EchoLength(echoed)) && HeaderIs(received, self, PEER);
 
-                    for (size_t i = ETHERNET_HEADER; intact && (i < length); i++)
+                    for (size_t i = ETHERNET_HEADER; intact && (i < received.length()); i++)
                     {
-                        intact = (received[i] == static_cast<uint8_t>(echoed * 7 + i));
+                        intact = (received.bytes()[i] == static_cast<uint8_t>(echoed * 7 + i));
                     }
 
                     if (!session.Check(intact, "an echo was not the frame sent, or came out of order"))
                     {
-                        session.context << minstd::format(buffer, "  {}: echo {} of length {}\n", label, echoed, length);
+                        session.context << minstd::format(buffer, "  {}: echo {} of length {}\n", label, echoed, received.length());
                         return;
                     }
 
@@ -250,7 +236,7 @@ namespace cli::commands
 
                 if (!any)
                 {
-                    session.nic.WaitForActivity(milliseconds(POLL_MS));
+                    session.nic.wait_for_activity(milliseconds(POLL_MS));
                 }
             }
 
@@ -274,20 +260,20 @@ namespace cli::commands
 
             while ((arrived < count) && (arrived < stop_after) && (NowMs() < deadline))
             {
-                size_t received_length = 0;
+                const network_interface::receive_result generated = session.nic.receive();
 
-                if (!session.nic.Receive(received, sizeof(received), received_length))
+                if (!generated)
                 {
-                    session.nic.WaitForActivity(milliseconds(POLL_MS));
+                    session.nic.wait_for_activity(milliseconds(POLL_MS));
                     continue;
                 }
 
-                const bool intact = (received_length == length) && HeaderIs(received, NIC, PEER) &&
-                                    PayloadIs(received + ETHERNET_HEADER, length - ETHERNET_HEADER, arrived);
+                const ethernet_frame &received = **generated;
+                const bool intact = (received.length() == length) && HeaderIs(received, NIC, PEER) && PayloadIs(received.payload(), arrived);
 
                 if (!session.Check(intact, "a generated frame was wrong, or out of sequence"))
                 {
-                    session.context << minstd::format(buffer, "  frame {} of length {}\n", arrived, received_length);
+                    session.context << minstd::format(buffer, "  frame {} of length {}\n", arrived, received.length());
                     return arrived;
                 }
 
@@ -372,11 +358,11 @@ namespace cli::commands
             for (uint32_t poll = 0; (poll < MAX_POLLS) && (session.nic.ProtocolErrors() == errors); poll++)
             {
                 Drain(session.nic);
-                session.nic.WaitForActivity(milliseconds(POLL_MS));
+                session.nic.wait_for_activity(milliseconds(POLL_MS));
             }
 
             session.Check(session.nic.ProtocolErrors() == errors + 1, "the protocol error was not caught");
-            session.Check(session.nic.Transmit(frame, 60) != NetworkInterface::TransmitResult::SENT, "a broken driver was given a frame");
+            session.Check(!session.nic.transmit(Outbound(60)), "a broken driver was given a frame");
 
             const uint32_t after = AwaitDriver(session.nic, before, true);
 
@@ -390,17 +376,45 @@ namespace cli::commands
             CheckEcho(session, 50, label);
         }
 
-        using Counter = NetworkStack::Counter;
-        using EchoState = NetworkStack::EchoState;
+        using Counter = network_stack::counter;
+        using EchoState = network_stack::echo_state;
 
         uint64_t Count(Counter counter)
         {
             return GetNetworkCounter(counter);
         }
 
+        //  An address check's probes, its second announcement, and some slack.
+
+        constexpr uint64_t ADDRESS_CHECK_MS = address_claim::MAX_CHECK_MS + address_claim::ANNOUNCE_INTERVAL_MS + 3000;
+
+        //  An address was probed before it was used, then announced: both announcements are awaited, so the frames sent
+        //      are the same however soon the next check begins.
+
+        bool ProbedAndAnnounced(Session &session, uint64_t probes, uint64_t announcements)
+        {
+            const uint64_t deadline = NowMs() + ADDRESS_CHECK_MS;
+
+            while ((Count(Counter::ARP_ANNOUNCEMENTS_SENT) < announcements + address_claim::ANNOUNCE_NUM) && (NowMs() < deadline))
+            {
+                task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
+            }
+
+            return session.Check(Count(Counter::ARP_PROBES_SENT) == probes + address_claim::PROBE_NUM, "the address wasn't probed three times") &&
+                   session.Check(Count(Counter::ARP_ANNOUNCEMENTS_SENT) == announcements + address_claim::ANNOUNCE_NUM,
+                                 "the address wasn't announced twice");
+        }
+
+        bool AddressIs(network_stack::address_state state)
+        {
+            const AddressStatusResult status = GetAddressStatus(TEST_NIC_INTERFACE_NAME);
+
+            return status && (*status == state);
+        }
+
         //  'count' pings to 'destination', each expected to end as 'expected'; how many did.
 
-        uint32_t CheckPings(Session &session, IPv4Address destination, uint32_t count, EchoState expected, const char *label,
+        uint32_t CheckPings(Session &session, ipv4_address destination, uint32_t count, EchoState expected, const char *label,
                             milliseconds timeout = PING_TIMEOUT)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
@@ -411,35 +425,36 @@ namespace cli::commands
             {
                 const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, timeout);
 
-                if (result.state != expected)
+                if (result.state_ != expected)
                 {
                     session.Check(false, "a ping ended differently");
-                    session.context << minstd::format(buffer, "  {}: ping {} ended {}, not {}\n", label, sequence, ToString(result.state),
-                                                      ToString(expected));
+                    session.context << minstd::format(buffer, "  {}: ping {} ended {}, not {}\n", label, sequence, network_stack::to_string(result.state_),
+                                                      network_stack::to_string(expected));
                     break;
                 }
 
                 matched++;
-                round_trips_us += result.round_trip_us;
+                round_trips_us += result.round_trip_us_;
             }
 
             if (matched == count)
             {
-                session.context << minstd::format(buffer, "  {}: {} of {} {} ({} us average)\n", label, matched, count, ToString(expected),
+                session.context << minstd::format(buffer, "  {}: {} of {} {} ({} us average)\n", label, matched, count, network_stack::to_string(expected),
                                                   round_trips_us / ((count > 0) ? count : 1));
             }
 
             return matched;
         }
 
-        bool HasNeighbour(IPv4Address address, const MACAddress &hardware)
+        bool HasNeighbour(ipv4_address address, const mac_address &hardware)
         {
-            ArpCache::Entry entries[ArpCache::ENTRIES];
-            const uint32_t count = GetNeighbours(TEST_NIC_INTERFACE_NAME, entries, ArpCache::ENTRIES);
+            const NeighboursResult neighbours = GetNeighbours(TEST_NIC_INTERFACE_NAME);
 
-            for (uint32_t i = 0; i < count; i++)
+            for (uint32_t i = 0; neighbours && (i < neighbours->count_); i++)
             {
-                if ((entries[i].address == address) && (entries[i].state == ArpCache::State::RESOLVED) && (entries[i].hardware == hardware))
+                const arp_cache::entry &entry = neighbours->entries_[i];
+
+                if ((entry.ip_address_ == address) && (entry.state_ == arp_cache::entry_state::RESOLVED) && (entry.mac_address_ == hardware))
                 {
                     return true;
                 }
@@ -448,16 +463,59 @@ namespace cli::commands
             return false;
         }
 
+        //  The static address, in use once it has been checked and announced.
+
         bool Configure(Session &session)
         {
-            NetworkStack::Configuration configuration;
+            network_stack::configuration configuration;
 
-            configuration.address = KERNEL_ADDRESS;
-            configuration.prefix_length = 24;
-            configuration.gateway = PEER_ADDRESS;
+            configuration.ip_address_ = KERNEL_ADDRESS;
+            configuration.prefix_length_ = 24;
+            configuration.gateway_ip_address_ = PEER_ADDRESS;
+
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
 
             return session.Check(ConfigureNetworkInterface(TEST_NIC_INTERFACE_NAME, configuration) == NetworkResult::SUCCESS,
-                                 "tnic0 could not be configured");
+                                 "tnic0 could not be configured") &&
+                   session.Check(AddressIs(network_stack::address_state::CHECKING), "tnic0's address was used before it was checked") &&
+                   ProbedAndAnnounced(session, probes, announcements) &&
+                   session.Check(AddressIs(network_stack::address_state::IN_USE), "tnic0's address isn't in use after its check");
+        }
+
+        //  The gateway's address: the test NIC answers the first probe for it as the gateway.
+
+        void CheckStaticConflict(Session &session)
+        {
+            network_stack::configuration configuration;
+
+            configuration.ip_address_ = PEER_ADDRESS;
+            configuration.prefix_length_ = 24;
+
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t conflicts = Count(Counter::ADDRESS_CONFLICTS);
+
+            if (!session.Check(ConfigureNetworkInterface(TEST_NIC_INTERFACE_NAME, configuration) == NetworkResult::SUCCESS,
+                               "tnic0 could not be configured with the gateway's address"))
+            {
+                return;
+            }
+
+            const uint64_t deadline = NowMs() + ADDRESS_CHECK_MS;
+
+            while (!AddressIs(network_stack::address_state::CONFLICT) && (NowMs() < deadline))
+            {
+                task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
+            }
+
+            const ConfigurationResult configured = GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME);
+
+            session.Check(AddressIs(network_stack::address_state::CONFLICT), "the gateway's address wasn't found taken");
+            session.Check((Count(Counter::ARP_PROBES_SENT) == probes + 1) && (Count(Counter::ADDRESS_CONFLICTS) == conflicts + 1),
+                          "the conflict didn't come from the first probe");
+            session.Check(configured && configured->ip_address_.is_unspecified(),
+                          "the gateway's address was used");
+            session.context << "  static address: the gateway's refused, another host answered its probe\n";
         }
 
         //  Until 'done' holds or the poll limit passes.
@@ -490,8 +548,8 @@ namespace cli::commands
 
             const PingResult unreachable = Ping(UNREACHABLE_ADDRESS, 1, PING_PAYLOAD, PING_TIMEOUT);
 
-            session.Check((unreachable.state == EchoState::UNREACHABLE) && (unreachable.error_type == ICMP_DESTINATION_UNREACHABLE) &&
-                              (unreachable.error_code == 1) && (unreachable.responder == PEER_ADDRESS),
+            session.Check((unreachable.state_ == EchoState::UNREACHABLE) && (unreachable.error_type_ == icmp_message::DESTINATION_UNREACHABLE) &&
+                              (unreachable.error_code_ == 1) && (unreachable.responder_ == PEER_ADDRESS),
                           "host unreachable from the gateway didn't end the ping");
             session.context << "  ping 192.0.2.1: host unreachable, from the gateway\n";
 
@@ -507,7 +565,20 @@ namespace cli::commands
         {
             TestNicReply reply = {};
 
+            if (!session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed"))
+            {
+                return;
+            }
+
+            const uint32_t ignored = reply.frames_ignored;
+
+            //  The discard must take the ARP request, so the address check's last frame has to reach the driver first.
+
             if (!Configure(session) ||
+                !session.Check(AwaitCondition([&]()
+                                              { return (Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) &&
+                                                       (reply.frames_ignored - ignored >= address_claim::PROBE_NUM + address_claim::ANNOUNCE_NUM); }),
+                               "the address check's frames never reached the driver") ||
                 !session.Check(Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS, "the discard request failed"))
             {
                 return;
@@ -533,7 +604,7 @@ namespace cli::commands
 
             const uint32_t before = reply.ping_replies;
 
-            if (!session.Check(Request(TEST_NIC_REQUEST_PING, KERNEL_PINGED, 0, reply, KERNEL_ADDRESS.Value()) == CHANNEL_SUCCESS,
+            if (!session.Check(Request(TEST_NIC_REQUEST_PING, KERNEL_PINGED, 0, reply, KERNEL_ADDRESS.value()) == CHANNEL_SUCCESS,
                                "the ping request failed"))
             {
                 return;
@@ -559,7 +630,7 @@ namespace cli::commands
             const uint64_t arp = Count(Counter::ARP_MALFORMED);
             const uint64_t answered = Count(Counter::ICMP_ECHOES_ANSWERED);
 
-            if (!session.Check(Request(TEST_NIC_REQUEST_SEND_HOSTILE, 0, 0, reply, KERNEL_ADDRESS.Value()) == CHANNEL_SUCCESS,
+            if (!session.Check(Request(TEST_NIC_REQUEST_SEND_HOSTILE, 0, 0, reply, KERNEL_ADDRESS.value()) == CHANNEL_SUCCESS,
                                "the hostile frames request failed"))
             {
                 return;
@@ -573,23 +644,104 @@ namespace cli::commands
             session.Check(Count(Counter::ICMP_MALFORMED) == icmp + TEST_NIC_HOSTILE_ICMP_MALFORMED, "the bad ICMP checksum wasn't caught");
             session.Check(Count(Counter::IP_UNKNOWN_PROTOCOLS) == unknown + TEST_NIC_HOSTILE_UNKNOWN, "the unknown protocol wasn't counted");
             session.Check(Count(Counter::ICMP_ECHOES_ANSWERED) == answered, "a malformed echo request was answered");
+            session.Check(AwaitCondition([&, refused = reply.protocol_unreachables]()
+                                         { return (Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) &&
+                                                  (reply.protocol_unreachables == refused + TEST_NIC_HOSTILE_UNKNOWN); }),
+                          "the unknown protocol wasn't answered with protocol unreachable");
             session.context << "  malformed IP, ICMP and ARP: each counted and ignored\n";
 
             CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping after the malformed frames");
         }
 
+        //  The gateway redirects one off-link host to a second gateway: that host moves, and another stays.
+
+        void CheckRedirect(Session &session)
+        {
+            const ipv4_address ANOTHER_REMOTE(198, 51, 100, 8);
+            TestNicReply reply = {};
+            const uint64_t accepted = Count(Counter::ICMP_REDIRECTS_ACCEPTED);
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_REDIRECT, 1, 0, reply) == CHANNEL_SUCCESS, "the redirect request failed"))
+            {
+                return;
+            }
+
+            const uint32_t via_router = reply.frames_via_router;
+
+            CheckPings(session, REMOTE_ADDRESS, 1, EchoState::REPLIED, "ping that drew a redirect");
+
+            if (!session.Check(Count(Counter::ICMP_REDIRECTS_ACCEPTED) == accepted + 1, "the redirect wasn't taken"))
+            {
+                return;
+            }
+
+            const uint64_t requests = Count(Counter::ARP_REQUESTS_SENT);
+
+            CheckPings(session, REMOTE_ADDRESS, 3, EchoState::REPLIED, "ping through the redirected gateway");
+            session.Check(Count(Counter::ARP_REQUESTS_SENT) == requests + 1, "the new gateway wasn't found with one ARP request");
+            session.Check((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.frames_via_router == via_router + 3),
+                          "the pings didn't go through the new gateway");
+
+            CheckPings(session, ANOTHER_REMOTE, 1, EchoState::REPLIED, "ping another host off-link");
+
+            if (session.Check((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.frames_via_router == via_router + 3),
+                              "a redirect moved a host it didn't name"))
+            {
+                session.context << "  redirect: that host moved to the second gateway, another stayed\n";
+            }
+        }
+
+        //  A datagram to a port with no socket is answered, once the rate limit on ICMP errors allows another.
+
+        void CheckClosedPort(Session &session)
+        {
+            constexpr uint32_t CLOSED_PORT = 4444;
+            TestNicReply reply = {};
+
+            task::Task::GetTask().SleepFor(milliseconds(network_stack::ICMP_ERROR_INTERVAL_MS + POLL_MS));
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_SEND_UDP, 0, CLOSED_PORT, reply, KERNEL_ADDRESS.value()) == CHANNEL_SUCCESS,
+                               "the UDP request failed"))
+            {
+                return;
+            }
+
+            const uint32_t refused = reply.port_unreachables;
+
+            if (session.Check(AwaitCondition([&]()
+                                             { return (Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) &&
+                                                      (reply.port_unreachables == refused + 1); }),
+                              "a closed port wasn't answered with port unreachable"))
+            {
+                session.context << "  udp to a closed port: answered with port unreachable\n";
+            }
+        }
+
+        //  The link comes back up: the address is out of use until ARP has checked it again.
+
         void CheckRestartWhileConfigured(Session &session)
         {
             const uint32_t before = GetDriverStatus(DriverId::TEST_NIC).process_id;
+            const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
 
             RestartDriver(DriverId::TEST_NIC);
 
             session.Check(AwaitLink(session.nic, false), "the link stayed up after the driver was killed");
 
-            if (session.Check(AwaitDriver(session.nic, before, true) != 0, "no new driver brought the link back up"))
+            if (!session.Check(AwaitDriver(session.nic, before, true) != 0, "no new driver brought the link back up") ||
+                !session.Check(AwaitCondition([&]()
+                                              { return Count(Counter::ADDRESS_RECHECKS) == rechecks + 1; }),
+                               "the address wasn't taken out of use when the link came up") ||
+                !ProbedAndAnnounced(session, probes, announcements) ||
+                !session.Check(AddressIs(network_stack::address_state::IN_USE), "tnic0's address isn't back in use"))
             {
-                CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping after a driver restart");
+                return;
             }
+
+            session.context << "  link up again: the address checked by ARP before use\n";
+            CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping after a driver restart");
         }
 
         //  The IPv4 stack over the test NIC, then the interface handed back.
@@ -598,24 +750,29 @@ namespace cli::commands
 
         void CheckStack(Session &session)
         {
-            NetworkStack::Configuration configuration;
+            CheckStaticConflict(session);
 
             if (!Configure(session))
             {
                 return;
             }
 
+            session.context << "  static address: probed by ARP before use, then announced\n";
+
             CheckResolution(session);
             CheckArpRetry(session);
             CheckAnswersPings(session);
             CheckHostileFrames(session);
+            CheckClosedPort(session);
+            CheckRedirect(session);
             CheckPings(session, PEER_ADDRESS, BURST_PINGS, EchoState::REPLIED, "ping burst");
             CheckBlast(session);
             CheckRestartWhileConfigured(session);
 
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
-            session.Check(!GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME, configuration), "tnic0 stayed configured");
-            session.Check(Ping(PEER_ADDRESS, 1, PING_PAYLOAD, PING_TIMEOUT).state == EchoState::NO_ROUTE, "a ping found a route with nothing configured");
+            session.Check(GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME).result_code() == NetworkResult::NOT_CONFIGURED,
+                          "tnic0 stayed configured");
+            session.Check(Ping(PEER_ADDRESS, 1, PING_PAYLOAD, PING_TIMEOUT).state_ == EchoState::NO_ROUTE, "a ping found a route with nothing configured");
 
             Drain(session.nic);
             CheckEcho(session, 50, "raw frames after deconfiguring");
@@ -623,21 +780,19 @@ namespace cli::commands
 
         //  DHCP, DNS and UDP, through the test NIC's servers at the peer.
 
-        constexpr uint32_t LEASE_SECONDS = 10;              //  so the renewal comes 5 s in, after the DNS and UDP checks
-        constexpr milliseconds LEASE_WAIT(12000);
+        constexpr uint32_t LEASE_SECONDS = 30;              //  so the renewal comes 15 s after the ACK, after the DNS and UDP checks
+        constexpr milliseconds LEASE_WAIT(30000);           //  a lost DISCOVER's retry, or the next renewal, and the address check
         constexpr milliseconds RESOLVE_TIMEOUT(8000);
         constexpr milliseconds SILENT_PORT_TIMEOUT(300);
         constexpr uint32_t UDP_ECHOES = 20;
         constexpr uint16_t SILENT_PORT = 9;
-        const IPv4Address LEASE_ADDRESS(TEST_NIC_LEASE_ADDRESS);
+        const ipv4_address LEASE_ADDRESS(TEST_NIC_LEASE_ADDRESS);
 
-        NetworkStack::DhcpStatus DhcpNow()
+        network_stack::dhcp_status DhcpNow()
         {
-            NetworkStack::DhcpStatus status;
+            const DhcpStatusResult status = GetDhcpStatus(TEST_NIC_INTERFACE_NAME);
 
-            GetDhcpStatus(TEST_NIC_INTERFACE_NAME, status);
-
-            return status;
+            return status ? *status : network_stack::dhcp_status();
         }
 
         //  Until 'done' holds of the DHCP client, or 'timeout' passes.
@@ -660,29 +815,28 @@ namespace cli::commands
             return done(DhcpNow());
         }
 
-        bool Bound(const NetworkStack::DhcpStatus &status)
+        bool Bound(const network_stack::dhcp_status &status)
         {
-            return status.state == DhcpClient::State::BOUND;
+            return status.state_ == dhcp_client::client_state::BOUND;
         }
 
         bool ConfiguredByLease(Session &session)
         {
-            NetworkStack::Configuration configuration;
+            const ConfigurationResult configuration = GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME);
 
-            return session.Check(GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME, configuration) &&
-                                     (configuration.address == LEASE_ADDRESS) && (configuration.prefix_length == 24) &&
-                                     (configuration.gateway == PEER_ADDRESS) && (configuration.dns_server == PEER_ADDRESS),
+            return session.Check(configuration && (configuration->ip_address_ == LEASE_ADDRESS) && (configuration->prefix_length_ == 24) &&
+                                     (configuration->gateway_ip_address_ == PEER_ADDRESS) && (configuration->dns_server_ip_address_ == PEER_ADDRESS),
                                  "the interface's configuration isn't the lease's");
         }
 
         //  The first DISCOVER is lost; the retry gets the lease.
 
-        bool CheckLease(Session &session, NetworkStack::DhcpStatus &leased)
+        bool CheckLease(Session &session, network_stack::dhcp_status &leased)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            IPv4Address::ToStringBuffer address;
-            IPv4Address::ToStringBuffer gateway;
             TestNicReply reply = {};
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
 
             if (!session.Check(Request(TEST_NIC_REQUEST_SET_LEASE, LEASE_SECONDS, 0, reply) == CHANNEL_SUCCESS, "the lease request failed") ||
                 !session.Check(Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS, "the discard request failed") ||
@@ -691,21 +845,26 @@ namespace cli::commands
                 return false;
             }
 
-            if (!session.Check(AwaitDhcp(Bound, LEASE_WAIT), "no lease within 12 s"))
+            if (!session.Check(AwaitDhcp(Bound, LEASE_WAIT), "no lease within 30 s"))
             {
                 return false;
             }
 
-            const NetworkStack::DhcpStatus status = DhcpNow();
+            const network_stack::dhcp_status status = DhcpNow();
 
             leased = status;
-            session.Check(status.statistics.discovers == 2, "the lost DISCOVER wasn't sent again, once");
-            session.Check(status.lease.lease_seconds == LEASE_SECONDS, "the lease isn't the server's length");
+            session.Check(status.statistics_.discovers_ == 2, "the lost DISCOVER wasn't sent again, once");
+            session.Check(status.lease_.lease_seconds_ == LEASE_SECONDS, "the lease isn't the server's length");
 
             if (ConfiguredByLease(session))
             {
                 session.context << minstd::format(buffer, "  dhcp: {}/24 leased after a lost DISCOVER, gateway and DNS {}\n",
-                                                  status.lease.address.ToString(address), status.lease.gateway.ToString(gateway));
+                                                  status.lease_.ip_address_.to_string(), status.lease_.gateway_ip_address_.to_string());
+            }
+
+            if (ProbedAndAnnounced(session, probes, announcements))
+            {
+                session.context << "  dhcp: the address probed by ARP before use, then announced\n";
             }
 
             return true;
@@ -718,35 +877,35 @@ namespace cli::commands
             session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
 
             const uint32_t answered = reply.dns_answered;
-            const ResolveResult first = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
-            const ResolveResult second = Resolve("PEER.tnic.", RESOLVE_TIMEOUT);
+            const network_stack::lookup_status first = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+            const network_stack::lookup_status second = Resolve("PEER.tnic.", RESOLVE_TIMEOUT);
 
-            session.Check((first.state == NetworkStack::LookupState::RESOLVED) && (first.address == PEER_ADDRESS) && !first.cached &&
-                              (first.queries == 1),
+            session.Check((first.state_ == network_stack::lookup_state::RESOLVED) && (first.ip_address_ == PEER_ADDRESS) && !first.cached_ &&
+                              (first.queries_ == 1),
                           "peer.tnic didn't resolve to the peer with one query");
-            session.Check((second.state == NetworkStack::LookupState::RESOLVED) && (second.address == PEER_ADDRESS) && second.cached,
+            session.Check((second.state_ == network_stack::lookup_state::RESOLVED) && (second.ip_address_ == PEER_ADDRESS) && second.cached_,
                           "the second lookup, in other case and with a trailing dot, didn't come from the cache");
             session.Check((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.dns_answered == answered + 1),
                           "the cached lookup reached the server");
             session.context << "  nslookup peer.tnic: 10.0.2.2, then from the cache\n";
 
-            const ResolveResult missing = Resolve("nowhere.tnic", RESOLVE_TIMEOUT);
+            const network_stack::lookup_status missing = Resolve("nowhere.tnic", RESOLVE_TIMEOUT);
 
-            session.Check((missing.state == NetworkStack::LookupState::NOT_FOUND) && (missing.queries == 1), "nowhere.tnic wasn't a name error");
+            session.Check((missing.state_ == network_stack::lookup_state::NOT_FOUND) && (missing.queries_ == 1), "nowhere.tnic wasn't a name error");
 
-            const ResolveResult retried = (Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS)
-                                              ? Resolve("lost.tnic", RESOLVE_TIMEOUT)
-                                              : ResolveResult{NetworkStack::LookupState::FREE, IPv4Address(), false, 0};
+            const network_stack::lookup_status retried = (Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS)
+                                                             ? Resolve("lost.tnic", RESOLVE_TIMEOUT)
+                                                             : network_stack::lookup_status();
 
-            session.Check((retried.state == NetworkStack::LookupState::NOT_FOUND) && (retried.queries == 2), "a lost query wasn't sent again, once");
-            session.Check(Resolve("bad..name", RESOLVE_TIMEOUT).state == NetworkStack::LookupState::BAD_NAME, "a malformed name was looked up");
+            session.Check((retried.state_ == network_stack::lookup_state::NOT_FOUND) && (retried.queries_ == 2), "a lost query wasn't sent again, once");
+            session.Check(Resolve("bad..name", RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::BAD_NAME, "a malformed name was looked up");
             session.context << "  nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused\n";
 
-            const ResolveResult by_name = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+            const network_stack::lookup_status by_name = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
 
-            if (session.Check(by_name.state == NetworkStack::LookupState::RESOLVED, "peer.tnic stopped resolving"))
+            if (session.Check(by_name.state_ == network_stack::lookup_state::RESOLVED, "peer.tnic stopped resolving"))
             {
-                CheckPings(session, by_name.address, 3, EchoState::REPLIED, "ping peer.tnic");
+                CheckPings(session, by_name.ip_address_, 3, EchoState::REPLIED, "ping peer.tnic");
             }
         }
 
@@ -759,39 +918,86 @@ namespace cli::commands
 
             for (uint32_t i = 0; i < UDP_ECHOES; i++)
             {
-                const size_t length = (i * 79) % (NetworkStack::MAX_UDP_PAYLOAD + 1);
-                size_t reply_length = 0;
+                const size_t length = (i * 79) % (network_stack::MAX_UDP_PAYLOAD + 1);
+                UdpPayload datagram;
 
                 for (size_t k = 0; k < length; k++)
                 {
-                    frame[k] = static_cast<uint8_t>(i * 3 + k);
+                    datagram.append(static_cast<uint8_t>(i * 3 + k));
                 }
 
-                const UdpExchangeResult result =
-                    UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, frame, length, received, sizeof(received), reply_length, PING_TIMEOUT);
+                const UdpReplyResult reply = UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), PING_TIMEOUT);
 
-                bool same = (result == UdpExchangeResult::REPLIED) && (reply_length == length);
-
-                for (size_t k = 0; same && (k < length); k++)
+                if (!session.Check(reply && (reply->view() == datagram.view()), "a UDP echo didn't come back intact"))
                 {
-                    same = (received[k] == frame[k]);
-                }
-
-                if (!session.Check(same, "a UDP echo didn't come back intact"))
-                {
-                    session.context << minstd::format(buffer, "  udp echo {} of {} bytes: {}, {} bytes back\n", i, length, ToString(result), reply_length);
+                    session.context << minstd::format(buffer, "  udp echo {} of {} bytes: {}, {} bytes back\n", i, length, ToString(reply.result_code()),
+                                                      reply ? reply->length() : 0);
                     return;
                 }
 
                 intact++;
             }
 
-            size_t reply_length = 0;
+            UdpPayload datagram;
 
-            session.Check(UdpExchange(PEER_ADDRESS, SILENT_PORT, frame, 8, received, sizeof(received), reply_length, SILENT_PORT_TIMEOUT) ==
-                              UdpExchangeResult::TIMED_OUT,
+            datagram.append_zeros(8);
+
+            session.Check(UdpExchange(PEER_ADDRESS, SILENT_PORT, datagram.view(), SILENT_PORT_TIMEOUT).result_code() == UdpResultCode::TIMED_OUT,
                           "a port nobody serves answered");
             session.context << minstd::format(buffer, "  udp echo: {} of {} datagrams back intact; a silent port timed out\n", intact, UDP_ECHOES);
+        }
+
+        //  An echo that comes back in two fragments, the last first.
+
+        void CheckFragments(Session &session)
+        {
+            constexpr size_t LENGTH = 600;
+            TestNicReply reply = {};
+            UdpPayload datagram;
+
+            for (size_t i = 0; i < LENGTH; i++)
+            {
+                datagram.append(static_cast<uint8_t>(i * 5 + 1));
+            }
+
+            const uint64_t reassembled = Count(Counter::IP_REASSEMBLED);
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_FRAGMENT, 1, 0, reply) == CHANNEL_SUCCESS, "the fragment request failed"))
+            {
+                return;
+            }
+
+            const UdpReplyResult echoed = UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), PING_TIMEOUT);
+
+            if (session.Check(echoed && (echoed->view() == datagram.view()) && (Count(Counter::IP_REASSEMBLED) == reassembled + 1),
+                              "a fragmented datagram didn't come back whole"))
+            {
+                session.context << "  udp echo in two fragments, the last first: reassembled intact\n";
+            }
+        }
+
+        //  The server says nobody serves the port: a UDP exchange and a lookup each end there, without waiting.
+
+        void CheckRefused(Session &session)
+        {
+            TestNicReply reply = {};
+            UdpPayload datagram;
+
+            datagram.append_zeros(8);
+
+            session.Check((Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS) &&
+                              (UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), RESOLVE_TIMEOUT).result_code() == UdpResultCode::UNREACHABLE),
+                          "port unreachable didn't end a UDP exchange");
+
+            const network_stack::lookup_status refused = (Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS)
+                                                             ? Resolve("refused.tnic", RESOLVE_TIMEOUT)
+                                                             : network_stack::lookup_status();
+
+            if (session.Check((refused.state_ == network_stack::lookup_state::SERVER_UNREACHABLE) && (refused.queries_ == 1),
+                              "port unreachable didn't end a lookup after one query"))
+            {
+                session.context << "  port unreachable: ended a udp exchange and a lookup at once\n";
+            }
         }
 
         //  A second of datagrams to a port the peer ignores: each one the interface took reaches the driver, and the
@@ -813,36 +1019,36 @@ namespace cli::commands
             }
 
             const uint32_t ignored = reply.frames_ignored;
-            const InterfaceCounters before = session.nic.Counters();
+            const interface_counters before = session.nic.counters();
             const UdpBlastResult result = UdpBlast(PEER_ADDRESS, SILENT_PORT, BLAST_PAYLOAD, BLAST_TIME);
 
-            if (!session.Check((result.state == UdpExchangeResult::REPLIED) && (result.datagrams > 0), "the blast sent nothing"))
+            if (!session.Check((result.state_ == UdpResultCode::SUCCESS) && (result.datagrams_ > 0), "the blast sent nothing"))
             {
                 return;
             }
 
-            const InterfaceCounters after = session.nic.Counters();
+            const interface_counters after = session.nic.counters();
             const uint64_t start = NowMs();
 
-            while ((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.frames_ignored - ignored < result.datagrams) &&
+            while ((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.frames_ignored - ignored < result.datagrams_) &&
                    (NowMs() - start < BLAST_DRAIN_MS))
             {
-                session.nic.WaitForActivity(milliseconds(POLL_MS));
+                session.nic.wait_for_activity(milliseconds(POLL_MS));
             }
 
-            session.Check(reply.frames_ignored - ignored == result.datagrams, "the driver didn't get every datagram the interface took");
-            session.Check(after.frames_sent - before.frames_sent >= result.datagrams, "the interface didn't count every frame sent");
-            session.Check(after.bytes_sent - before.bytes_sent >= result.datagrams * BLAST_FRAME, "the interface didn't count every byte sent");
+            session.Check(reply.frames_ignored - ignored == result.datagrams_, "the driver didn't get every datagram the interface took");
+            session.Check(after.frames_sent_ - before.frames_sent_ >= result.datagrams_, "the interface didn't count every frame sent");
+            session.Check(after.bytes_sent_ - before.bytes_sent_ >= result.datagrams_ * BLAST_FRAME, "the interface didn't count every byte sent");
             session.context << minstd::format(buffer, "  blast: {} datagrams in {} ms, the ring full {} time(s), all reached the driver\n",
-                                              result.datagrams, result.elapsed_us / 1000, result.full_waits);
+                                              result.datagrams_, result.elapsed_us_ / 1000, result.full_waits_);
         }
 
         //  The first renewal, counted from the lease, so a slow run of the checks before can't make this wait for a second.
 
         void CheckRenewal(Session &session, uint32_t renewals)
         {
-            if (session.Check(AwaitDhcp([&](const NetworkStack::DhcpStatus &status)
-                                        { return Bound(status) && (status.statistics.renewals > renewals); },
+            if (session.Check(AwaitDhcp([&](const network_stack::dhcp_status &status)
+                                        { return Bound(status) && (status.statistics_.renewals_ > renewals); },
                                         LEASE_WAIT),
                               "the lease wasn't renewed") &&
                 ConfiguredByLease(session))
@@ -856,7 +1062,9 @@ namespace cli::commands
         void CheckNak(Session &session)
         {
             TestNicReply reply = {};
-            const NetworkStack::DhcpStatus before = DhcpNow();
+            const network_stack::dhcp_status before = DhcpNow();
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
 
             if (!session.Check(Request(TEST_NIC_REQUEST_NAK, 1, 0, reply) == CHANNEL_SUCCESS, "the NAK request failed"))
             {
@@ -864,45 +1072,109 @@ namespace cli::commands
             }
 
             const bool leased_again = AwaitDhcp(
-                [&](const NetworkStack::DhcpStatus &status)
-                { return Bound(status) && (status.statistics.losses > before.statistics.losses) && (status.statistics.leases > before.statistics.leases); },
+                [&](const network_stack::dhcp_status &status)
+                { return Bound(status) && (status.statistics_.losses_ > before.statistics_.losses_) && (status.statistics_.leases_ > before.statistics_.leases_); },
                 LEASE_WAIT);
 
             if (session.Check(leased_again, "a NAK didn't end the lease, or no new lease followed") && ConfiguredByLease(session))
             {
-                session.Check(DhcpNow().statistics.naks == before.statistics.naks + 1, "the NAK wasn't counted");
+                session.Check(DhcpNow().statistics_.naks_ == before.statistics_.naks_ + 1, "the NAK wasn't counted");
+                ProbedAndAnnounced(session, probes, announcements);
                 session.context << "  dhcp: a NAK at renewal lost the lease, and a new one followed\n";
                 CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping over the new lease");
             }
+        }
+
+        //  The driver restarts under the lease: once the link is up again the lease is confirmed with the server
+        //      (INIT-REBOOT), then its address checked before it is used again.
+
+        void CheckReboot(Session &session)
+        {
+            const uint32_t before = GetDriverStatus(DriverId::TEST_NIC).process_id;
+            const network_stack::dhcp_status leased = DhcpNow();
+            const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
+
+            RestartDriver(DriverId::TEST_NIC);
+
+            if (!session.Check(AwaitLink(session.nic, false), "the link stayed up after the driver was killed") ||
+                !session.Check(AwaitDriver(session.nic, before, true) != 0, "no new driver brought the link back up") ||
+                !session.Check(AwaitDhcp([&](const network_stack::dhcp_status &status)
+                                         { return Bound(status) && (status.statistics_.acks_ > leased.statistics_.acks_); },
+                                         LEASE_WAIT),
+                               "the lease wasn't confirmed after the link came up") ||
+                !ProbedAndAnnounced(session, probes, announcements) || !ConfiguredByLease(session))
+            {
+                return;
+            }
+
+            const network_stack::dhcp_status confirmed = DhcpNow();
+
+            session.Check(Count(Counter::ADDRESS_RECHECKS) == rechecks + 1, "the address wasn't taken out of use when the link came up");
+            session.Check((confirmed.statistics_.requests_ == leased.statistics_.requests_ + 1) &&
+                              (confirmed.statistics_.leases_ == leased.statistics_.leases_) &&
+                              (confirmed.statistics_.losses_ == leased.statistics_.losses_),
+                          "the lease wasn't kept through one INIT-REBOOT request");
+            session.context << "  dhcp: link up again, the lease confirmed by INIT-REBOOT, then its address checked\n";
+            CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping after the link came back");
+        }
+
+        //  The link coming back empties the ARP cache, so the RELEASE has to find its server first.
+
+        bool ForgetServer(Session &session)
+        {
+            TestNicReply reply = {};
+            const network_stack::dhcp_status leased = DhcpNow();
+            const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
+            const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
+
+            return session.Check(Request(TEST_NIC_REQUEST_SET_LINK, 0, 0, reply) == CHANNEL_SUCCESS, "the link-down request failed") &&
+                   session.Check(AwaitLink(session.nic, false), "the link didn't go down") &&
+                   session.Check(Request(TEST_NIC_REQUEST_SET_LINK, 1, 0, reply) == CHANNEL_SUCCESS, "the link-up request failed") &&
+                   session.Check(AwaitLink(session.nic, true), "the link didn't come back up") &&
+                   session.Check(AwaitDhcp([&](const network_stack::dhcp_status &status)
+                                           { return Bound(status) && (status.statistics_.acks_ > leased.statistics_.acks_); },
+                                           LEASE_WAIT),
+                                 "the lease wasn't confirmed after the link came up") &&
+                   ProbedAndAnnounced(session, probes, announcements) &&
+                   session.Check(!HasNeighbour(PEER_ADDRESS, PEER), "the server was still in the ARP cache");
         }
 
         void CheckRelease(Session &session)
         {
             TestNicReply reply = {};
 
+            if (!ForgetServer(session))
+            {
+                return;
+            }
+
             session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
 
             const uint32_t releases = reply.dhcp_releases;
+            const uint64_t requests = Count(Counter::ARP_REQUESTS_SENT);
 
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
+            session.Check(Count(Counter::ARP_REQUESTS_SENT) == requests + 1, "the server wasn't found with one ARP request");
 
             if (session.Check(AwaitCondition([&]()
                                              { return (Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) &&
                                                       (reply.dhcp_releases == releases + 1); }),
                               "the lease wasn't released"))
             {
-                session.context << "  dhcp: the lease released on deconfiguring\n";
+                session.context << "  dhcp: the lease released on deconfiguring, its server found by ARP first\n";
             }
 
-            session.Check(Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT).state == NetworkStack::LookupState::RESOLVED,
+            session.Check(Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::RESOLVED,
                           "the cache didn't outlive the interface");
-            session.Check(Resolve("nowhere.tnic", RESOLVE_TIMEOUT).state == NetworkStack::LookupState::NO_SERVER,
+            session.Check(Resolve("nowhere.tnic", RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::NO_SERVER,
                           "a lookup found a DNS server with nothing configured");
         }
 
         void CheckAddressing(Session &session)
         {
-            NetworkStack::DhcpStatus leased;
+            network_stack::dhcp_status leased;
 
             if (!CheckLease(session, leased))
             {
@@ -913,8 +1185,11 @@ namespace cli::commands
             CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping over the lease");
             CheckDns(session);
             CheckUdpEcho(session);
-            CheckRenewal(session, leased.statistics.renewals);
+            CheckFragments(session);
+            CheckRefused(session);
+            CheckRenewal(session, leased.statistics_.renewals_);
             CheckNak(session);
+            CheckReboot(session);
             CheckRelease(session);
 
             Drain(session.nic);
@@ -926,7 +1201,7 @@ namespace cli::commands
 
             session.Check(Request(TEST_NIC_REQUEST_SET_LINK, 0, 0, reply) == CHANNEL_SUCCESS, "the link-down request failed");
             session.Check(AwaitLink(session.nic, false), "the link didn't go down");
-            session.Check(session.nic.Transmit(frame, 60) == NetworkInterface::TransmitResult::LINK_DOWN, "a frame was sent with the link down");
+            session.Check(session.nic.transmit(Outbound(60)).result_code() == network_interface::transmit_result_code::LINK_DOWN, "a frame was sent with the link down");
             session.Check(Request(TEST_NIC_REQUEST_SET_LINK, 1, 0, reply) == CHANNEL_SUCCESS, "the link-up request failed");
             session.Check(AwaitLink(session.nic, true), "the link didn't come back up");
             session.context << "  link down and up through status posts\n";
@@ -941,20 +1216,20 @@ namespace cli::commands
 
         context << "\ntest net: packet rings and the IPv4 stack, DHCP and DNS through the test NIC driver\n";
 
-        NetworkInterface *interface = FindNetworkInterface(TEST_NIC_INTERFACE_NAME);
+        const RingNetworkInterfaceResult interface = GetTestNicInterface();
 
-        if (interface == nullptr)
+        if (!interface)
         {
             context << "FAIL: net test -- no test NIC interface\n";
             return;
         }
 
-        Session session{context, *static_cast<RingNetworkInterface *>(interface), 0};
+        Session session{context, *interface, 0};
 
         DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME); //  in case an earlier run stopped part way
 
-        session.Check(!session.nic.LinkUp(), "the link was up with no driver");
-        session.Check(session.nic.Transmit(frame, 60) == NetworkInterface::TransmitResult::LINK_DOWN, "a frame was sent with no driver");
+        session.Check(!session.nic.link_up(), "the link was up with no driver");
+        session.Check(session.nic.transmit(Outbound(60)).result_code() == network_interface::transmit_result_code::LINK_DOWN, "a frame was sent with no driver");
 
         StartDriver(DriverId::TEST_NIC);
 
@@ -962,9 +1237,9 @@ namespace cli::commands
 
         if (session.Check(first != 0, "the test NIC driver didn't bring its link up"))
         {
-            session.Check(session.nic.Address() == NIC, "the interface's address isn't the driver's");
-            session.Check(session.nic.MTU() == 1500, "the interface's MTU isn't the driver's");
-            session.context << minstd::format(buffer, "  driver {} up, MTU {}\n", first, session.nic.MTU());
+            session.Check(session.nic.address() == NIC, "the interface's address isn't the driver's");
+            session.Check(session.nic.mtu() == 1500, "the interface's MTU isn't the driver's");
+            session.context << minstd::format(buffer, "  driver {} up, MTU {}\n", first, session.nic.mtu());
 
             Drain(session.nic);
             CheckEcho(session, ECHO_FRAMES, "echo");

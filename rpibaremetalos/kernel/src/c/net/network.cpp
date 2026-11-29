@@ -24,24 +24,25 @@ namespace
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;
     using system_stats::KernelStatisticId;
-    using Counter = NetworkStack::Counter;
+    using Counter = network_stack::counter;
 
     //  Frames taken from one interface before the others get a turn, and before the lock is let go.
 
     constexpr uint32_t RECEIVE_BATCH = 32;
     constexpr uint64_t IDLE_WAKE_MS = 1000;
+    constexpr uint64_t RELEASE_POLL_MS = 20;
 
-    NetworkStack stack;
-    RingNetworkInterface *wifi_interface = nullptr;
+    network_stack stack;
+    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> test_nic_interface;
+    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> wifi_interface;
     task::Mutex stack_lock;                 //  every call into stack, apart from the atomic counter reads
     task::IODoorbell network_doorbell;
     task::WaitQueue waiters;                //  for Completions() to move: pings, lookups, UDP exchanges
-    uint8_t receive_buffer[ETHERNET_MAX_FRAME];
 
-    class Listener : public NetworkActivityListener
+    class Listener : public network_activity_listener
     {
     public:
-        void Activity() override
+        void activity() override
         {
             network_doorbell.Ring();
         }
@@ -70,9 +71,9 @@ namespace
         {
             LockGuard guard(stack_lock);
 
-            before = stack.Completions();
+            before = stack.completions();
             action();
-            after = stack.Completions();
+            after = stack.completions();
         }
 
         if (after != before)
@@ -83,52 +84,52 @@ namespace
 
     int64_t Dropped()
     {
-        return static_cast<int64_t>(stack.Count(Counter::IP_MALFORMED) + stack.Count(Counter::IP_FRAGMENTS_DROPPED) +
-                                    stack.Count(Counter::IP_NOT_FOR_US) + stack.Count(Counter::IP_UNKNOWN_PROTOCOLS));
+        return static_cast<int64_t>(stack.count(Counter::IP_MALFORMED) + stack.count(Counter::IP_FRAGMENTS_DROPPED) +
+                                    stack.count(Counter::IP_NOT_FOR_US) + stack.count(Counter::IP_UNKNOWN_PROTOCOLS));
     }
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_RECEIVED>
         ip_received("net", "ip_received", "IPv4 datagrams received by the stack",
-                    []() { return static_cast<int64_t>(stack.Count(Counter::IP_RECEIVED)); });
+                    []() { return static_cast<int64_t>(stack.count(Counter::IP_RECEIVED)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_SENT>
         ip_sent("net", "ip_sent", "IPv4 datagrams the stack handed to an interface",
-                []() { return static_cast<int64_t>(stack.Count(Counter::IP_SENT)); });
+                []() { return static_cast<int64_t>(stack.count(Counter::IP_SENT)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_DROPPED>
         ip_dropped("net", "ip_dropped", "IPv4 datagrams dropped: malformed, fragments, not for us, or an unknown protocol", Dropped);
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_ARP_REQUESTS_SENT>
         arp_requests_sent("net", "arp_requests_sent", "ARP requests sent, retries included",
-                          []() { return static_cast<int64_t>(stack.Count(Counter::ARP_REQUESTS_SENT)); });
+                          []() { return static_cast<int64_t>(stack.count(Counter::ARP_REQUESTS_SENT)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_ARP_FAILURES>
         arp_failures("net", "arp_failures", "Addresses that never answered ARP",
-                     []() { return static_cast<int64_t>(stack.Count(Counter::ARP_FAILURES)); });
+                     []() { return static_cast<int64_t>(stack.count(Counter::ARP_FAILURES)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_ICMP_ECHOES_ANSWERED>
         icmp_echoes_answered("net", "icmp_echoes_answered", "ICMP echo requests the kernel answered",
-                             []() { return static_cast<int64_t>(stack.Count(Counter::ICMP_ECHOES_ANSWERED)); });
+                             []() { return static_cast<int64_t>(stack.count(Counter::ICMP_ECHOES_ANSWERED)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_ICMP_ECHO_REPLIES>
         icmp_echo_replies("net", "icmp_echo_replies", "ICMP echo replies to the kernel's pings",
-                          []() { return static_cast<int64_t>(stack.Count(Counter::ICMP_ECHO_REPLIES)); });
+                          []() { return static_cast<int64_t>(stack.count(Counter::ICMP_ECHO_REPLIES)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_UDP_SENT>
         udp_sent("net", "udp_sent", "UDP datagrams the stack sent: DHCP, DNS and kernel sockets",
-                 []() { return static_cast<int64_t>(stack.Count(Counter::UDP_SENT)); });
+                 []() { return static_cast<int64_t>(stack.count(Counter::UDP_SENT)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_UDP_RECEIVED>
         udp_received("net", "udp_received", "UDP datagrams received for the stack, malformed ones included",
-                     []() { return static_cast<int64_t>(stack.Count(Counter::UDP_RECEIVED)); });
+                     []() { return static_cast<int64_t>(stack.count(Counter::UDP_RECEIVED)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_DHCP_LEASES>
         dhcp_leases("net", "dhcp_leases", "DHCP leases acquired",
-                    []() { return static_cast<int64_t>(stack.Count(Counter::DHCP_LEASES)); });
+                    []() { return static_cast<int64_t>(stack.count(Counter::DHCP_LEASES)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_DNS_QUERIES_SENT>
         dns_queries_sent("net", "dns_queries_sent", "DNS queries sent, retries included",
-                         []() { return static_cast<int64_t>(stack.Count(Counter::DNS_QUERIES_SENT)); });
+                         []() { return static_cast<int64_t>(stack.count(Counter::DNS_QUERIES_SENT)); });
 
     class NetworkTask : public Runnable
     {
@@ -138,27 +139,33 @@ namespace
             for (;;)
             {
                 bool more = false;
-                uint64_t next = NetworkStack::NO_DEADLINE;
+                uint64_t next = network_stack::NO_DEADLINE;
 
                 WithStack([&]()
                           {
-                              for (uint32_t i = 0; i < NetworkStack::MAX_BINDINGS; i++)
+                              for (uint32_t i = 0; i < network_stack::MAX_BINDINGS; i++)
                               {
-                                  NetworkInterface *nic = stack.BoundInterface(i);
-                                  size_t length = 0;
+                                  const network_stack::interface_result nic = stack.bound_interface(i);
                                   uint32_t taken = 0;
 
-                                  while ((nic != nullptr) && (taken < RECEIVE_BATCH) && nic->Receive(receive_buffer, sizeof(receive_buffer), length))
+                                  while (nic && (taken < RECEIVE_BATCH))
                                   {
-                                      stack.Input(*nic, receive_buffer, length, NowMs());
+                                      const network_interface::receive_result received = nic->receive();
+
+                                      if (!received)
+                                      {
+                                          break;
+                                      }
+
+                                      stack.input(*nic, **received, NowMs());
                                       taken++;
                                   }
 
                                   more = more || (taken == RECEIVE_BATCH);
                               }
 
-                              stack.Poll(NowMs());
-                              next = stack.NextDeadline(); });
+                              stack.poll(NowMs());
+                              next = stack.next_deadline(); });
 
                 if (more)
                 {
@@ -174,31 +181,88 @@ namespace
     };
 
     NetworkTask network_task;
+    //  Why a datagram didn't go: an address no host has, too long for the interface, or no way to it.
+
+    UdpResultCode NotSent(network_stack::send_udp_result_code code)
+    {
+        switch (code)
+        {
+        case network_stack::send_udp_result_code::BAD_DESTINATION:
+            return UdpResultCode::BAD_DESTINATION;
+        case network_stack::send_udp_result_code::TOO_LONG:
+            return UdpResultCode::TOO_LONG;
+        default:
+            return UdpResultCode::NO_ROUTE;
+        }
+    }
+
+    RingNetworkInterfaceResult Registered(const minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> &interface)
+    {
+        if (!interface)
+        {
+            return minstd::unexpected(NetworkResult::NO_SUCH_INTERFACE);
+        }
+
+        return interface->get();
+    }
+
+    //  The interface's stack state, read under the lock: NO_SUCH_INTERFACE or NOT_CONFIGURED when there is none.
+
+    template <typename Result, typename Read>
+    Result ReadBound(minstd::string_view name, Read &&read)
+    {
+        const NetworkInterfaceResult nic = FindNetworkInterface(name);
+
+        if (!nic)
+        {
+            return minstd::unexpected(nic.error());
+        }
+
+        LockGuard guard(stack_lock);
+
+        const auto value = read(*nic);
+
+        if (!value)
+        {
+            return minstd::unexpected(NetworkResult::NOT_CONFIGURED);
+        }
+
+        return *value;
+    }
 } // namespace
 
 void InitializeNetwork()
 {
-    RingNetworkInterface *test_nic = static_new<RingNetworkInterface>(TEST_NIC_INTERFACE_NAME, ChannelId::TEST_NIC, DriverId::TEST_NIC);
+    RingNetworkInterface &test_nic = *static_new<RingNetworkInterface>(TEST_NIC_INTERFACE_NAME, ChannelId::TEST_NIC, DriverId::TEST_NIC,
+                                                                       __os_dynamic_heap_resource);
 
-    test_nic->Attach();
-    RegisterNetworkInterface(*test_nic);
+    test_nic.Attach();
+    RegisterNetworkInterface(test_nic);
+    test_nic_interface = minstd::reference_wrapper<RingNetworkInterface>(test_nic);
 
     if (WiFiPresent())
     {
-        wifi_interface = static_new<RingNetworkInterface>(WIFI_INTERFACE_NAME, ChannelId::WIFI, DriverId::WIFI);
-        wifi_interface->Attach(false);
-        RegisterNetworkInterface(*wifi_interface);
+        RingNetworkInterface &wifi = *static_new<RingNetworkInterface>(WIFI_INTERFACE_NAME, ChannelId::WIFI, DriverId::WIFI, __os_dynamic_heap_resource);
+
+        wifi.Attach(false);
+        RegisterNetworkInterface(wifi);
+        wifi_interface = minstd::reference_wrapper<RingNetworkInterface>(wifi);
     }
 }
 
-RingNetworkInterface *GetWiFiInterface()
+RingNetworkInterfaceResult GetTestNicInterface()
 {
-    return wifi_interface;
+    return Registered(test_nic_interface);
+}
+
+RingNetworkInterfaceResult GetWiFiInterface()
+{
+    return Registered(wifi_interface);
 }
 
 bool StartNetworkTask()
 {
-    stack.Seed(GetGeneralRNG()());
+    stack.seed(GetGeneralRNG()());
 
     if (task::GetTaskManager().ForkKernelTask(&network_task, task::TaskDefinition{"network"}).Failed())
     {
@@ -209,258 +273,270 @@ bool StartNetworkTask()
     return true;
 }
 
-NetworkResult ConfigureNetworkInterface(const char *name, const NetworkStack::Configuration &configuration)
+NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_stack::configuration &configuration)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
+    const NetworkInterfaceResult nic = FindNetworkInterface(name);
     bool bound = false;
 
-    if (nic == nullptr)
+    if (!nic)
     {
-        return NetworkResult::NO_SUCH_INTERFACE;
+        return nic.error();
     }
 
     WithStack([&]()
-              { bound = stack.Bind(*nic, configuration); });
+              { bound = stack.bind(*nic, configuration, NowMs()); });
 
     if (!bound)
     {
         return NetworkResult::BAD_CONFIGURATION;
     }
 
-    nic->SetActivityListener(&listener);
+    nic->set_activity_listener(listener);
+    network_doorbell.Ring();
 
     return NetworkResult::SUCCESS;
 }
 
-NetworkResult StartDhcp(const char *name)
+NetworkResult StartDhcp(minstd::string_view name)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
+    const NetworkInterfaceResult nic = FindNetworkInterface(name);
     bool started = false;
 
-    if (nic == nullptr)
+    if (!nic)
     {
-        return NetworkResult::NO_SUCH_INTERFACE;
+        return nic.error();
     }
 
     WithStack([&]()
-              { started = stack.StartDhcp(*nic, NowMs()); });
+              { started = stack.start_dhcp(*nic, NowMs()); });
 
     if (!started)
     {
         return NetworkResult::BAD_CONFIGURATION;
     }
 
-    nic->SetActivityListener(&listener);
+    nic->set_activity_listener(listener);
     network_doorbell.Ring();
 
     return NetworkResult::SUCCESS;
 }
 
-NetworkResult DeconfigureNetworkInterface(const char *name)
+NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
+    const NetworkInterfaceResult nic = FindNetworkInterface(name);
+    const uint64_t give_up_ms = NowMs() + network_stack::MAX_RELEASE_WAIT_MS;
     bool unbound = false;
 
-    if (nic == nullptr)
+    if (!nic)
     {
-        return NetworkResult::NO_SUCH_INTERFACE;
+        return nic.error();
+    }
+
+    //  The network task runs ARP meanwhile, so the lock isn't held across the wait.
+
+    while (NowMs() < give_up_ms)
+    {
+        bool ready = false;
+
+        WithStack([&]()
+                  { ready = stack.prepare_release(*nic, NowMs()); });
+
+        if (ready)
+        {
+            break;
+        }
+
+        network_doorbell.Ring();
+        task::Task::GetTask().SleepFor(milliseconds(RELEASE_POLL_MS));
     }
 
     WithStack([&]()
-              { unbound = stack.Unbind(*nic); });
+              { unbound = stack.unbind(*nic, NowMs()); });
 
     if (!unbound)
     {
         return NetworkResult::NOT_CONFIGURED;
     }
 
-    nic->SetActivityListener(nullptr);
+    nic->clear_activity_listener();
 
     return NetworkResult::SUCCESS;
 }
 
-bool GetNetworkInterfaceConfiguration(const char *name, NetworkStack::Configuration &configuration)
+ConfigurationResult GetNetworkInterfaceConfiguration(minstd::string_view name)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
-
-    if (nic == nullptr)
-    {
-        return false;
-    }
-
-    LockGuard guard(stack_lock);
-
-    return stack.Configured(*nic, configuration);
+    return ReadBound<ConfigurationResult>(name, [](const network_interface &nic)
+                                          { return stack.configured(nic); });
 }
 
-bool GetDhcpStatus(const char *name, NetworkStack::DhcpStatus &status)
+DhcpStatusResult GetDhcpStatus(minstd::string_view name)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
-
-    if (nic == nullptr)
-    {
-        return false;
-    }
-
-    LockGuard guard(stack_lock);
-
-    return stack.Dhcp(*nic, status);
+    return ReadBound<DhcpStatusResult>(name, [](const network_interface &nic)
+                                       { return stack.dhcp(nic); });
 }
 
-uint32_t GetNeighbours(const char *name, ArpCache::Entry *entries, uint32_t capacity)
+AddressStatusResult GetAddressStatus(minstd::string_view name)
 {
-    NetworkInterface *nic = FindNetworkInterface(name);
-    uint32_t count = 0;
-
-    if (nic == nullptr)
-    {
-        return 0;
-    }
-
-    LockGuard guard(stack_lock);
-
-    const ArpCache *neighbours = stack.Neighbours(*nic);
-
-    for (uint32_t i = 0; (neighbours != nullptr) && (i < ArpCache::ENTRIES) && (count < capacity); i++)
-    {
-        if (neighbours->At(i).state != ArpCache::State::FREE)
-        {
-            entries[count++] = neighbours->At(i);
-        }
-    }
-
-    return count;
+    return ReadBound<AddressStatusResult>(name, [](const network_interface &nic)
+                                          { return stack.address_status(nic); });
 }
 
-uint64_t GetNetworkCounter(NetworkStack::Counter counter)
+NeighboursResult GetNeighbours(minstd::string_view name)
 {
-    return stack.Count(counter);
+    return ReadBound<NeighboursResult>(name, [](const network_interface &nic)
+                                       {
+                                           const network_stack::neighbours_result cache = stack.neighbours(nic);
+                                           minstd::optional<Neighbours> in_use;
+
+                                           if (cache)
+                                           {
+                                               in_use = Neighbours();
+
+                                               for (uint32_t i = 0; i < arp_cache::ENTRIES; i++)
+                                               {
+                                                   if (cache->at(i).state_ != arp_cache::entry_state::FREE)
+                                                   {
+                                                       in_use->entries_[in_use->count_++] = cache->at(i);
+                                                   }
+                                               }
+                                           }
+
+                                           return in_use; });
 }
 
-PingResult Ping(IPv4Address destination, uint16_t sequence, size_t payload_length, milliseconds timeout)
+uint64_t GetNetworkCounter(network_stack::counter counter)
 {
-    PingResult result = {NetworkStack::EchoState::FREE, IPv4Address(), 0, 0, 0};
+    return stack.count(counter);
+}
+
+PingResult Ping(ipv4_address destination, uint16_t sequence, size_t payload_length, milliseconds timeout)
+{
+    PingResult result = {network_stack::echo_state::FREE, ipv4_address(), 0, 0, 0};
     const uint64_t start_us = NowUs();
     const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
-    int32_t slot = -1;
+    network_stack::start_echo_result started = minstd::unexpected(network_stack::start_echo_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
-              { slot = stack.StartEcho(destination, sequence, payload_length, NowMs()); });
+              { started = stack.start_echo(destination, sequence, payload_length, NowMs()); });
 
-    if (slot < 0)
+    if (!started)
     {
         return result;
     }
 
+    const network_stack::echo_handle echo = *started;
+
     for (;;)
     {
-        NetworkStack::EchoStatus status;
+        network_stack::echo_status status;
         uint32_t seen;
         uint64_t now_us;
 
         {
             LockGuard guard(stack_lock);
 
-            status = stack.Echo(slot);
-            seen = stack.Completions();
+            status = stack.echo(echo);
+            seen = stack.completions();
             now_us = NowUs();
 
-            if ((status.state != NetworkStack::EchoState::WAITING) || (now_us >= deadline_us))
+            if ((status.state_ != network_stack::echo_state::WAITING) || (now_us >= deadline_us))
             {
-                stack.FinishEcho(slot);
+                stack.finish_echo(echo);
             }
         }
 
-        if (status.state != NetworkStack::EchoState::WAITING)
+        if (status.state_ != network_stack::echo_state::WAITING)
         {
-            result.state = status.state;
-            result.responder = status.responder;
-            result.error_type = status.error_type;
-            result.error_code = status.error_code;
-            result.round_trip_us = now_us - start_us;
+            result.state_ = status.state_;
+            result.responder_ = status.responder_;
+            result.error_type_ = status.error_type_;
+            result.error_code_ = status.error_code_;
+            result.round_trip_us_ = now_us - start_us;
             return result;
         }
 
         if (now_us >= deadline_us)
         {
-            result.state = NetworkStack::EchoState::WAITING;
+            result.state_ = network_stack::echo_state::WAITING;
             return result;
         }
 
         waiters.Wait([&]()
-                          { return stack.Completions() != seen; },
+                          { return stack.completions() != seen; },
                           task::WaitReason::EVENT, microseconds(deadline_us - now_us));
     }
 }
 
-ResolveResult Resolve(const char *name, milliseconds timeout)
+network_stack::lookup_status Resolve(minstd::string_view name, milliseconds timeout)
 {
-    ResolveResult result = {NetworkStack::LookupState::FREE, IPv4Address(), false, 0};
     const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
-    int32_t slot = -1;
+    network_stack::start_lookup_result started = minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
 
     WithStack([&]()
-              { slot = stack.StartLookup(name, NowMs()); });
+              { started = stack.start_lookup(name, NowMs()); });
 
-    if (slot < 0)
+    if (!started)
     {
-        return result;
+        return network_stack::lookup_status();
     }
+
+    const network_stack::lookup_handle lookup = *started;
 
     network_doorbell.Ring();
 
     for (;;)
     {
-        NetworkStack::LookupStatus status;
+        network_stack::lookup_status status;
         uint32_t seen;
         uint64_t now_us;
 
         {
             LockGuard guard(stack_lock);
 
-            status = stack.Lookup(slot);
-            seen = stack.Completions();
+            status = stack.lookup(lookup);
+            seen = stack.completions();
             now_us = NowUs();
 
-            if ((status.state != NetworkStack::LookupState::WAITING) || (now_us >= deadline_us))
+            if ((status.state_ != network_stack::lookup_state::WAITING) || (now_us >= deadline_us))
             {
-                stack.FinishLookup(slot);
+                stack.finish_lookup(lookup);
             }
         }
 
-        if ((status.state != NetworkStack::LookupState::WAITING) || (now_us >= deadline_us))
+        if ((status.state_ != network_stack::lookup_state::WAITING) || (now_us >= deadline_us))
         {
-            result.state = status.state;
-            result.address = status.address;
-            result.cached = status.cached;
-            result.queries = status.queries;
-            return result;
+            return status;
         }
 
         waiters.Wait([&]()
-                     { return stack.Completions() != seen; },
+                     { return stack.completions() != seen; },
                      task::WaitReason::EVENT, microseconds(deadline_us - now_us));
     }
 }
 
-UdpExchangeResult UdpExchange(IPv4Address destination, uint16_t port, const uint8_t *request, size_t length, uint8_t *reply,
-                              size_t capacity, size_t &reply_length, milliseconds timeout)
+UdpReplyResult UdpExchange(ipv4_address destination, uint16_t port, byte_view request, milliseconds timeout)
 {
     const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
-    int32_t socket = -1;
-    bool sent = false;
+    network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
+    network_stack::send_udp_result sent = minstd::unexpected(network_stack::send_udp_result_code::NO_SOCKET);
 
     WithStack([&]()
               {
-                  socket = stack.OpenUdp(0);
-                  sent = (socket >= 0) && stack.SendUdp(socket, destination, port, request, length, NowMs()); });
+                  opened = stack.open_udp(0);
 
-    if (socket < 0)
+                  if (opened)
+                  {
+                      sent = stack.send_udp(*opened, {.ip_address_ = destination, .port_ = port}, request, NowMs());
+                  } });
+
+    if (!opened)
     {
-        return UdpExchangeResult::NO_SOCKET;
+        return minstd::unexpected(UdpResultCode::NO_SOCKET);
     }
 
-    UdpExchangeResult result = sent ? UdpExchangeResult::TIMED_OUT : UdpExchangeResult::NO_ROUTE;
+    const network_stack::udp_socket_handle socket = *opened;
+
+    UdpReplyResult result = minstd::unexpected(sent ? UdpResultCode::TIMED_OUT : NotSent(sent.result_code()));
 
     //  Datagrams from anywhere else are read and dropped.
 
@@ -469,132 +545,156 @@ UdpExchangeResult UdpExchange(IPv4Address destination, uint16_t port, const uint
         uint32_t seen;
         uint64_t now_us;
         bool replied = false;
+        bool refused = false;
 
         {
             LockGuard guard(stack_lock);
 
-            IPv4Address source;
-            uint16_t source_port = 0;
-
-            while (!replied && stack.ReceiveUdp(socket, reply, capacity, reply_length, source, source_port))
+            while (!replied)
             {
-                replied = (source == destination) && (source_port == port);
+                const network_stack::receive_udp_result received = stack.receive_udp(socket);
+
+                if (!received)
+                {
+                    break;
+                }
+
+                replied = (received->source_.ip_address_ == destination) && (received->source_.port_ == port);
+
+                if (replied)
+                {
+                    result = received->payload_;
+                }
             }
 
-            seen = stack.Completions();
+            if (!replied)
+            {
+                const network_stack::udp_error_result error = stack.take_udp_error(socket);
+
+                refused = error && (error->destination_.ip_address_ == destination) && (error->destination_.port_ == port);
+            }
+
+            seen = stack.completions();
             now_us = NowUs();
         }
 
-        if (replied)
+        if (refused)
         {
-            result = UdpExchangeResult::REPLIED;
+            result = minstd::unexpected(UdpResultCode::UNREACHABLE);
             break;
         }
 
-        if (now_us >= deadline_us)
+        if (replied || (now_us >= deadline_us))
         {
             break;
         }
 
         waiters.Wait([&]()
-                     { return stack.Completions() != seen; },
+                     { return stack.completions() != seen; },
                      task::WaitReason::EVENT, microseconds(deadline_us - now_us));
     }
 
     WithStack([&]()
-              { stack.CloseUdp(socket); });
+              { stack.close_udp(socket); });
 
     return result;
 }
 
-UdpBlastResult UdpBlast(IPv4Address destination, uint16_t port, size_t length, milliseconds duration)
+UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, milliseconds duration)
 {
-    static const uint8_t payload[NetworkStack::MAX_UDP_PAYLOAD] = {};
+    UdpBlastResult result = {UdpResultCode::NO_ROUTE, 0, 0, 0};
+    network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
+    UdpPayload payload;
 
-    UdpBlastResult result = {UdpExchangeResult::NO_ROUTE, 0, 0, 0};
-    int32_t socket = -1;
+    payload.append_zeros(length);
 
-    length = (length < sizeof(payload)) ? length : sizeof(payload);
+    //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
-    //  A datagram for a next hop still resolving would be held, then dropped once the few held frames fill.
+    const PingResult resolved = Ping(destination, 0, 0, milliseconds(network_stack::HOLD_MS + 500));
 
-    const PingResult resolved = Ping(destination, 0, 0, milliseconds(NetworkStack::HOLD_MS + 500));
-
-    if ((resolved.state == NetworkStack::EchoState::NO_ROUTE) || (resolved.state == NetworkStack::EchoState::UNRESOLVED) ||
-        (resolved.state == NetworkStack::EchoState::NOT_SENT))
+    if ((resolved.state_ == network_stack::echo_state::NO_ROUTE) || (resolved.state_ == network_stack::echo_state::UNRESOLVED) ||
+        (resolved.state_ == network_stack::echo_state::NOT_SENT))
     {
         return result;
     }
 
     WithStack([&]()
-              { socket = stack.OpenUdp(0); });
+              { opened = stack.open_udp(0); });
 
-    if (socket < 0)
+    if (!opened)
     {
-        result.state = UdpExchangeResult::NO_SOCKET;
+        result.state_ = UdpResultCode::NO_SOCKET;
         return result;
     }
+
+    const network_stack::udp_socket_handle socket = *opened;
 
     const uint64_t start_us = NowUs();
     const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count());
 
-    result.state = UdpExchangeResult::REPLIED;
+    result.state_ = UdpResultCode::SUCCESS;
 
     while (NowUs() < deadline_us)
     {
-        bool sent = false;
+        network_stack::send_udp_result sent;
         bool refused = false;
 
         WithStack([&]()
                   {
-                      const uint64_t failures = stack.Count(Counter::TRANSMIT_FAILURES);
+                      const uint64_t failures = stack.count(Counter::TRANSMIT_FAILURES);
 
-                      sent = stack.SendUdp(socket, destination, port, payload, length, NowMs());
-                      refused = (stack.Count(Counter::TRANSMIT_FAILURES) != failures); });
+                      sent = stack.send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), NowMs());
+                      refused = (stack.count(Counter::TRANSMIT_FAILURES) != failures); });
 
         if (!sent)
         {
-            result.state = UdpExchangeResult::NO_ROUTE;
+            result.state_ = NotSent(sent.result_code());
             break;
         }
 
         if (refused)
         {
-            result.full_waits++;
+            result.full_waits_++;
             task::Task::GetTask().SleepFor(milliseconds(1));
         }
         else
         {
-            result.datagrams++;
+            result.datagrams_++;
         }
     }
 
-    result.elapsed_us = NowUs() - start_us;
+    result.elapsed_us_ = NowUs() - start_us;
 
     WithStack([&]()
-              { stack.CloseUdp(socket); });
+              { stack.close_udp(socket); });
 
     return result;
 }
 
-const char *ToString(UdpExchangeResult result)
+minstd::string_view ToString(UdpResultCode result)
 {
     switch (result)
     {
-    case UdpExchangeResult::REPLIED:
-        return "replied";
-    case UdpExchangeResult::TIMED_OUT:
+    case UdpResultCode::SUCCESS:
+        return "success";
+    case UdpResultCode::TIMED_OUT:
         return "timed out";
-    case UdpExchangeResult::NO_ROUTE:
+    case UdpResultCode::NO_ROUTE:
         return "no route";
-    case UdpExchangeResult::NO_SOCKET:
+    case UdpResultCode::NO_SOCKET:
         return "no socket free";
+    case UdpResultCode::BAD_DESTINATION:
+        return "not a host's address";
+    case UdpResultCode::TOO_LONG:
+        return "too long for the interface";
+    case UdpResultCode::UNREACHABLE:
+        return "unreachable";
     }
 
     return "unknown";
 }
 
-const char *ToString(NetworkResult result)
+minstd::string_view ToString(NetworkResult result)
 {
     switch (result)
     {

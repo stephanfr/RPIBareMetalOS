@@ -243,9 +243,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
-        # and the driver restarted.  Then the IPv4 stack over it: ARP, pings out and in, an ICMP error, a silent
-        # neighbour, a lost ARP request, malformed frames, a burst, and a driver restart while configured.  Then a DHCP
-        # lease after a lost DISCOVER, DNS lookups, cached and lost, UDP echoes, a renewal, a NAK and the release.
+        # and the driver restarted.  Then the IPv4 stack over it: a static address another host has, refused, and one
+        # checked by ARP before use; ARP, pings out and in, an ICMP error, a silent neighbour, a lost ARP request,
+        # malformed frames, a burst, and a driver restart while configured.  Then a DHCP lease after a lost DISCOVER,
+        # DNS lookups, cached and lost, UDP echoes, one of them in fragments, port unreachable ending an exchange and a
+        # lookup, a renewal, a NAK and the release.
         output = send_command('test net', timeout=300)
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
@@ -254,17 +256,25 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               '10000 generated frames received in sequence', 'link down and up through status posts',
               'killed mid-burst', 'after the kill: 100 frames echoed intact',
               'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
-              'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
+              "static address: the gateway's refused, another host answered its probe",
+              'static address: probed by ARP before use, then announced', 'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
               'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 no ARP reply',
               'ping after a lost ARP request: 1 of 1 replied', 'pinged by the test NIC: 10 of 10 answered',
-              'malformed IP, ICMP and ARP: each counted and ignored', 'ping burst: 200 of 200 replied', 'all reached the driver',
-              'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
-              'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'ping over the lease: 3 of 3 replied',
+              'malformed IP, ICMP and ARP: each counted and ignored', 'udp to a closed port: answered with port unreachable',
+              'ping that drew a redirect: 1 of 1 replied', 'ping through the redirected gateway: 3 of 3 replied',
+              'redirect: that host moved to the second gateway, another stayed',
+              'ping burst: 200 of 200 replied', 'all reached the driver',
+              'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
+              'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'dhcp: the address probed by ARP before use, then announced', 'ping over the lease: 3 of 3 replied',
               'nslookup peer.tnic: 10.0.2.2, then from the cache',
               'nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused', 'ping peer.tnic: 3 of 3 replied',
-              'udp echo: 20 of 20 datagrams back intact; a silent port timed out', 'dhcp: the lease renewed, its address kept',
+              'udp echo: 20 of 20 datagrams back intact; a silent port timed out',
+              'udp echo in two fragments, the last first: reassembled intact',
+              'port unreachable: ended a udp exchange and a lookup at once', 'dhcp: the lease renewed, its address kept',
               'dhcp: a NAK at renewal lost the lease, and a new one followed', 'ping over the new lease: 3 of 3 replied',
-              'dhcp: the lease released on deconfiguring')
+              'dhcp: link up again, the lease confirmed by INIT-REBOOT, then its address checked',
+              'ping after the link came back: 3 of 3 replied',
+              'dhcp: the lease released on deconfiguring, its server found by ARP first')
 
         # net and ping at the CLI, with the test NIC's driver stopped.
         output = send_command('net')
@@ -295,7 +305,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net up tnic0 10.0.2.15/24 10.0.2.2 10.0.2.3')
         check('net up', output, 'tnic0: configured')
         output = send_command('net')
-        check('net', output, 'inet 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3')
+        check('net', output, 'address being checked with ARP')
         output = send_command('net down tnic0')
         check('net down', output, 'tnic0: deconfigured')
         output = send_command('net down tnic0')
@@ -500,11 +510,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it.  It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng driver.  test net started the test NIC driver and
-        # restarted it five times, each after a kill, then killed it again to stop it; three of those restarts were
+        # restarted it six times, each after a kill, then killed it again to stop it; three of those restarts were
         # for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 6), (49, 'drivers.restarts', 5 + hw_rng + 5),
-                                        (50, 'tasks.kills', 4 + hw_rng + 6), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 7), (49, 'drivers.restarts', 5 + hw_rng + 6),
+                                        (50, 'tasks.kills', 4 + hw_rng + 7), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -631,41 +641,65 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # test net's frames: 10,300 echoed out and back, 10,000 generated plus at least 500 of the killed burst, and
         # the frames it tried to send with the link down or the driver broken.  Over the static configuration the stack
-        # sent 226 IPv4 datagrams (216 pings and 10 answers), 6 ARP requests (one for the gateway, three for the silent
-        # neighbour, two around the lost one) and one ARP reply, and dropped 7 of the malformed datagrams at the IP layer.
+        # sent 226 IPv4 datagrams (216 pings and 10 answers), 7 ARP requests (two for the gateway, the second once the
+        # link came back up and emptied the cache, three for the silent neighbour, two around the lost one) and one ARP
+        # reply, and dropped 7 of the malformed datagrams at the IP layer.
+        # Its address was checked three times, 3 ARP probes then 2 announcements each (bound twice, and again when the
+        # restarted driver brought the link up), after one probe for the gateway's address that the gateway answered.
         #
-        # Over DHCP it sent 42 datagrams and took 38, and sent 2 ARP requests, one after each lease:
+        # Over DHCP it sent 46 datagrams and took 42, and sent 3 ARP requests, one after each lease and one once the link
+        # came back, and before using each leased address 3 ARP probes, then 2 announcements once it was:
         #     lease       2 DISCOVERs (the first lost) and a REQUEST out; OFFER and ACK in
-        #     pings       3 + 3 by name + 3 after the NAK, each answered
+        #     pings       3 + 3 by name + 3 after the NAK + 3 after the link came back, each answered
         #     DNS         4 queries (peer.tnic, nowhere.tnic, lost.tnic twice) and 3 responses; the rest cached
         #     UDP         21 datagrams out, 20 echoed
-        #     renewal     REQUEST and ACK; then REQUEST and NAK, a DISCOVER, OFFER, REQUEST and ACK; then the RELEASE
-        # So 33 UDP datagrams out (8 DHCP, 4 DNS, 21 echo) and 29 in (6 DHCP, 3 DNS, 20 echo), two leases, and 9 more
+        #     renewal     REQUEST and ACK; then REQUEST and NAK, a DISCOVER, OFFER, REQUEST and ACK
+        #     reboot      the driver restarted: an INIT-REBOOT REQUEST and ACK, the address checked again
+        #     release     the link bounced, emptying the ARP cache: another INIT-REBOOT REQUEST and ACK and address check,
+        #                 then one ARP request for the server, and the RELEASE
+        # So 35 UDP datagrams out (10 DHCP, 4 DNS, 21 echo) and 31 in (8 DHCP, 3 DNS, 20 echo), two leases, and 12 more
         # echo replies.  `net dhcp` at the CLI adds one DISCOVER, counted though the link is down.
+        #
+        # Five more exchanges cover ICMP errors and fragments:
+        #     hostile     the unknown protocol answered with protocol unreachable: 1 out
+        #     closed port a datagram in, port unreachable out
+        #     fragments   a UDP echo out, its reply in as 2 fragments
+        #     refused     a UDP echo and a DNS query out, each answered with port unreachable
+        # So 5 more IPv4 datagrams each way, 3 more UDP datagrams out and 2 in, and one more DNS query.
+        #
+        # A redirect then sends 5 more pings, all answered, one more ARP request for the second gateway, and takes the
+        # redirect itself: 6 frames out, 5 IPv4 datagrams out and 6 in.
         #
         # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
         # UDP sent but never reach the IP count or the ring.
         blast_sent = blast_datagrams + 1
-        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10533 + 42 + 2 + blast_sent, f'== {10577 + blast_sent}')
+        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10534 + 1 + 3 * (3 + 2) + 46 + 3 + 3 * (3 + 2) + (1 + (3 + 2) + 1) + 5 + 6 + blast_sent,
+                    f'== {10632 + blast_sent}')
         expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 20977 + 38 + 2 + 1, '>= 21018')
         expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
-        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 38 + 1, '== 273')
-        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 42 + blast_sent, f'== {268 + blast_sent}')
+        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 42 + 1 + 1 + 5 + 6, '== 289')
+        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 46 + 1 + 5 + 5 + blast_sent, f'== {283 + blast_sent}')
         expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7, '== 7')
-        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 6 + 2, '== 8')
+        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 7 + 3 + 1 + 1, '== 12')
         expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')
         expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10, '== 10')
-        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 215 + 9 + 1, '== 225')
-        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == 33 + 1 + blast_datagrams + blast_full,
-                    f'== {34 + blast_datagrams + blast_full}')
-        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 29, '== 29')
+        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 215 + 12 + 1 + 5, '== 233')
+        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == 35 + 1 + 3 + blast_datagrams + blast_full,
+                    f'== {39 + blast_datagrams + blast_full}')
+        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 33, '== 33')
         expect_stat(65, 'probe', 'net.dhcp_leases', lambda v: v == 2, '== 2')
-        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 4, '== 4')
+        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 5, '== 5')
 
         # test addrspace — checks the address space / page table layer, including
         # that the syscall boundary range-checks before it walks.
         output = send_command('test addrspace')
         check('test addrspace', output, 'PASS: address space test', 'loaded statistics: 4 registered')
+
+        # test fpsimd -- each task's FP/SIMD registers, across switches and syscalls, with kernel sections on every core.
+        # After the exact statistics above, as its tasks would change them.
+        output = send_command('test fpsimd', timeout=120)
+        check('test fpsimd', output, 'PASS: fpsimd test', 'FP and SIMD arithmetic and float formatting work',
+              'kept their registers across preemption', 'started clean and kept their registers')
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot

@@ -193,10 +193,8 @@ namespace cli::commands
 
             if (reply.link_state == WIFI_LINK_UP)
             {
-                MACAddress::ToStringBuffer bssid;
-
                 context << minstd::format(buffer, "wifi: link up on '{}', BSSID {}, channel {}, {}, RSSI {} dBm\n", name,
-                                          MACAddress(reply.bssid).ToString(bssid), reply.channel, BandName(reply.band), reply.rssi);
+                                          mac_address(reply.bssid).to_string(), reply.channel, BandName(reply.band), reply.rssi);
             }
             else if (reply.link_state == WIFI_LINK_JOINING)
             {
@@ -239,7 +237,6 @@ namespace cli::commands
         void ShowFirmware(CLISessionContext &context, WiFiStatusReply &reply)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            MACAddress::ToStringBuffer mac;
 
             ShowLoad(context, GetWiFiLoadStatus());
 
@@ -263,7 +260,7 @@ namespace cli::commands
             }
 
             context << minstd::format(buffer, "wifi: firmware {}\n", reply.version);
-            context << minstd::format(buffer, "wifi: MAC {}, country {}, save/restore {}\n", MACAddress(reply.mac).ToString(mac),
+            context << minstd::format(buffer, "wifi: MAC {}, country {}, save/restore {}\n", mac_address(reply.mac).to_string(),
                                       (reply.country[0] != '\0') ? reply.country : "the firmware's default", reply.save_restore ? "on" : "off");
             if (reply.supplicant > 0)
             {
@@ -487,12 +484,11 @@ namespace cli::commands
             {
                 const WiFiScanEntry &entry = entries[i];
                 char name[WIFI_SSID_LENGTH + 1];
-                MACAddress::ToStringBuffer bssid;
 
                 PrintableSsid(entry, name);
 
                 context << minstd::format(buffer, "  {:<32}  {:<17}  {:>4}  {:>3}  {:>5}  {:>4}  {}\n", (entry.ssid_length == 0) ? "(hidden)" : name,
-                                          MACAddress(entry.bssid).ToString(bssid),
+                                          mac_address(entry.bssid).to_string(),
                                           (entry.band == WIFI_BAND_2G)   ? "2.4"
                                           : (entry.band == WIFI_BAND_5G) ? "5"
                                                                          : "?",
@@ -538,13 +534,12 @@ namespace cli::commands
             context << minstd::format(buffer, "wifi: looking for '{}'\n", name);
 
             const WiFiJoinReport report = WiFiJoin(ssid, ssid_length, passphrase, passphrase_length, band);
-            MACAddress::ToStringBuffer bssid;
 
             switch (report.status)
             {
             case WiFiJoinStatus::JOINED:
                 context << minstd::format(buffer, "wifi: joined '{}' in {} ms: BSSID {}, channel {}, {}, {}\n", name, report.elapsed_ms,
-                                          MACAddress(report.link.bssid).ToString(bssid), report.network.channel, BandName(report.network.band),
+                                          mac_address(report.link.bssid).to_string(), report.network.channel, BandName(report.network.band),
                                           WiFiSecurityName(report.network.security));
                 break;
             case WiFiJoinStatus::NOT_RUNNING:

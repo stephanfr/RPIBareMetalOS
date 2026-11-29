@@ -102,9 +102,9 @@ public:
         return "GetBoardMACAddressTag";
     }
 
-    MACAddress GetBoardMACAddress() const
+    mac_address GetBoardMACAddress() const
     {
-        return MACAddress(GetResponse().mac_address_);
+        return mac_address(GetResponse().mac_address_);
     }
 };
 

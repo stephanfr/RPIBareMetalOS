@@ -21,8 +21,8 @@ namespace cli::commands
     namespace wifi_test
     {
         using minstd::chrono::milliseconds;
-        using EchoState = NetworkStack::EchoState;
-        using State = DhcpClient::State;
+        using EchoState = network_stack::echo_state;
+        using State = dhcp_client::client_state;
 
         //  A real network loses the odd frame, so a ping check asks for most of its echoes, not all.
 
@@ -100,20 +100,27 @@ namespace cli::commands
 
         bool LinkUp(Session &session)
         {
-            return (GetWiFiLinkStatus().state == WIFI_LINK_UP) && session.nic.LinkUp();
+            return (GetWiFiLinkStatus().state == WIFI_LINK_UP) && session.nic.link_up();
         }
 
-        bool Leased(NetworkStack::DhcpStatus &status)
+        //  STOPPED when wlan0 isn't configured.
+
+        network_stack::dhcp_status DhcpNow()
         {
-            return GetDhcpStatus(WIFI_INTERFACE_NAME, status) &&
-                   ((status.state == State::BOUND) || (status.state == State::RENEWING) || (status.state == State::REBINDING));
+            const DhcpStatusResult status = GetDhcpStatus(WIFI_INTERFACE_NAME);
+
+            return status ? *status : network_stack::dhcp_status();
+        }
+
+        bool Leased(const network_stack::dhcp_status &status)
+        {
+            return (status.state_ == State::BOUND) || (status.state_ == State::RENEWING) || (status.state_ == State::REBINDING);
         }
 
         //  Without 'required' the result is only reported: a firewall may drop every ping past the LAN.
 
-        uint32_t CheckPings(Session &session, IPv4Address destination, const char *label, bool required = true)
+        uint32_t CheckPings(Session &session, ipv4_address destination, const char *label, bool required = true)
         {
-            IPv4Address::ToStringBuffer text;
             uint32_t replies = 0;
             uint64_t total_us = 0;
             EchoState last_failure = EchoState::REPLIED;
@@ -122,20 +129,20 @@ namespace cli::commands
             {
                 const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT);
 
-                if (result.state == EchoState::REPLIED)
+                if (result.state_ == EchoState::REPLIED)
                 {
                     replies++;
-                    total_us += result.round_trip_us;
+                    total_us += result.round_trip_us_;
                 }
                 else
                 {
-                    last_failure = result.state;
+                    last_failure = result.state_;
                 }
 
                 Pause(PING_INTERVAL);
             }
 
-            session.context << minstd::format(session.buffer, "  {} {}: {} of {} answered", label, destination.ToString(text), replies, PINGS);
+            session.context << minstd::format(session.buffer, "  {} {}: {} of {} answered", label, destination.to_string(), replies, PINGS);
 
             if (replies > 0)
             {
@@ -147,7 +154,7 @@ namespace cli::commands
             if (replies < PINGS)
             {
                 session.context << minstd::format(session.buffer, "; the last unanswered one {}",
-                                                  (last_failure == EchoState::WAITING) ? "timed out" : ToString(last_failure));
+                                                  (last_failure == EchoState::WAITING) ? "timed out" : network_stack::to_string(last_failure));
             }
 
             session.context << "\n";
@@ -163,32 +170,31 @@ namespace cli::commands
             return replies;
         }
 
-        IPv4Address CheckLookup(Session &session, const char *name)
+        ipv4_address CheckLookup(Session &session, const char *name)
         {
-            IPv4Address::ToStringBuffer text;
-            const ResolveResult first = Resolve(name, RESOLVE_TIMEOUT);
+            const network_stack::lookup_status first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            if (!session.Check(first.state == NetworkStack::LookupState::RESOLVED, "the name didn't resolve"))
+            if (!session.Check(first.state_ == network_stack::lookup_state::RESOLVED, "the name didn't resolve"))
             {
                 session.context << minstd::format(session.buffer, "  {}: {}\n", name,
-                                                  (first.state == NetworkStack::LookupState::WAITING) ? "timed out" : ToString(first.state));
-                return IPv4Address();
+                                                  (first.state_ == network_stack::lookup_state::WAITING) ? "timed out" : network_stack::to_string(first.state_));
+                return ipv4_address();
             }
 
-            const ResolveResult again = Resolve(name, RESOLVE_TIMEOUT);
+            const network_stack::lookup_status again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, first.address.ToString(text), first.queries,
-                                              (first.queries == 1) ? "y" : "ies");
-            session.Check((again.state == NetworkStack::LookupState::RESOLVED) && again.cached && (again.address == first.address),
+            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, first.ip_address_.to_string(), first.queries_,
+                                              (first.queries_ == 1) ? "y" : "ies");
+            session.Check((again.state_ == network_stack::lookup_state::RESOLVED) && again.cached_ && (again.ip_address_ == first.ip_address_),
                           "the second lookup didn't come from the cache");
 
-            return first.address;
+            return first.ip_address_;
         }
 
         //  Pings 'peer', killing the driver a few pings in, until pings are answered again.  The successor joins the
         //      network again and wlan0 keeps its lease.
 
-        void CheckDriverKilled(Session &session, IPv4Address peer, const NetworkStack::DhcpStatus &before)
+        void CheckDriverKilled(Session &session, ipv4_address peer, const network_stack::dhcp_status &before)
         {
             const uint32_t killed = GetDriverStatus(DriverId::WIFI).process_id;
             const uint64_t start = NowMs();
@@ -204,12 +210,12 @@ namespace cli::commands
                     killed_ms = NowMs();
 
                     session.Check(AwaitCondition([&]()
-                                                 { return !session.nic.LinkUp(); },
+                                                 { return !session.nic.link_up(); },
                                                  LINK_DOWN_WAIT_MS) >= 0,
                                   "wlan0's link stayed up after the driver was killed");
                 }
 
-                const bool answered = (Ping(peer, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT).state == EchoState::REPLIED);
+                const bool answered = (Ping(peer, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT).state_ == EchoState::REPLIED);
 
                 if ((killed_ms != 0) && answered)
                 {
@@ -222,7 +228,7 @@ namespace cli::commands
             }
 
             const DriverStatus driver = GetDriverStatus(DriverId::WIFI);
-            NetworkStack::DhcpStatus after;
+            const network_stack::dhcp_status after = DhcpNow();
 
             //  The driver, link and lease are checked even when pings never came back, so a restart is judged apart
             //      from the frames.
@@ -240,7 +246,7 @@ namespace cli::commands
 
             session.Check((driver.process_id != 0) && (driver.process_id != killed), "the same driver is still running");
             session.Check(LinkUp(session), "the link isn't up");
-            session.Check(Leased(after) && (after.lease.address == before.lease.address), "wlan0 didn't keep its lease");
+            session.Check(Leased(after) && (after.lease_.ip_address_ == before.lease_.ip_address_), "wlan0 didn't keep its lease");
 
             if (recovered)
             {
@@ -254,17 +260,17 @@ namespace cli::commands
         using namespace wifi_test;
 
         const char *name = nullptr;
-        IPv4Address peer;
+        ipv4_address peer;
 
         //  An address is the host to ping, anything else the name to look up, in either order.
 
         for (const char *token = parser.NextToken(); token != nullptr; token = parser.NextToken())
         {
-            IPv4Address address;
+            const ipv4_address::parse_result address = ipv4_address::from_string(minstd::string_view(token));
 
-            if (IPv4Address::FromString(token, address) && peer.IsUnspecified() && !address.IsUnspecified())
+            if (address && peer.is_unspecified() && !address->is_unspecified())
             {
-                peer = address;
+                peer = *address;
             }
             else if (name == nullptr)
             {
@@ -279,19 +285,16 @@ namespace cli::commands
 
         context << "\ntest wifi: the joined network's link, DHCP, ping and DNS, then the driver killed mid-ping\n";
 
-        RingNetworkInterface *interface = GetWiFiInterface();
+        const RingNetworkInterfaceResult interface = GetWiFiInterface();
 
-        if (!WiFiPresent() || (interface == nullptr))
+        if (!WiFiPresent() || !interface)
         {
             context << "test wifi: no WiFi chip here\n";
             return;
         }
 
         Session session(context, *interface);
-        IPv4Address::ToStringBuffer address;
-        IPv4Address::ToStringBuffer gateway;
-        IPv4Address::ToStringBuffer dns;
-        NetworkStack::DhcpStatus lease;
+        network_stack::dhcp_status lease;
 
         name = (name != nullptr) ? name : DEFAULT_NAME;
 
@@ -312,32 +315,34 @@ namespace cli::commands
             context << minstd::format(session.buffer, "  link up on '{}' after {} ms\n", wanted.ssid, link_ms);
 
             const int64_t lease_ms = AwaitCondition([&]()
-                                                    { return Leased(lease); },
+                                                    {
+                                                        lease = DhcpNow();
+                                                        return Leased(lease); },
                                                     LEASE_WAIT_MS);
 
             if (session.Check(lease_ms >= 0, "no DHCP lease"))
             {
                 context << minstd::format(session.buffer, "  lease {}/{}, gateway {}, DNS {}, for {} s, after {} ms\n",
-                                          lease.lease.address.ToString(address), lease.lease.prefix_length,
-                                          lease.lease.gateway.ToString(gateway), lease.lease.dns_server.ToString(dns),
-                                          lease.lease.lease_seconds, lease_ms);
+                                          lease.lease_.ip_address_.to_string(), lease.lease_.prefix_length_,
+                                          lease.lease_.gateway_ip_address_.to_string(), lease.lease_.dns_server_ip_address_.to_string(),
+                                          lease.lease_.lease_seconds_, lease_ms);
 
-                if (session.Check(!lease.lease.gateway.IsUnspecified(), "the lease names no gateway"))
+                if (session.Check(!lease.lease_.gateway_ip_address_.is_unspecified(), "the lease names no gateway"))
                 {
                     //  Some routers answer no pings at all, so another host can stand in for the gateway.
 
-                    peer = peer.IsUnspecified() ? lease.lease.gateway : peer;
+                    peer = peer.is_unspecified() ? lease.lease_.gateway_ip_address_ : peer;
 
-                    if (CheckPings(session, peer, (peer == lease.lease.gateway) ? "ping gateway" : "ping") == 0)
+                    if (CheckPings(session, peer, (peer == lease.lease_.gateway_ip_address_) ? "ping gateway" : "ping") == 0)
                     {
                         context << minstd::format(session.buffer, "  {} answered no pings: if it never does, give `test wifi` the "
                                                                   "address of a host that does\n",
-                                                  peer.ToString(address));
+                                                  peer.to_string());
                     }
 
-                    const IPv4Address remote = CheckLookup(session, name);
+                    const ipv4_address remote = CheckLookup(session, name);
 
-                    if (!remote.IsUnspecified())
+                    if (!remote.is_unspecified())
                     {
                         CheckPings(session, remote, "ping", false);
                     }

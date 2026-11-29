@@ -21,6 +21,10 @@
 #define ICMP_HEADER         8
 #define ICMP_ECHO_REPLY     0
 #define ICMP_UNREACHABLE    3
+#define ICMP_CODE_PROTOCOL  2
+#define ICMP_CODE_PORT      3
+#define ICMP_REDIRECT       5
+#define ICMP_REDIRECT_HOST  1
 #define ICMP_ECHO_REQUEST   8
 #define PING_PAYLOAD        32
 #define LOCAL_NETWORK       0x0A000200U     /* 10.0.2.0/24 */
@@ -65,6 +69,9 @@ typedef struct TestNic
     uint32_t ping_target;
     uint32_t lease_seconds;
     uint32_t naks_remaining;
+    uint32_t fragment_remaining;
+    uint32_t refuse_remaining;
+    uint32_t redirect_remaining;
     uint16_t ip_identification;
     TestNicReply counters;
 } TestNic;
@@ -73,6 +80,7 @@ typedef struct TestNic
 
 static const uint8_t NIC_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 0x00, 0x01};
 static const uint8_t PEER_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 0x00, 0x02};
+static const uint8_t ROUTER_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 0x00, 0x03};
 static const uint8_t BROADCAST_MAC[PACKET_RING_MAC_LENGTH] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 static void Copy(uint8_t *to, const volatile uint8_t *from, uint32_t length)
@@ -315,6 +323,16 @@ static void HandleArp(TestNic *nic, const uint8_t *frame, uint32_t length)
         Deliver(nic, reply, ArpFrame(reply, 2, arp + 8, arp + 8, sender));
         nic->counters.arp_answered++;
     }
+    else if ((operation == 1) && (target == TEST_NIC_ROUTER_ADDRESS))
+    {
+        const uint32_t reply_length = ArpFrame(reply, 2, arp + 8, arp + 8, sender);
+
+        Copy(reply + PACKET_RING_MAC_LENGTH, ROUTER_MAC, PACKET_RING_MAC_LENGTH);
+        Copy(reply + ETHERNET_HEADER + 8, ROUTER_MAC, PACKET_RING_MAC_LENGTH);
+        Store32(reply + ETHERNET_HEADER + 14, TEST_NIC_ROUTER_ADDRESS);
+        Deliver(nic, reply, reply_length);
+        nic->counters.arp_answered++;
+    }
     else if ((operation == 2) && nic->ping_pending && (sender == nic->ping_target))
     {
         SendPings(nic);
@@ -326,6 +344,25 @@ static void HandleArp(TestNic *nic, const uint8_t *frame, uint32_t length)
 }
 
 //  An echo request the kernel sent: answered as the host it was for, or with host unreachable from the gateway.
+
+//  As a gateway that knows a better one for the destination of the datagram in 'frame'.
+
+static void SendRedirect(TestNic *nic, const uint8_t *frame, uint32_t source)
+{
+    uint8_t answer[128];
+    uint8_t *icmp = answer + ETHERNET_HEADER + IP_HEADER;
+    const uint32_t quoted = IP_HEADER + ICMP_HEADER;
+
+    EthernetHeader(answer, frame + PACKET_RING_MAC_LENGTH, PEER_MAC, ETHERTYPE_IPV4);
+    icmp[0] = ICMP_REDIRECT;
+    icmp[1] = ICMP_REDIRECT_HOST;
+    Store16(icmp + 2, 0);
+    Store32(icmp + 4, TEST_NIC_ROUTER_ADDRESS);
+    Copy(icmp + ICMP_HEADER, frame + ETHERNET_HEADER, quoted);
+    Store16(icmp + 2, Checksum(icmp, ICMP_HEADER + quoted));
+    IPHeader(nic, answer + ETHERNET_HEADER, 1, TEST_NIC_PEER_ADDRESS, source, ICMP_HEADER + quoted);
+    Deliver(nic, answer, ETHERNET_HEADER + IP_HEADER + ICMP_HEADER + quoted);
+}
 
 static void AnswerEcho(TestNic *nic, const uint8_t *frame, uint32_t length, uint32_t source, uint32_t destination)
 {
@@ -352,6 +389,12 @@ static void AnswerEcho(TestNic *nic, const uint8_t *frame, uint32_t length, uint
     {
         nic->counters.frames_ignored++;
         return;
+    }
+
+    if ((nic->redirect_remaining > 0) && ((destination & LOCAL_MASK) != LOCAL_NETWORK))
+    {
+        nic->redirect_remaining--;
+        SendRedirect(nic, frame, source);
     }
 
     const uint32_t icmp_length = Load16(frame + ETHERNET_HEADER + 2) - IP_HEADER;
@@ -385,10 +428,45 @@ static void HandleIcmp(TestNic *nic, const uint8_t *frame, uint32_t length, uint
     {
         nic->counters.ping_replies++;
     }
+    else if ((icmp[0] == ICMP_UNREACHABLE) && (icmp[1] == ICMP_CODE_PORT) && (destination == TEST_NIC_PEER_ADDRESS))
+    {
+        nic->counters.port_unreachables++;
+    }
+    else if ((icmp[0] == ICMP_UNREACHABLE) && (icmp[1] == ICMP_CODE_PROTOCOL) && (destination == TEST_NIC_PEER_ADDRESS))
+    {
+        nic->counters.protocol_unreachables++;
+    }
     else
     {
         nic->counters.frames_ignored++;
     }
+}
+
+//  'data_length' bytes at 'offset' of what the IPv4 packet in 'whole' carries, as a fragment of it.
+
+static void DeliverFragment(TestNic *nic, const uint8_t *whole, uint32_t offset, uint32_t data_length, int more)
+{
+    uint32_t length = ETHERNET_HEADER + IP_HEADER + data_length;
+
+    length = (length < 60) ? 60 : length;
+
+    if (!ReceiveRingHasRoom(nic))
+    {
+        nic->counters.frames_dropped++;
+        return;
+    }
+
+    uint8_t *fragment = NextReceiveFrame(nic, length);
+    uint8_t *ip = fragment + ETHERNET_HEADER;
+
+    Zero(fragment, length);
+    Copy(fragment, whole, ETHERNET_HEADER + IP_HEADER);
+    Copy(ip + IP_HEADER, whole + ETHERNET_HEADER + IP_HEADER + offset, data_length);
+    Store16(ip + 2, IP_HEADER + data_length);
+    Store16(ip + 6, (more ? 0x2000 : 0) | (offset / 8));
+    Store16(ip + 10, 0);
+    Store16(ip + 10, Checksum(ip, IP_HEADER));
+    PublishReceived(nic);
 }
 
 //  A datagram from the peer to the kernel at 'destination_mac'.
@@ -417,6 +495,16 @@ static void SendUdp(TestNic *nic, const uint8_t *destination_mac, uint32_t desti
 
     Store16(udp + 6, (checksum == 0) ? 0xFFFF : checksum);
     IPHeader(nic, frame + ETHERNET_HEADER, IP_PROTOCOL_UDP, TEST_NIC_PEER_ADDRESS, destination, udp_length);
+
+    if ((nic->fragment_remaining > 0) && (udp_length > 16))
+    {
+        const uint32_t first = (udp_length / 2) & ~7U;
+
+        nic->fragment_remaining--;
+        DeliverFragment(nic, frame, first, udp_length - first, 0);
+        DeliverFragment(nic, frame, 0, first, 1);
+        return;
+    }
 
     if (length < 60)
     {
@@ -507,8 +595,12 @@ static void Dhcp(TestNic *nic, const uint8_t *frame, const uint8_t *message, uin
             return;
         }
 
+        /*  Selecting names this server; renewing and rebinding carry the address in ciaddr; INIT-REBOOT asks for it
+            from no address, naming no server.  */
+
         if ((nic->naks_remaining == 0) && (((server == TEST_NIC_PEER_ADDRESS) && (requested == TEST_NIC_LEASE_ADDRESS)) ||
-                                           ((server == 0) && (client_address == TEST_NIC_LEASE_ADDRESS))))
+                                           ((server == 0) && (client_address == TEST_NIC_LEASE_ADDRESS)) ||
+                                           ((server == 0) && (client_address == 0) && (requested == TEST_NIC_LEASE_ADDRESS))))
         {
             reply_type = DHCP_ACK;
             nic->counters.dhcp_acks++;
@@ -666,6 +758,24 @@ static void Dns(TestNic *nic, const uint8_t *frame, uint32_t source, uint32_t po
     nic->counters.dns_answered++;
 }
 
+//  The UDP datagram in 'frame' isn't served.
+
+static void SendPortUnreachable(TestNic *nic, const uint8_t *frame, uint32_t source)
+{
+    uint8_t answer[128];
+    uint8_t *icmp = answer + ETHERNET_HEADER + IP_HEADER;
+    const uint32_t quoted = IP_HEADER + UDP_HEADER;
+
+    EthernetHeader(answer, frame + PACKET_RING_MAC_LENGTH, PEER_MAC, ETHERTYPE_IPV4);
+    icmp[0] = ICMP_UNREACHABLE;
+    icmp[1] = ICMP_CODE_PORT;
+    Zero(icmp + 2, 6);
+    Copy(icmp + ICMP_HEADER, frame + ETHERNET_HEADER, quoted);
+    Store16(icmp + 2, Checksum(icmp, ICMP_HEADER + quoted));
+    IPHeader(nic, answer + ETHERNET_HEADER, 1, TEST_NIC_PEER_ADDRESS, source, ICMP_HEADER + quoted);
+    Deliver(nic, answer, ETHERNET_HEADER + IP_HEADER + ICMP_HEADER + quoted);
+}
+
 static void HandleUdp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32_t source, uint32_t destination)
 {
     const uint8_t *udp = frame + ETHERNET_HEADER + IP_HEADER;
@@ -693,6 +803,12 @@ static void HandleUdp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     if ((destination_port == DHCP_SERVER_PORT) && (source_port == DHCP_CLIENT_PORT))
     {
         Dhcp(nic, frame, payload, payload_length);
+    }
+    else if ((nic->refuse_remaining > 0) && (destination == TEST_NIC_PEER_ADDRESS) &&
+             ((destination_port == DNS_PORT) || (destination_port == TEST_NIC_ECHO_PORT)))
+    {
+        nic->refuse_remaining--;
+        SendPortUnreachable(nic, frame, source);
     }
     else if ((destination == TEST_NIC_PEER_ADDRESS) && (destination_port == DNS_PORT))
     {
@@ -731,6 +847,14 @@ static void HandleIPv4(TestNic *nic, const uint8_t *frame, uint32_t length)
 
     const uint32_t source = Load32(ip + 12);
     const uint32_t destination = Load32(ip + 16);
+    uint32_t matching = 0;
+
+    for (uint32_t i = 0; i < PACKET_RING_MAC_LENGTH; i++)
+    {
+        matching += (frame[i] == ROUTER_MAC[i]) ? 1 : 0;
+    }
+
+    nic->counters.frames_via_router += (matching == PACKET_RING_MAC_LENGTH) ? 1 : 0;
 
     switch (ip[9])
     {
@@ -878,7 +1002,8 @@ static void SendHostile(TestNic *nic, uint32_t target)
     Deliver(nic, frame, ETHERNET_HEADER + 10);
 
     length = EchoFrame(nic, frame, ICMP_ECHO_REQUEST, TEST_NIC_PEER_ADDRESS, target, 6);
-    ip[6] = 0x20; /* more fragments */
+    Store16(ip + 2, IP_HEADER + ICMP_HEADER + PING_PAYLOAD - 1);
+    ip[6] = 0x20; /* more fragments, in a length that isn't a multiple of 8 */
     REDO_IP_CHECKSUM();
     Deliver(nic, frame, length);
 
@@ -998,6 +1123,26 @@ static void Serve(TestNic *nic)
         nic->naks_remaining = request.count;
         break;
 
+    case TEST_NIC_REQUEST_FRAGMENT:
+        nic->fragment_remaining = request.count;
+        break;
+
+    case TEST_NIC_REQUEST_REFUSE:
+        nic->refuse_remaining = request.count;
+        break;
+
+    case TEST_NIC_REQUEST_REDIRECT:
+        nic->redirect_remaining = request.count;
+        break;
+
+    case TEST_NIC_REQUEST_SEND_UDP:
+    {
+        const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+
+        SendUdp(nic, NIC_MAC, request.address, TEST_NIC_ECHO_PORT, request.length, payload, sizeof(payload));
+        break;
+    }
+
     default:
         result = -1;
         break;
@@ -1014,7 +1159,10 @@ int main(unsigned long arg)
 {
     (void)arg;
 
-    TestNic nic = {0};
+    //  Static: GCC 13 zero-fills a stack struct this size with 16-byte stores at an 8-byte-aligned address, which
+    //      fault under strict alignment.
+
+    static TestNic nic;
     uint64_t page;
     uint64_t data_size;
 
