@@ -23,8 +23,7 @@ BUILD_ROOT := build
 IMAGE_DIR  := image
 
 #  Sources shared with the kernel tree.  Assembled into both binaries from one file so the
-#  board-specific logic cannot drift between the kernel and the monitor.  Phase 2 adds
-#  identify_board_type.S; Phase 3 adds setup_physical_timer.S and configure_gic.S.
+#  board-specific logic cannot drift between the kernel and the monitor.
 SHARED_SRC_ROOT := ../kernel/src/asm
 SHARED_ASM_SRC  := $(SHARED_SRC_ROOT)/identify_board_type.S
 

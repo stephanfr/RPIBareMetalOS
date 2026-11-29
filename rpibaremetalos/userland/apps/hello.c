@@ -11,15 +11,15 @@
 //      case    = arg & 0xFF
 //      payload = arg >> 8
 //
-//  Case numbering follows the plan's labels:
+//  Cases:
 //
-//      0  -> plan case 0    the positive case: it just prints
-//      1  -> plan case 1    read the kernel linear map        -> permission fault (EL1-only)
-//      2  -> plan case 1b   read 0x80000, the kernel image PA -> translation fault: nothing
+//      0  -> the positive case: it just prints
+//      1  -> read the kernel linear map        -> permission fault (EL1-only)
+//      2  -> read 0x80000, the kernel image PA -> translation fault: nothing
 //                                is mapped there in a task's TTBR0
-//      3  -> plan case 2    write user text                   -> permission fault (RO)
-//      4  -> plan case 3    execute from the stack            -> permission fault (UXN)
-//      5  -> plan case 4    per-task heap isolation           -> must print "isolated"
+//      3  -> write user text                   -> permission fault (RO)
+//      4  -> execute from the stack            -> permission fault (UXN)
+//      5  -> per-task heap isolation           -> must print "isolated"
 //      ...
 //      12 -> user statistics: sets the four below, then waits for the kernel to zero the gauge (a service)
 //      13 -> the statistics system calls, run while a case 12 process (payload: its process id) waits (a service)

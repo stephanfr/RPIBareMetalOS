@@ -29,12 +29,8 @@
 //      kernel stack.
 #define MONITOR_STACK_SIZE 4096
 
-//  SCR_EL3.  Mirrors the kernel's SCR_VAL (start.S:12-18) with ONE deliberate difference:
-//      SCR_SMD is NOT set, so SMC from a lower EL traps to our vectors instead of raising
-//      Undefined.  The kernel cleared SMD only for RPi5 (start.S:168-174); the monitor
-//      clears it on every board.
-//  After Phase 1 the kernel stops writing SCR_EL3 entirely, so this is the single owner of
-//      the value and there is nothing left to drift against.
+//  SCR_EL3.  SCR_SMD is deliberately NOT set, on any board, so SMC from a lower EL traps to
+//      our vectors instead of raising Undefined.
 
 #ifndef BIT
 #define BIT(x) (1 << (x))

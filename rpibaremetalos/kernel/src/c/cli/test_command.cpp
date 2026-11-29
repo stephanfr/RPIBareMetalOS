@@ -1268,7 +1268,7 @@ namespace cli::commands
             }
         }
 
-        //  Step 2.6 -- load hello.bin into a scratch space and confirm the two-region map.
+        //  Load hello.bin into a scratch space and confirm the two-region map.
         //      A fresh space, because the one above already has USER_IMAGE_BASE occupied.
 
         AddressSpace *load_space = dynamic_new<AddressSpace>().release();
