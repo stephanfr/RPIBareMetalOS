@@ -433,7 +433,7 @@ use_page_tables_on_secondary_core:
 
     bl      EnableMMUTables
 
-    //  Same transition as core 0 (Step 1.3b): rebase the stack, jump high, re-derive
+    //  Same transition as core 0: rebase the stack, jump high, re-derive
     //      VBAR and the two table-base registers.
 
     ldr     x9, =S_KERNEL_VA_BASE

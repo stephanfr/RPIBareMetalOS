@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  VM 1's stage-2 at EL2 (STAGE2_EL0_DRIVERS_PLAN.md part A): the pool donation, the per-core enable, and the abort
+//  VM 1's stage-2 at EL2: the pool donation, the per-core enable, and the abort
 //      injected back into EL1 when VM 1 touches something stage-2 doesn't map.  The tables are built once, by core 0,
 //      before any core enables them, and never change after that.
 

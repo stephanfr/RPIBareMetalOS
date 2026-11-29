@@ -33,7 +33,7 @@ BUILD_DIRS := $(BUILD_ROOT)/asm $(BUILD_ROOT)/c $(IMAGE_DIR)
 HYP_EXTRA_FLAGS ?=
 
 #  Live update with stage-2 on takes unsigned images only when this is 1.  Every build sets it until signed images
-#      exist (STAGE2_EL0_DRIVERS_PLAN.md D7, part D); a build that must not be replaceable passes 0.
+#      exist; a build that must not be replaceable passes 0.
 HYP_ALLOW_UNSIGNED_UPDATE ?= 1
 
 #  Separate from HYP_EXTRA_FLAGS, which a command-line assignment replaces whole.

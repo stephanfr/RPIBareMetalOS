@@ -1,7 +1,6 @@
 # Hypervisor Coding Guide
 
-Rules for code under `rpibaremetalos/hypervisor/`, in addition to the repository's `AGENTS.md`.  The design is in
-`HYPERVISOR_PLAN.md` at the repository root.
+Rules for code under `rpibaremetalos/hypervisor/`, in addition to the repository's `AGENTS.md`.
 
 The hypervisor runs at EL2 on an identity map, is linked at a fixed physical address (`HYPERVISOR_LOAD_ADDRESS`), and
 is built and updated separately from the kernel.  The only things the two share are `include/hypervisor_config.h`
@@ -81,7 +80,7 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
 - **The console UART after boot.**  EL2 initializes the PL011 only on a cold install, on core 0, before the kernel's
   driver exists.  After that it only transmits (`FR` polling, `DR` writes).  The kernel owns `IMSC`, `ICR` and the
   RX FIFO, and on the Pi 5 RP1's MSI-X setup.
-- **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them (`HYPERVISOR_PLAN.md` §3.6);
+- **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them;
   only the stage-2 fault path does, to inject an abort or to step past an emulated access, and it puts back
   `PAR_EL1` after the `AT` that finds a permission fault's IPA (`HPFAR_EL2` is UNKNOWN for those).
 - **The VideoCore mailbox, once stage-2 is on.**  `MAILBOX_CALL` sends one message at a time per core, through that
@@ -94,8 +93,6 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   it runs a task there; a cold install clears it.
 
 ## Stage-2
-
-The plan is `STAGE2_EL0_DRIVERS_PLAN.md` at the repository root.
 
 - **VM 1's tables live in the pool the kernel donates** (`MEMORY_DONATE`), which stage-2 unmaps.  Like the
   hypervisor's region, they are EL2-only: VM 1 never sees them.  The top of the pool holds one `MAILBOX_CALL` bounce

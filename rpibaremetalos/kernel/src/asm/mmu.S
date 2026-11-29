@@ -64,7 +64,7 @@
 					 (0b11LL << 12)  |  /* SH0=3 inner ... .. options 00 = Non-shareable, 01 = INVALID, 10 = Outer Shareable, 11 = Inner Shareable */\
 					 (0b01LL << 10)  |  /* ORGN0=1 write back .. options 00 = Non-cacheable, 01 = Write back cacheable, 10 = Write thru cacheable, 11 = Write Back Non-cacheable */\
 					 (0b01LL << 8)   |  /* IRGN0=1 write back .. options 00 = Non-cacheable, 01 = Write back cacheable, 10 = Write thru cacheable, 11 = Write Back Non-cacheable */\
-					 (1LL    << 36)  |  /* AS=1: 16-bit ASIDs in TTBR0[63:48], one per user address space (Phase 2) */\
+					 (1LL    << 36)  |  /* AS=1: 16-bit ASIDs in TTBR0[63:48], one per user address space */\
 					 (0b0LL  << 7)   |  /* EPD0=0: walks enabled.  TTBR0 is never zero -- kernel tasks get __empty_user_page_table */\
                      (25LL   << 0) ) 	/* T0SZ=25 (512G)  ... The region size is 2 POWER (64-T0SZ) bytes */
 				     

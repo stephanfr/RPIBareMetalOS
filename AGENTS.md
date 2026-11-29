@@ -200,7 +200,7 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
 
 The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds C with `-std=c17` and C++ with
 `-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
-`__asm__`.  `TOOLCHAIN_UPGRADE.md` records the move from GCC 13.3 and how to revert it.
+`__asm__`.
 
 ## Floating Point and SIMD
 

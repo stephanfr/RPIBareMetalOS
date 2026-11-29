@@ -20,7 +20,7 @@ namespace task
         UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK,
         UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK_STACK,
 
-        //  User binary loading (Step 2.6)
+        //  User binary loading
 
         USER_BINARY_NOT_FOUND,
         USER_BINARY_UNREADABLE,

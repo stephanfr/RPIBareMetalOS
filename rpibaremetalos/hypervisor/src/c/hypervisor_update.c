@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  Live update (HYPERVISOR_PLAN.md §6).  PREPARE stages and validates a new image, every other core parks in JOIN,
+//  Live update.  PREPARE stages and validates a new image, every other core parks in JOIN,
 //      and COMMIT, once they have all arrived, sends every core through the trampoline, which installs the new image.
 //
 //  EL2 reads the kernel's buffer uncached, so the kernel cleans it to the point of coherency before PREPARE.  Code
@@ -86,7 +86,7 @@ static int AllArrived(volatile HypervisorState *state, uint64_t mask)
 }
 
 //  Once stage-2 is on, an unsigned image would let VM 1 replace what protects EL2 from it: only a build that allows
-//      it takes one (STAGE2_EL0_DRIVERS_PLAN.md D7).  The source must then also be VM 1's own RAM.
+//      it takes one.  The source must then also be VM 1's own RAM.
 
 static int64_t Stage2SourceCheck(volatile HypervisorState *state, uint64_t source, uint64_t size)
 {

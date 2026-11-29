@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 //  The VideoCore mailbox at EL2: one property-channel exchange, and MAILBOX_CALL, which sends VM 1's messages once
-//      stage-2 has taken the mailbox registers away from it (STAGE2_EL0_DRIVERS_PLAN.md B2).
+//      stage-2 has taken the mailbox registers away from it.
 
 #include "hypervisor_internal.h"
 

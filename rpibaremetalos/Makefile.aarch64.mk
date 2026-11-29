@@ -273,7 +273,7 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 
 user: checkdirs $(USER_BIN) $(DRIVER_BINS)
 
-#  The user images linked into the kernel (kernel/src/asm/embedded_images.S, D8 in STAGE2_EL0_DRIVERS_PLAN.md).  .incbin
+#  The user images linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
 #      isn't in the assembler's dependency output, so the object names them here.
 
 EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)

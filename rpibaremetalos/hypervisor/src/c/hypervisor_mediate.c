@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  Trap-and-emulate for VM 1's mediated pages (STAGE2_EL0_DRIVERS_PLAN.md B1): the load or store that faulted is
+//  Trap-and-emulate for VM 1's mediated pages: the load or store that faulted is
 //      done here, by the page's device filter, and VM 1 resumes after it.
 
 #include "hypervisor_internal.h"
