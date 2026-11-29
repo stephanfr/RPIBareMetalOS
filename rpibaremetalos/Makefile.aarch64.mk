@@ -159,7 +159,7 @@ BOOT_ASM := $(addprefix $(SRC_ROOT)/asm/,start.S mmu.S get_boot_time_settings.S 
 check_boot_asm:
 	@if grep -nE 'ldr[[:space:]]+[xw][0-9]+,[[:space:]]*=(__|running_in_)' $(BOOT_ASM) \
 	    | grep -vE 'PHYSICAL-ENTRY-POINT|LINKER-CONSTANT' ; then \
-	    echo "ERROR: symbol-address literal load in the boot path.  Use adrp/adr (rule R2 in the address-space plan)."; \
+	    echo "ERROR: symbol-address literal load in the boot path.  Use adrp/adr (rule R2 in Makefile.aarch64.mk)."; \
 	    exit 1; \
 	fi
 
@@ -350,13 +350,14 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
 	$(LD) $(LDFLAGS) $(OBJ) $(LDLIBS) -g -T $(LINKER_SCRIPT) -o $(ELF)
 
-#  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.
+#  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.  abspath removes the '..'s without
+#      looking at the disk: lib/aarch64 doesn't exist until the library is first built.
 
 .PHONY: FORCE deps deps_clean
 FORCE:
 
 $(DEP_LIBS): FORCE
-	$(MAKE) -C $(@D)/../..
+	$(MAKE) -C $(abspath $(@D)/../..)
 
 deps: $(DEP_LIBS)
 

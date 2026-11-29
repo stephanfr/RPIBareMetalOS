@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOOLS: /opt
+  THIRD_PARTY: /opt
+  CPPUTEST_PATH: /opt/cpputest
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/stephanfr/aarch64-bare-metal-toolchain:15.2.rel1
+
+    steps:
+      #  Builds exactly the library commits recorded here.  The workflow's own token can't read a private submodule:
+      #  SUBMODULES_TOKEN is one that can, with read-only access.  It isn't kept for the later steps, which run code
+      #  from the pull request.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Install image tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mtools unzip
+
+      - name: Unpack the SD card image
+        run: unzip -q rpibaremetalos/resources/sd_compressed.zip -d rpibaremetalos/resources
+
+      #  Serial: a parallel build can compile before its output directories exist.
+      - name: Build the OS
+        run: make -C rpibaremetalos all
+
+      - name: Build the native libraries
+        run: |
+          for lib in minimalclib minimalstdio minimalstdlib fat32filesystem; do
+            make -C deps/$lib native || exit 1
+          done
+
+      - name: Build and run the unit tests
+        run: make -C rpibaremetalos test

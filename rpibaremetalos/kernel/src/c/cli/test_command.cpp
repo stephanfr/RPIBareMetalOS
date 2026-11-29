@@ -687,7 +687,7 @@ namespace cli::commands
         //  Check 1 -- usable RAM must be a real fraction of what is installed,
         //      not a small fixed ceiling regardless of board size. Direct
         //      regression guard for the "MemoryManager capped at ~1GB on every
-        //      board with a low GPU-addressable window" bug (see the port plan).
+        //      board with a low GPU-addressable window" bug.
         //      Half of installed RAM is a deliberately loose bound -- comfortably
         //      passes on a correctly working board, while still catching a full
         //      regression on anything with more than ~2GB installed.
@@ -4350,7 +4350,7 @@ namespace cli::commands
         }
 
         //  The SD controller is mediated: its registers past 0xFF are refused, and its driver moves each block through
-        //      the data port with one sc_DeviceTransfer.  Times raw block reads, below the filesystem's cache, so the cost can be weighed (plan D4).
+        //      the data port with one sc_DeviceTransfer.  Times raw block reads, below the filesystem's cache, so the cost can be weighed.
 
         constexpr uint32_t SD_READ_BLOCKS = 2048;
         constexpr uint32_t SD_READ_CHUNK_BLOCKS = 64;
@@ -4414,7 +4414,7 @@ namespace cli::commands
             return failures;
         }
 
-        //  Stage-2 maps only the device pages the kernel uses (plan B4).  A DMA engine's page is blocked: a read
+        //  Stage-2 maps only the device pages the kernel uses.  A DMA engine's page is blocked: a read
         //      faults, or in audit mode passes through with a "HYP S2 AUDIT" line.  On the Pi 5 the PCIe root complex is
         //      read-only once locked down.
 

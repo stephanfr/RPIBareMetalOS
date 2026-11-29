@@ -79,7 +79,7 @@ $(MINIMALTCPIP_NATIVE_LIB): FORCE
 
 $(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB)
 	$(LD) $(OBJ) $(TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -o $(TEST_EXE)
-	-./$(TEST_EXE)
+	./$(TEST_EXE)
 
 
 define make-c-goal
