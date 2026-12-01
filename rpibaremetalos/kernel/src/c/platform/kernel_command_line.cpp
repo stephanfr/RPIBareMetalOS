@@ -100,7 +100,7 @@ HostType KernelCommandLine::Host()
     return HostType::RPI_HARDWARE; //  not reached
 }
 
-bool KernelCommandLine::BoardMACAddress(mac_address &out_mac)
+bool KernelCommandLine::BoardMACAddress(minimaltcpip::mac_address &out_mac)
 {
     minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> mac_setting;
 
@@ -109,7 +109,7 @@ bool KernelCommandLine::BoardMACAddress(mac_address &out_mac)
         return false;
     }
 
-    const mac_address::parse_result parsed = mac_address::from_string(mac_setting);
+    const minimaltcpip::mac_address::parse_result parsed = minimaltcpip::mac_address::from_string(mac_setting);
 
     if (!parsed)
     {

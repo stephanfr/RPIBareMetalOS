@@ -20,6 +20,12 @@
 
 namespace
 {
+    using minimaltcpip::arp_cache;
+    using minimaltcpip::byte_view;
+    using minimaltcpip::ipv4_address;
+    using minimaltcpip::network_activity_listener;
+    using minimaltcpip::network_interface;
+    using minimaltcpip::network_stack;
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;

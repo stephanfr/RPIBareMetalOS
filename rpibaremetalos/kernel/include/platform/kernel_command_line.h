@@ -9,7 +9,7 @@
 #include <array>
 #include <fixed_string>
 
-#include "net/mac_address.h"
+#include <minimaltcpip.h>
 
 
 typedef enum class HostType : uint32_t
@@ -55,7 +55,7 @@ public:
     static bool VideocoreMemoryBase(uint32_t &value);                           //  Added by firmware
     static bool VideocoreMemorySize(uint32_t &value);                           //  Added by firmware
 
-    static bool BoardMACAddress(mac_address &out_mac);                           //  Added by firmware
+    static bool BoardMACAddress(minimaltcpip::mac_address &out_mac);             //  Added by firmware
 
     //  Where QEMU's generic loader put a device tree, since QEMU can't pass one to the supervisor (firmware_device_tree.h)
 

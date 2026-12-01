@@ -11,10 +11,7 @@
 #include <result>
 #include <string_view>
 
-#include "net/arp.h"
-#include "net/ipv4_address.h"
-#include "net/net_bytes.h"
-#include "net/network_stack.h"
+#include <minimaltcpip.h>
 
 class RingNetworkInterface;
 
@@ -39,7 +36,7 @@ typedef enum class NetworkResult : uint32_t
 
 //  Interfaces are registered at boot and kept for good, so a reference to one stays valid.
 
-using NetworkInterfaceResult = minstd::reference_result<NetworkResult, network_interface>;
+using NetworkInterfaceResult = minstd::reference_result<NetworkResult, minimaltcpip::network_interface>;
 using RingNetworkInterfaceResult = minstd::reference_result<NetworkResult, RingNetworkInterface>;
 
 //  The test NIC's interface: its driver runs only while `test net` wants it.
@@ -57,7 +54,7 @@ RingNetworkInterfaceResult GetWiFiInterface();
 
 //  At most network_stack_limits::MAX_NETWORK_INTERFACES.
 
-bool RegisterNetworkInterface(network_interface &interface);
+bool RegisterNetworkInterface(minimaltcpip::network_interface &interface);
 uint32_t NetworkInterfaceCount();
 NetworkInterfaceResult GetNetworkInterface(uint32_t index);
 NetworkInterfaceResult FindNetworkInterface(minstd::string_view name);
@@ -65,7 +62,7 @@ NetworkInterfaceResult FindNetworkInterface(minstd::string_view name);
 //  The address is used once ARP finds no other host on it, within address_claim::MAX_CHECK_MS; GetAddressStatus()
 //      tells when.  Reconfiguring an interface empties its ARP cache and stops its DHCP client.
 
-NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_stack::configuration &configuration);
+NetworkResult ConfigureNetworkInterface(minstd::string_view name, const minimaltcpip::network_stack::configuration &configuration);
 
 //  Configures the interface by DHCP: bound at once with no address, which the lease then sets.
 
@@ -79,9 +76,9 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name);
 //  Each of these fails with NOT_CONFIGURED for an interface that isn't bound.  An interface waiting for its first
 //      lease reads as configured, with an unspecified address.
 
-using ConfigurationResult = minstd::value_result<NetworkResult, network_stack::configuration>;
-using DhcpStatusResult = minstd::value_result<NetworkResult, network_stack::dhcp_status>;
-using AddressStatusResult = minstd::value_result<NetworkResult, network_stack::address_state>;
+using ConfigurationResult = minstd::value_result<NetworkResult, minimaltcpip::network_stack::configuration>;
+using DhcpStatusResult = minstd::value_result<NetworkResult, minimaltcpip::network_stack::dhcp_status>;
+using AddressStatusResult = minstd::value_result<NetworkResult, minimaltcpip::network_stack::address_state>;
 
 ConfigurationResult GetNetworkInterfaceConfiguration(minstd::string_view name);
 DhcpStatusResult GetDhcpStatus(minstd::string_view name);
@@ -91,7 +88,7 @@ AddressStatusResult GetAddressStatus(minstd::string_view name);
 
 struct Neighbours
 {
-    arp_cache::entry entries_[arp_cache::ENTRIES];
+    minimaltcpip::arp_cache::entry entries_[minimaltcpip::arp_cache::ENTRIES];
     uint32_t count_ = 0;
 };
 
@@ -99,12 +96,12 @@ using NeighboursResult = minstd::value_result<NetworkResult, Neighbours>;
 
 NeighboursResult GetNeighbours(minstd::string_view name);
 
-uint64_t GetNetworkCounter(network_stack::counter counter);
+uint64_t GetNetworkCounter(minimaltcpip::network_stack::counter counter);
 
 struct PingResult
 {
-    network_stack::echo_state state_;      //  WAITING: timed out; FREE: too many pings at once
-    ipv4_address responder_;
+    minimaltcpip::network_stack::echo_state state_;      //  WAITING: timed out; FREE: too many pings at once
+    minimaltcpip::ipv4_address responder_;
     uint8_t error_type_;
     uint8_t error_code_;
     uint64_t round_trip_us_;
@@ -112,12 +109,12 @@ struct PingResult
 
 //  One echo request, waiting for its answer up to 'timeout'.  Any task.
 
-PingResult Ping(ipv4_address destination, uint16_t sequence, size_t payload_length, minstd::chrono::milliseconds timeout);
+PingResult Ping(minimaltcpip::ipv4_address destination, uint16_t sequence, size_t payload_length, minstd::chrono::milliseconds timeout);
 
 //  A name to an address, through the cache or the DNS server, waiting up to 'timeout'.  WAITING: timed out here;
 //      FREE: too many lookups at once.  Any task.
 
-network_stack::lookup_status Resolve(minstd::string_view name, minstd::chrono::milliseconds timeout);
+minimaltcpip::network_stack::lookup_status Resolve(minstd::string_view name, minstd::chrono::milliseconds timeout);
 
 typedef enum class UdpResultCode : uint32_t
 {
@@ -130,13 +127,13 @@ typedef enum class UdpResultCode : uint32_t
     UNREACHABLE,     //  an ICMP error came back about it
 } UdpResultCode;
 
-using UdpPayload = byte_buffer<network_stack::MAX_UDP_PAYLOAD>;
+using UdpPayload = minimaltcpip::byte_buffer<minimaltcpip::network_stack::MAX_UDP_PAYLOAD>;
 using UdpReplyResult = minstd::value_result<UdpResultCode, UdpPayload>;
 
 //  One datagram to 'destination':'port' from an ephemeral port, then the payload of the first datagram back from
 //      there, or an ICMP error about it.  Any task.
 
-UdpReplyResult UdpExchange(ipv4_address destination, uint16_t port, byte_view request, minstd::chrono::milliseconds timeout);
+UdpReplyResult UdpExchange(minimaltcpip::ipv4_address destination, uint16_t port, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout);
 
 struct UdpBlastResult
 {
@@ -150,7 +147,7 @@ struct UdpBlastResult
 //      measuring throughput.  The next hop is resolved first, so a host that answers no pings delays the start by
 //      the ARP hold time.  Any task.
 
-UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, minstd::chrono::milliseconds duration);
+UdpBlastResult UdpBlast(minimaltcpip::ipv4_address destination, uint16_t port, size_t length, minstd::chrono::milliseconds duration);
 
 minstd::string_view ToString(NetworkResult result);
 minstd::string_view ToString(UdpResultCode result);

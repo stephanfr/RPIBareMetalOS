@@ -7,6 +7,8 @@
 #include <format>
 #include <string.h>
 
+#include <minimaltcpip.h>
+
 #include "devices/wifi_chip.h"
 #include "devices/wifi_join.h"
 #include "devices/wifi_proxy.h"
@@ -16,7 +18,6 @@
 #include "task/task_impl.h"
 #include "task/tasks.h"
 #include "uapi/wifi.h"
-#include "net/mac_address.h"
 
 namespace cli::commands
 {
@@ -24,6 +25,7 @@ namespace cli::commands
 
     namespace
     {
+        using minimaltcpip::mac_address;
         using minstd::chrono::milliseconds;
 
         constexpr milliseconds CALL_TIMEOUT(2000);

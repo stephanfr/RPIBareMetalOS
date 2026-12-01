@@ -8,6 +8,8 @@
 #include <buffer>
 #include <string.h>
 
+#include <minimaltcpip.h>
+
 #include "devices/log.h"
 #include "devices/physical_timer.h"
 #include "devices/wifi_chip.h"
@@ -24,10 +26,11 @@
 #include "task/task_impl.h"
 #include "task/tasks.h"
 #include "uapi/wifi.h"
-#include "net/mac_address.h"
 
 namespace
 {
+    using minimaltcpip::dhcp_client;
+    using minimaltcpip::mac_address;
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;

@@ -7,12 +7,10 @@
 #include <format>
 #include <string.h>
 
+#include <minimaltcpip.h>
+
 #include "devices/physical_timer.h"
-#include "net/icmp.h"
-#include "net/ipv4.h"
-#include "net/net_bytes.h"
 #include "net/network.h"
-#include "net/udp.h"
 #include "task/tasks.h"
 
 namespace cli::commands
@@ -23,6 +21,23 @@ namespace cli::commands
 
     namespace
     {
+        using minimaltcpip::arp_cache;
+        using minimaltcpip::arp_packet;
+        using minimaltcpip::byte_buffer;
+        using minimaltcpip::byte_view;
+        using minimaltcpip::dhcp_client;
+        using minimaltcpip::dhcp_message;
+        using minimaltcpip::dns_name;
+        using minimaltcpip::ethernet_frame;
+        using minimaltcpip::ethernet_header;
+        using minimaltcpip::frame_trace;
+        using minimaltcpip::icmp_message;
+        using minimaltcpip::interface_counters;
+        using minimaltcpip::ipv4_address;
+        using minimaltcpip::ipv4_header;
+        using minimaltcpip::network_interface;
+        using minimaltcpip::network_stack;
+        using minimaltcpip::udp_datagram;
         using minstd::chrono::microseconds;
         using minstd::chrono::milliseconds;
 

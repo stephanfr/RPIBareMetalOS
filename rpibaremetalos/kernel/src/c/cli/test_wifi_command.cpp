@@ -20,6 +20,9 @@ namespace cli::commands
 
     namespace wifi_test
     {
+        using minimaltcpip::dhcp_client;
+        using minimaltcpip::ipv4_address;
+        using minimaltcpip::network_stack;
         using minstd::chrono::milliseconds;
         using EchoState = network_stack::echo_state;
         using State = dhcp_client::client_state;

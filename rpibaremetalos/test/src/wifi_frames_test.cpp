@@ -15,6 +15,9 @@
 
 namespace
 {
+    using minimaltcpip::byte_view;
+    using minimaltcpip::ethernet_frame;
+
     alignas(64) uint8_t area[PACKET_RING_DATA_SIZE];
 
     void Fill(uint8_t *frame, uint32_t length, uint32_t seed)

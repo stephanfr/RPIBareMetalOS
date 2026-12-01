@@ -6,7 +6,7 @@
 
 #include "platform/gpu_mailbox.h"
 
-#include "net/mac_address.h"
+#include <minimaltcpip.h>
 
 //
 //  Defining GPUMailbox Messages:
@@ -102,9 +102,9 @@ public:
         return "GetBoardMACAddressTag";
     }
 
-    mac_address GetBoardMACAddress() const
+    minimaltcpip::mac_address GetBoardMACAddress() const
     {
-        return mac_address(GetResponse().mac_address_);
+        return minimaltcpip::mac_address(GetResponse().mac_address_);
     }
 };
 

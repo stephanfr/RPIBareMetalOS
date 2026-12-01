@@ -8,11 +8,12 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "net/ethernet.h"
+#include <minimaltcpip.h>
+
 #include "uapi/packet_ring.h"
 
 static_assert((PACKET_RING_SLOTS & (PACKET_RING_SLOTS - 1)) == 0, "the slot count is a power of two");
-static_assert(ethernet_frame::CAPACITY >= PACKET_RING_MAX_FRAME, "any frame in a slot fits an ethernet_frame");
+static_assert(minimaltcpip::ethernet_frame::CAPACITY >= PACKET_RING_MAX_FRAME, "any frame in a slot fits an ethernet_frame");
 static_assert(PACKET_RING_FRAME_OFFSET + PACKET_RING_MAX_FRAME <= PACKET_RING_SLOT_SIZE, "a frame fits its slot");
 static_assert(PACKET_RING_DATA_SIZE <= CHANNEL_DATA_MAX, "the rings fit a channel's data area");
 
@@ -59,7 +60,7 @@ public:
         }
     }
 
-    Result Transmit(const ethernet_frame &frame)
+    Result Transmit(const minimaltcpip::ethernet_frame &frame)
     {
         const size_t length = frame.length();
 
@@ -92,7 +93,7 @@ public:
         return Result::SUCCESS;
     }
 
-    Result Receive(ethernet_frame &frame)
+    Result Receive(minimaltcpip::ethernet_frame &frame)
     {
         const uint32_t waiting = __atomic_load_n(Index(PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - rx_tail_;
 
@@ -114,7 +115,7 @@ public:
             return Result::PROTOCOL_ERROR;
         }
 
-        frame = ethernet_frame(byte_view(slot + PACKET_RING_FRAME_OFFSET, slot_length));
+        frame = minimaltcpip::ethernet_frame(minimaltcpip::byte_view(slot + PACKET_RING_FRAME_OFFSET, slot_length));
 
         rx_tail_++;
         __atomic_store_n(Index(PACKET_RING_RX_TAIL_OFFSET), rx_tail_, __ATOMIC_RELEASE);

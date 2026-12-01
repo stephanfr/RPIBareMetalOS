@@ -8,7 +8,8 @@
 #include <memory_resource>
 #include <string_view>
 
-#include "net/network_interface.h"
+#include <minimaltcpip.h>
+
 #include "net/packet_ring.h"
 #include "services/driver_manager.h"
 #include "synchronization.h"
@@ -21,7 +22,7 @@
 //      that breaks the ring protocol is restarted, and counted in net.protocol_errors.  Each frame received is
 //      allocated from 'frame_resource' and freed there when its caller lets it go.
 
-class RingNetworkInterface : public network_interface, public task::ChannelListener
+class RingNetworkInterface : public minimaltcpip::network_interface, public task::ChannelListener
 {
 public:
     RingNetworkInterface(minstd::string_view name, ChannelId channel, DriverId driver, minstd::pmr::memory_resource &frame_resource);
@@ -36,17 +37,17 @@ public:
         return name_;
     }
 
-    mac_address address() const override;
+    minimaltcpip::mac_address address() const override;
     uint32_t mtu() const override;
     bool link_up() const override;
     uint32_t link_ups() const override;
 
-    transmit_result transmit(const ethernet_frame &frame) override;
+    transmit_result transmit(const minimaltcpip::ethernet_frame &frame) override;
     receive_result receive() override;
     bool wait_for_activity(minstd::chrono::microseconds timeout) override;
-    void set_activity_listener(network_activity_listener &listener) override;
+    void set_activity_listener(minimaltcpip::network_activity_listener &listener) override;
     void clear_activity_listener() override;
-    interface_counters counters() const override;
+    minimaltcpip::interface_counters counters() const override;
     bool start_trace() override;
     trace_result traced_frame(uint32_t index) const override;
 
@@ -75,18 +76,18 @@ private:
     uint32_t link_ups_ = 0;
     bool broken_ = false;       //  from a protocol error until the driver's process is released
     uint32_t mtu_ = 0;
-    mac_address ip_address_;
+    minimaltcpip::mac_address ip_address_;
     uint32_t protocol_errors_ = 0;
-    interface_counters counters_{};
+    minimaltcpip::interface_counters counters_{};
     bool tracing_ = false;
     uint32_t traced_ = 0;
-    frame_trace trace_[TRACE_FRAMES];
+    minimaltcpip::frame_trace trace_[TRACE_FRAMES];
 
     task::IODoorbell activity_;
-    network_activity_listener *listener_ = nullptr; //  atomic, so an ISR can read it: null when cleared
+    minimaltcpip::network_activity_listener *listener_ = nullptr; //  atomic, so an ISR can read it: null when cleared
 
     bool Served() const;
     void Notify();
     bool MarkBroken();          //  under lock_; true the first time, when the caller restarts the driver after unlocking
-    void Trace(bool outbound, const ethernet_frame &frame); //  under lock_
+    void Trace(bool outbound, const minimaltcpip::ethernet_frame &frame); //  under lock_
 };

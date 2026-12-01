@@ -9,8 +9,9 @@
 #include <memory>
 #include <new>
 
+#include <minimaltcpip.h>
+
 #include "asm_utility.h"
-#include "net/ethernet.h"
 #include "net/network.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
@@ -18,6 +19,13 @@
 
 namespace
 {
+    using minimaltcpip::ethernet_frame;
+    using minimaltcpip::ethernet_header;
+    using minimaltcpip::frame_trace;
+    using minimaltcpip::interface_counters;
+    using minimaltcpip::mac_address;
+    using minimaltcpip::network_activity_listener;
+    using minimaltcpip::network_interface;
     using system_stats::KernelStatisticId;
 
     system_stats::KernelCounterStatistic<KernelStatisticId::NET_FRAMES_SENT>
@@ -60,7 +68,7 @@ namespace
 
     constexpr uint32_t MIN_MTU = 68; //  IPv4's minimum
 
-    minstd::optional<minstd::reference_wrapper<network_interface>> interfaces[network_stack_limits::MAX_NETWORK_INTERFACES];
+    minstd::optional<minstd::reference_wrapper<network_interface>> interfaces[minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES];
     uint32_t interface_count = 0;
 } // namespace
 
@@ -418,7 +426,7 @@ void RingNetworkInterface::Released()
 
 bool RegisterNetworkInterface(network_interface &interface)
 {
-    if (interface_count >= network_stack_limits::MAX_NETWORK_INTERFACES)
+    if (interface_count >= minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES)
     {
         return false;
     }

@@ -6,8 +6,9 @@
 
 #include <format>
 
+#include <minimaltcpip.h>
+
 #include "devices/physical_timer.h"
-#include "net/icmp.h"
 #include "net/network.h"
 #include "net/ring_network_interface.h"
 #include "services/driver_manager.h"
@@ -21,6 +22,20 @@ namespace cli::commands
 
     namespace net_test
     {
+        using minimaltcpip::address_claim;
+        using minimaltcpip::arp_cache;
+        using minimaltcpip::byte_buffer;
+        using minimaltcpip::byte_view;
+        using minimaltcpip::dhcp_client;
+        using minimaltcpip::ethernet_frame;
+        using minimaltcpip::ethernet_header;
+        using minimaltcpip::icmp_message;
+        using minimaltcpip::interface_counters;
+        using minimaltcpip::ipv4_address;
+        using minimaltcpip::mac_address;
+        using minimaltcpip::network_interface;
+        using minimaltcpip::network_stack;
+        using minimaltcpip::ETHERNET_MAX_PAYLOAD;
         using minstd::chrono::microseconds;
         using minstd::chrono::milliseconds;
 
