@@ -1181,8 +1181,8 @@ namespace cli::commands
                 session.context << "  dhcp: the lease released on deconfiguring, its server found by ARP first\n";
             }
 
-            session.Check(Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::RESOLVED,
-                          "the cache didn't outlive the interface");
+            session.Check(Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::NO_SERVER,
+                          "a cached name resolved with nothing configured");
             session.Check(Resolve("nowhere.tnic", RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::NO_SERVER,
                           "a lookup found a DNS server with nothing configured");
         }
