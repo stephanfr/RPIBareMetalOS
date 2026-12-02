@@ -18,9 +18,10 @@ class RingNetworkInterface;
 //  The kernel's network: its interfaces, and the network task that runs the stack over the configured ones.  An
 //      interface's frames go to the stack only while it is configured; until then a test may take them itself.
 
-//  Registers the interfaces.  Once, at boot, after InitializeChannels() and before the driver manager starts.
+//  Creates the stack and registers the interfaces.  Once, at boot, after InitializeChannels() and before interrupts or
+//      any other task start, since some calls read the stack without its lock.  False if the stack can't be created.
 
-void InitializeNetwork();
+bool InitializeNetwork();
 
 //  Once, after the task manager is running.
 

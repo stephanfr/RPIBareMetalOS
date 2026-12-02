@@ -124,7 +124,12 @@ extern "C" void kernel_main()
 
     InitializeUserDevices();
     InitializeChannels();
-    InitializeNetwork();
+    if (!InitializeNetwork())
+    {
+        printf("The network could not be initialized\n");
+        PowerManager().Halt();
+    }
+
     InitializeWiFi();
 
     //  This registers an ISR too.  The ISR map is not locked against concurrent dispatch, so every registration
