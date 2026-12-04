@@ -37,7 +37,7 @@ namespace
     //  Frames taken from one interface before the others get a turn, and before the lock is let go.
 
     constexpr uint32_t RECEIVE_BATCH = 32;
-    constexpr uint64_t IDLE_WAKE_MS = 1000;
+    constexpr milliseconds IDLE_WAKE(1000);
     constexpr uint64_t RELEASE_POLL_MS = 20;
 
     minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on
@@ -147,7 +147,7 @@ namespace
             for (;;)
             {
                 bool more = false;
-                uint64_t next = network_stack::NO_DEADLINE;
+                minimaltcpip::stack_time next = minimaltcpip::NO_DEADLINE;
 
                 WithStack([&]()
                           {
@@ -165,14 +165,14 @@ namespace
                                           break;
                                       }
 
-                                      stack->input(*nic, **received, NowMs());
+                                      stack->input(*nic, **received, StackNow());
                                       taken++;
                                   }
 
                                   more = more || (taken == RECEIVE_BATCH);
                               }
 
-                              stack->poll(NowMs());
+                              stack->poll(StackNow());
                               next = stack->next_deadline(); });
 
                 if (more)
@@ -180,10 +180,10 @@ namespace
                     continue;
                 }
 
-                const uint64_t now = NowMs();
-                const uint64_t wait_ms = (next <= now) ? 1 : ((next - now < IDLE_WAKE_MS) ? next - now : IDLE_WAKE_MS);
+                const minimaltcpip::stack_time now = StackNow();
+                const milliseconds wait = (next <= now) ? milliseconds(1) : ((next - now < IDLE_WAKE) ? next - now : IDLE_WAKE);
 
-                network_doorbell.Wait(task::WaitReason::DEVICE, milliseconds(wait_ms));
+                network_doorbell.Wait(task::WaitReason::DEVICE, wait);
             }
         }
     };
@@ -238,6 +238,11 @@ namespace
         return *value;
     }
 } // namespace
+
+minimaltcpip::stack_time StackNow()
+{
+    return minimaltcpip::stack_time(milliseconds(NowMs()));
+}
 
 bool InitializeNetwork()
 {
@@ -322,7 +327,7 @@ NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_
     }
 
     WithStack([&]()
-              { bound = stack->bind(*nic, configuration, NowMs()); });
+              { bound = stack->bind(*nic, configuration, StackNow()); });
 
     if (!bound)
     {
@@ -346,7 +351,7 @@ NetworkResult StartDhcp(minstd::string_view name)
     }
 
     WithStack([&]()
-              { started = stack->start_dhcp(*nic, NowMs()); });
+              { started = stack->start_dhcp(*nic, StackNow()); });
 
     if (!started)
     {
@@ -362,7 +367,7 @@ NetworkResult StartDhcp(minstd::string_view name)
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 {
     const NetworkInterfaceResult nic = FindNetworkInterface(name);
-    const uint64_t give_up_ms = NowMs() + network_stack::MAX_RELEASE_WAIT_MS;
+    const minimaltcpip::stack_time give_up = StackNow() + network_stack::MAX_RELEASE_WAIT;
     bool unbound = false;
 
     if (!nic)
@@ -372,12 +377,12 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 
     //  The network task runs ARP meanwhile, so the lock isn't held across the wait.
 
-    while (NowMs() < give_up_ms)
+    while (StackNow() < give_up)
     {
         bool ready = false;
 
         WithStack([&]()
-                  { ready = stack->prepare_release(*nic, NowMs()); });
+                  { ready = stack->prepare_release(*nic, StackNow()); });
 
         if (ready)
         {
@@ -389,7 +394,7 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
     }
 
     WithStack([&]()
-              { unbound = stack->unbind(*nic, NowMs()); });
+              { unbound = stack->unbind(*nic, StackNow()); });
 
     if (!unbound)
     {
@@ -442,7 +447,7 @@ uint64_t GetNetworkCounter(network_stack::counter counter)
     return stack->count(counter);
 }
 
-PingResult Ping(ipv4_address destination, uint16_t sequence, size_t payload_length, milliseconds timeout)
+PingResult Ping(ipv4_address destination, const network_stack::echo_request &request, milliseconds timeout)
 {
     PingResult result = {network_stack::echo_state::FREE, ipv4_address(), 0, 0, 0};
     const uint64_t start_us = NowUs();
@@ -450,7 +455,7 @@ PingResult Ping(ipv4_address destination, uint16_t sequence, size_t payload_leng
     network_stack::start_echo_result started = minstd::unexpected(network_stack::start_echo_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
-              { started = stack->start_echo(destination, sequence, payload_length, NowMs()); });
+              { started = stack->start_echo(destination, request, StackNow()); });
 
     if (!started)
     {
@@ -506,7 +511,7 @@ network_stack::lookup_status Resolve(minstd::string_view name, milliseconds time
     network_stack::start_lookup_result started = minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
 
     WithStack([&]()
-              { started = stack->start_lookup(name, NowMs()); });
+              { started = stack->start_lookup(name, StackNow()); });
 
     if (!started)
     {
@@ -547,7 +552,7 @@ network_stack::lookup_status Resolve(minstd::string_view name, milliseconds time
     }
 }
 
-UdpReplyResult UdpExchange(ipv4_address destination, uint16_t port, byte_view request, milliseconds timeout)
+UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port, byte_view request, milliseconds timeout)
 {
     const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
     network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
@@ -555,11 +560,11 @@ UdpReplyResult UdpExchange(ipv4_address destination, uint16_t port, byte_view re
 
     WithStack([&]()
               {
-                  opened = stack->open_udp(0);
+                  opened = stack->open_udp(minimaltcpip::udp_port());
 
                   if (opened)
                   {
-                      sent = stack->send_udp(*opened, {.ip_address_ = destination, .port_ = port}, request, NowMs());
+                      sent = stack->send_udp(*opened, {.ip_address_ = destination, .port_ = port}, request, StackNow());
                   } });
 
     if (!opened)
@@ -633,7 +638,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, uint16_t port, byte_view re
     return result;
 }
 
-UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, milliseconds duration)
+UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, size_t length, milliseconds duration)
 {
     UdpBlastResult result = {UdpResultCode::NO_ROUTE, 0, 0, 0};
     network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
@@ -643,7 +648,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, 
 
     //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
-    const PingResult resolved = Ping(destination, 0, 0, milliseconds(network_stack::HOLD_MS + 500));
+    const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500));
 
     if ((resolved.state_ == network_stack::echo_state::NO_ROUTE) || (resolved.state_ == network_stack::echo_state::UNRESOLVED) ||
         (resolved.state_ == network_stack::echo_state::NOT_SENT))
@@ -652,7 +657,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, 
     }
 
     WithStack([&]()
-              { opened = stack->open_udp(0); });
+              { opened = stack->open_udp(minimaltcpip::udp_port()); });
 
     if (!opened)
     {
@@ -676,7 +681,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, uint16_t port, size_t length, 
                   {
                       const uint64_t failures = stack->count(Counter::TRANSMIT_FAILURES);
 
-                      sent = stack->send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), NowMs());
+                      sent = stack->send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), StackNow());
                       refused = (stack->count(Counter::TRANSMIT_FAILURES) != failures); });
 
         if (!sent)

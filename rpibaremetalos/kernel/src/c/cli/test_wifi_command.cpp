@@ -130,7 +130,7 @@ namespace cli::commands
 
             for (uint32_t sequence = 1; sequence <= PINGS; sequence++)
             {
-                const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT);
+                const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
                 if (result.state_ == EchoState::REPLIED)
                 {
@@ -218,7 +218,7 @@ namespace cli::commands
                                   "wlan0's link stayed up after the driver was killed");
                 }
 
-                const bool answered = (Ping(peer, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT).state_ == EchoState::REPLIED);
+                const bool answered = (Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT).state_ == EchoState::REPLIED);
 
                 if ((killed_ms != 0) && answered)
                 {

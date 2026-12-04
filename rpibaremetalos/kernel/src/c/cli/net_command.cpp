@@ -49,7 +49,7 @@ namespace cli::commands
         constexpr milliseconds RESOLVE_TIMEOUT(8000);
         constexpr uint32_t DEFAULT_MEASURE_SECONDS = 10;
         constexpr uint32_t MAX_MEASURE_SECONDS = 600;
-        constexpr uint16_t DISCARD_PORT = 9;
+        constexpr minimaltcpip::udp_port DISCARD_PORT(9);
         constexpr size_t BLAST_PAYLOAD = 1472;      //  a 1514-byte frame
 
         bool Matches(const char *token, const char *word)
@@ -88,11 +88,11 @@ namespace cli::commands
 
         //  Seconds from now until 'deadline_ms', for a lease's times.
 
-        uint64_t SecondsUntil(uint64_t deadline_ms)
+        int64_t SecondsUntil(minimaltcpip::stack_time deadline)
         {
-            const uint64_t now = NowMs();
+            const minimaltcpip::stack_time now = StackNow();
 
-            return (deadline_ms > now) ? (deadline_ms - now) / 1000 : 0;
+            return (deadline > now) ? minstd::chrono::duration_cast<minstd::chrono::seconds>(deadline - now).count() : 0;
         }
 
         void ShowDhcp(CLISessionContext &context, minstd::string_view name)
@@ -129,8 +129,8 @@ namespace cli::commands
             }
 
             context << minstd::format(buffer, "  dhcp {}, server {}, lease {} s, renew in {} s, expires in {} s\n", dhcp_client::to_string(status.state_),
-                                      status.lease_.server_.to_string(), status.lease_.lease_seconds_, SecondsUntil(status.lease_.renew_ms_),
-                                      SecondsUntil(status.lease_.expires_ms_));
+                                      status.lease_.server_.to_string(), status.lease_.lease_seconds_, SecondsUntil(status.lease_.renew_),
+                                      SecondsUntil(status.lease_.expires_));
         }
 
         //  A static address not yet in use; DHCP shows its own check.
@@ -476,7 +476,7 @@ namespace cli::commands
             const ipv4_address destination = *parsed;
 
             context << minstd::format(buffer, "{}: {} s of {}-byte UDP datagrams to port {}\n", destination.to_string(), seconds,
-                                      BLAST_PAYLOAD, DISCARD_PORT);
+                                      BLAST_PAYLOAD, DISCARD_PORT.value());
 
             const UdpBlastResult result = UdpBlast(destination, DISCARD_PORT, BLAST_PAYLOAD, milliseconds(seconds * 1000ULL));
 
@@ -611,7 +611,7 @@ namespace cli::commands
 
         for (uint32_t sequence = 1; sequence <= count; sequence++)
         {
-            const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, PING_TIMEOUT);
+            const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
             switch (result.state_)
             {

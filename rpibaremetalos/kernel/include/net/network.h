@@ -110,7 +110,8 @@ struct PingResult
 
 //  One echo request, waiting for its answer up to 'timeout'.  Any task.
 
-PingResult Ping(minimaltcpip::ipv4_address destination, uint16_t sequence, size_t payload_length, minstd::chrono::milliseconds timeout);
+PingResult Ping(minimaltcpip::ipv4_address destination, const minimaltcpip::network_stack::echo_request &request,
+                minstd::chrono::milliseconds timeout);
 
 //  A name to an address, through the cache or the DNS server, waiting up to 'timeout'.  WAITING: timed out here;
 //      FREE: too many lookups at once.  Any task.
@@ -134,7 +135,8 @@ using UdpReplyResult = minstd::value_result<UdpResultCode, UdpPayload>;
 //  One datagram to 'destination':'port' from an ephemeral port, then the payload of the first datagram back from
 //      there, or an ICMP error about it.  Any task.
 
-UdpReplyResult UdpExchange(minimaltcpip::ipv4_address destination, uint16_t port, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout);
+UdpReplyResult UdpExchange(minimaltcpip::ipv4_address destination, minimaltcpip::udp_port port, minimaltcpip::byte_view request,
+                           minstd::chrono::milliseconds timeout);
 
 struct UdpBlastResult
 {
@@ -148,7 +150,11 @@ struct UdpBlastResult
 //      measuring throughput.  The next hop is resolved first, so a host that answers no pings delays the start by
 //      the ARP hold time.  Any task.
 
-UdpBlastResult UdpBlast(minimaltcpip::ipv4_address destination, uint16_t port, size_t length, minstd::chrono::milliseconds duration);
+UdpBlastResult UdpBlast(minimaltcpip::ipv4_address destination, minimaltcpip::udp_port port, size_t length, minstd::chrono::milliseconds duration);
+
+//  The stack's clock, the physical timer's: what its deadlines and lease times count on.
+
+minimaltcpip::stack_time StackNow();
 
 minstd::string_view ToString(NetworkResult result);
 minstd::string_view ToString(UdpResultCode result);

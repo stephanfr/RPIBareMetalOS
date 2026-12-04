@@ -401,16 +401,16 @@ namespace cli::commands
 
         //  An address check's probes, its second announcement, and some slack.
 
-        constexpr uint64_t ADDRESS_CHECK_MS = address_claim::MAX_CHECK_MS + address_claim::ANNOUNCE_INTERVAL_MS + 3000;
+        constexpr milliseconds ADDRESS_CHECK_TIME = address_claim::MAX_CHECK_TIME + address_claim::ANNOUNCE_INTERVAL + milliseconds(3000);
 
         //  An address was probed before it was used, then announced: both announcements are awaited, so the frames sent
         //      are the same however soon the next check begins.
 
         bool ProbedAndAnnounced(Session &session, uint64_t probes, uint64_t announcements)
         {
-            const uint64_t deadline = NowMs() + ADDRESS_CHECK_MS;
+            const minimaltcpip::stack_time deadline = StackNow() + ADDRESS_CHECK_TIME;
 
-            while ((Count(Counter::ARP_ANNOUNCEMENTS_SENT) < announcements + address_claim::ANNOUNCE_NUM) && (NowMs() < deadline))
+            while ((Count(Counter::ARP_ANNOUNCEMENTS_SENT) < announcements + address_claim::ANNOUNCE_NUM) && (StackNow() < deadline))
             {
                 task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
             }
@@ -438,7 +438,7 @@ namespace cli::commands
 
             for (uint32_t sequence = 1; sequence <= count; sequence++)
             {
-                const PingResult result = Ping(destination, static_cast<uint16_t>(sequence), PING_PAYLOAD, timeout);
+                const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, timeout);
 
                 if (result.state_ != expected)
                 {
@@ -516,9 +516,9 @@ namespace cli::commands
                 return;
             }
 
-            const uint64_t deadline = NowMs() + ADDRESS_CHECK_MS;
+            const minimaltcpip::stack_time deadline = StackNow() + ADDRESS_CHECK_TIME;
 
-            while (!AddressIs(network_stack::address_state::CONFLICT) && (NowMs() < deadline))
+            while (!AddressIs(network_stack::address_state::CONFLICT) && (StackNow() < deadline))
             {
                 task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
             }
@@ -561,7 +561,7 @@ namespace cli::commands
 
             CheckPings(session, REMOTE_ADDRESS, 3, EchoState::REPLIED, "ping off-link, through the gateway");
 
-            const PingResult unreachable = Ping(UNREACHABLE_ADDRESS, 1, PING_PAYLOAD, PING_TIMEOUT);
+            const PingResult unreachable = Ping(UNREACHABLE_ADDRESS, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
             session.Check((unreachable.state_ == EchoState::UNREACHABLE) && (unreachable.error_type_ == icmp_message::DESTINATION_UNREACHABLE) &&
                               (unreachable.error_code_ == 1) && (unreachable.responder_ == PEER_ADDRESS),
@@ -713,7 +713,7 @@ namespace cli::commands
             constexpr uint32_t CLOSED_PORT = 4444;
             TestNicReply reply = {};
 
-            task::Task::GetTask().SleepFor(milliseconds(network_stack::ICMP_ERROR_INTERVAL_MS + POLL_MS));
+            task::Task::GetTask().SleepFor(network_stack::ICMP_ERROR_INTERVAL + milliseconds(POLL_MS));
 
             if (!session.Check(Request(TEST_NIC_REQUEST_SEND_UDP, 0, CLOSED_PORT, reply, KERNEL_ADDRESS.value()) == CHANNEL_SUCCESS,
                                "the UDP request failed"))
@@ -787,7 +787,7 @@ namespace cli::commands
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
             session.Check(GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME).result_code() == NetworkResult::NOT_CONFIGURED,
                           "tnic0 stayed configured");
-            session.Check(Ping(PEER_ADDRESS, 1, PING_PAYLOAD, PING_TIMEOUT).state_ == EchoState::NO_ROUTE, "a ping found a route with nothing configured");
+            session.Check(Ping(PEER_ADDRESS, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT).state_ == EchoState::NO_ROUTE, "a ping found a route with nothing configured");
 
             Drain(session.nic);
             CheckEcho(session, 50, "raw frames after deconfiguring");
@@ -800,7 +800,7 @@ namespace cli::commands
         constexpr milliseconds RESOLVE_TIMEOUT(8000);
         constexpr milliseconds SILENT_PORT_TIMEOUT(300);
         constexpr uint32_t UDP_ECHOES = 20;
-        constexpr uint16_t SILENT_PORT = 9;
+        constexpr minimaltcpip::udp_port SILENT_PORT(9);
         const ipv4_address LEASE_ADDRESS(TEST_NIC_LEASE_ADDRESS);
 
         network_stack::dhcp_status DhcpNow()
@@ -941,7 +941,7 @@ namespace cli::commands
                     datagram.append(static_cast<uint8_t>(i * 3 + k));
                 }
 
-                const UdpReplyResult reply = UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), PING_TIMEOUT);
+                const UdpReplyResult reply = UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
 
                 if (!session.Check(reply && (reply->view() == datagram.view()), "a UDP echo didn't come back intact"))
                 {
@@ -982,7 +982,7 @@ namespace cli::commands
                 return;
             }
 
-            const UdpReplyResult echoed = UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), PING_TIMEOUT);
+            const UdpReplyResult echoed = UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
 
             if (session.Check(echoed && (echoed->view() == datagram.view()) && (Count(Counter::IP_REASSEMBLED) == reassembled + 1),
                               "a fragmented datagram didn't come back whole"))
@@ -1001,7 +1001,7 @@ namespace cli::commands
             datagram.append_zeros(8);
 
             session.Check((Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS) &&
-                              (UdpExchange(PEER_ADDRESS, TEST_NIC_ECHO_PORT, datagram.view(), RESOLVE_TIMEOUT).result_code() == UdpResultCode::UNREACHABLE),
+                              (UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), RESOLVE_TIMEOUT).result_code() == UdpResultCode::UNREACHABLE),
                           "port unreachable didn't end a UDP exchange");
 
             const network_stack::lookup_status refused = (Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS)
