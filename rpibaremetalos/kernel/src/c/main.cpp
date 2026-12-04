@@ -8,8 +8,10 @@
 
 #include <fixed_string>
 #include <string.h>
+#include <string_view>
 
 #include "net/network.h"
+#include "platform/address_space_layout.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
 #include "platform/kernel_command_line.h"
@@ -50,8 +52,55 @@
 
 extern "C" void initialize_dynamic_heap();
 
+namespace
+{
+    //  The return addresses in the frame records above this function, up to MAX_CALLERS.  The walk stops at a record
+    //      that isn't on a kernel stack, so a broken chain ends it rather than faulting.
+
+    void PrintCallers()
+    {
+        static constexpr uint32_t MAX_CALLERS = 6;
+        static constexpr uint64_t MAX_FRAME_SIZE = 64 * 1024;
+
+        const uint64_t *frame = static_cast<const uint64_t *>(__builtin_frame_address(0));
+
+        for (uint32_t i = 0; i < MAX_CALLERS; i++)
+        {
+            const uint64_t here = reinterpret_cast<uint64_t>(frame);
+            const uint64_t older = frame[0];
+
+            printf(" %#lx", frame[1]);
+
+            if ((older < KERNEL_VA_BASE) || ((older % alignof(uint64_t)) != 0) || (older <= here) || ((older - here) > MAX_FRAME_SIZE))
+            {
+                return;
+            }
+
+            frame = reinterpret_cast<const uint64_t *>(older);
+        }
+    }
+
+    //  minstd reports a failed check here before acting on it.  Every reason but a contract violation then traps and
+    //      the core stops, so those print through EL2, as a panic does.  'file' and 'line' are minstd's own: the
+    //      return addresses name the caller (addr2line -e build/kernel8.elf ADDRESS...).
+
+    void ReportLibraryFailure(const char *reason, const char *message, const char *file, int line)
+    {
+        if (minstd::string_view(reason) != "contract_violation")
+        {
+            UseEL2Console();
+        }
+
+        printf("minstd %s (%s) at %s:%d, called from", reason, message, file, line);
+        PrintCallers();
+        printf("\n");
+    }
+}
+
 extern "C" void kernel_main()
 {
+    minstd::set_failure_hook(ReportLibraryFailure);
+
     printf("\n\nSEF RPI Bare Metal OS V0.01\n");
 
     printf("Running on RPI Version: %s\n", GetPlatformInfo().GetBoardTypeName());

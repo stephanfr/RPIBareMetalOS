@@ -430,13 +430,8 @@ NeighboursResult GetNeighbours(minstd::string_view name)
                                            {
                                                in_use = Neighbours();
 
-                                               for (uint32_t i = 0; i < arp_cache::ENTRIES; i++)
-                                               {
-                                                   if (cache->at(i).state_ != arp_cache::entry_state::FREE)
-                                                   {
-                                                       in_use->entries_[in_use->count_++] = cache->at(i);
-                                                   }
-                                               }
+                                               cache->for_each([&](const arp_cache::entry &entry)
+                                                               { in_use->entries_[in_use->count_++] = entry; });
                                            }
 
                                            return in_use; });
