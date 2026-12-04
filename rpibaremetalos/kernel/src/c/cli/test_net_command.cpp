@@ -440,16 +440,16 @@ namespace cli::commands
             {
                 const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, timeout);
 
-                if (result.state_ != expected)
+                if (!result || (result->state_ != expected))
                 {
                     session.Check(false, "a ping ended differently");
-                    session.context << minstd::format(buffer, "  {}: ping {} ended {}, not {}\n", label, sequence, network_stack::to_string(result.state_),
+                    session.context << minstd::format(buffer, "  {}: ping {} ended {}, not {}\n", label, sequence, ToString(result),
                                                       network_stack::to_string(expected));
                     break;
                 }
 
                 matched++;
-                round_trips_us += result.round_trip_us_;
+                round_trips_us += result->round_trip_us_;
             }
 
             if (matched == count)
@@ -563,8 +563,8 @@ namespace cli::commands
 
             const PingResult unreachable = Ping(UNREACHABLE_ADDRESS, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
-            session.Check((unreachable.state_ == EchoState::UNREACHABLE) && (unreachable.error_type_ == icmp_message::DESTINATION_UNREACHABLE) &&
-                              (unreachable.error_code_ == 1) && (unreachable.responder_ == PEER_ADDRESS),
+            session.Check(unreachable && (unreachable->state_ == EchoState::UNREACHABLE) && (unreachable->error_type_ == icmp_message::DESTINATION_UNREACHABLE) &&
+                              (unreachable->error_code_ == 1) && (unreachable->responder_ == PEER_ADDRESS),
                           "host unreachable from the gateway didn't end the ping");
             session.context << "  ping 192.0.2.1: host unreachable, from the gateway\n";
 
@@ -787,7 +787,10 @@ namespace cli::commands
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
             session.Check(GetNetworkInterfaceConfiguration(TEST_NIC_INTERFACE_NAME).result_code() == NetworkResult::NOT_CONFIGURED,
                           "tnic0 stayed configured");
-            session.Check(Ping(PEER_ADDRESS, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT).state_ == EchoState::NO_ROUTE, "a ping found a route with nothing configured");
+            const PingResult unrouted = Ping(PEER_ADDRESS, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+
+            session.Check(!unrouted && (unrouted.result_code() == network_stack::start_echo_result_code::NO_ROUTE),
+                          "a ping found a route with nothing configured");
 
             Drain(session.nic);
             CheckEcho(session, 50, "raw frames after deconfiguring");
@@ -892,35 +895,34 @@ namespace cli::commands
             session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
 
             const uint32_t answered = reply.dns_answered;
-            const network_stack::lookup_status first = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
-            const network_stack::lookup_status second = Resolve("PEER.tnic.", RESOLVE_TIMEOUT);
+            const ResolveResult first = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+            const ResolveResult second = Resolve("PEER.tnic.", RESOLVE_TIMEOUT);
 
-            session.Check((first.state_ == network_stack::lookup_state::RESOLVED) && (first.ip_address_ == PEER_ADDRESS) && !first.cached_ &&
-                              (first.queries_ == 1),
+            session.Check(first && (first->address_ == PEER_ADDRESS) && !first->cached_ && (first->queries_ == 1),
                           "peer.tnic didn't resolve to the peer with one query");
-            session.Check((second.state_ == network_stack::lookup_state::RESOLVED) && (second.ip_address_ == PEER_ADDRESS) && second.cached_,
+            session.Check(second && (second->address_ == PEER_ADDRESS) && second->cached_,
                           "the second lookup, in other case and with a trailing dot, didn't come from the cache");
             session.Check((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.dns_answered == answered + 1),
                           "the cached lookup reached the server");
             session.context << "  nslookup peer.tnic: 10.0.2.2, then from the cache\n";
 
-            const network_stack::lookup_status missing = Resolve("nowhere.tnic", RESOLVE_TIMEOUT);
+            const ResolveResult missing = Resolve("nowhere.tnic", RESOLVE_TIMEOUT);
 
-            session.Check((missing.state_ == network_stack::lookup_state::NOT_FOUND) && (missing.queries_ == 1), "nowhere.tnic wasn't a name error");
+            session.Check(missing && (missing->state_ == network_stack::lookup_state::NOT_FOUND) && (missing->queries_ == 1), "nowhere.tnic wasn't a name error");
+            session.Check(Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS, "the discard request failed");
 
-            const network_stack::lookup_status retried = (Request(TEST_NIC_REQUEST_DISCARD, 1, 0, reply) == CHANNEL_SUCCESS)
-                                                             ? Resolve("lost.tnic", RESOLVE_TIMEOUT)
-                                                             : network_stack::lookup_status();
+            const ResolveResult retried = Resolve("lost.tnic", RESOLVE_TIMEOUT);
+            const ResolveResult malformed = Resolve("bad..name", RESOLVE_TIMEOUT);
 
-            session.Check((retried.state_ == network_stack::lookup_state::NOT_FOUND) && (retried.queries_ == 2), "a lost query wasn't sent again, once");
-            session.Check(Resolve("bad..name", RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::BAD_NAME, "a malformed name was looked up");
+            session.Check(retried && (retried->state_ == network_stack::lookup_state::NOT_FOUND) && (retried->queries_ == 2), "a lost query wasn't sent again, once");
+            session.Check(malformed && (malformed->state_ == network_stack::lookup_state::BAD_NAME), "a malformed name was looked up");
             session.context << "  nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused\n";
 
-            const network_stack::lookup_status by_name = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+            const ResolveResult by_name = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
 
-            if (session.Check(by_name.state_ == network_stack::lookup_state::RESOLVED, "peer.tnic stopped resolving"))
+            if (session.Check(by_name && by_name->address_, "peer.tnic stopped resolving"))
             {
-                CheckPings(session, by_name.ip_address_, 3, EchoState::REPLIED, "ping peer.tnic");
+                CheckPings(session, *by_name->address_, 3, EchoState::REPLIED, "ping peer.tnic");
             }
         }
 
@@ -1004,11 +1006,11 @@ namespace cli::commands
                               (UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), RESOLVE_TIMEOUT).result_code() == UdpResultCode::UNREACHABLE),
                           "port unreachable didn't end a UDP exchange");
 
-            const network_stack::lookup_status refused = (Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS)
-                                                             ? Resolve("refused.tnic", RESOLVE_TIMEOUT)
-                                                             : network_stack::lookup_status();
+            session.Check(Request(TEST_NIC_REQUEST_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS, "the refuse request failed");
 
-            if (session.Check((refused.state_ == network_stack::lookup_state::SERVER_UNREACHABLE) && (refused.queries_ == 1),
+            const ResolveResult refused = Resolve("refused.tnic", RESOLVE_TIMEOUT);
+
+            if (session.Check(refused && (refused->state_ == network_stack::lookup_state::SERVER_UNREACHABLE) && (refused->queries_ == 1),
                               "port unreachable didn't end a lookup after one query"))
             {
                 session.context << "  port unreachable: ended a udp exchange and a lookup at once\n";
@@ -1181,10 +1183,11 @@ namespace cli::commands
                 session.context << "  dhcp: the lease released on deconfiguring, its server found by ARP first\n";
             }
 
-            session.Check(Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::NO_SERVER,
-                          "a cached name resolved with nothing configured");
-            session.Check(Resolve("nowhere.tnic", RESOLVE_TIMEOUT).state_ == network_stack::lookup_state::NO_SERVER,
-                          "a lookup found a DNS server with nothing configured");
+            const ResolveResult cached = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+            const ResolveResult unknown = Resolve("nowhere.tnic", RESOLVE_TIMEOUT);
+
+            session.Check(cached && (cached->state_ == network_stack::lookup_state::NO_SERVER), "a cached name resolved with nothing configured");
+            session.Check(unknown && (unknown->state_ == network_stack::lookup_state::NO_SERVER), "a lookup found a DNS server with nothing configured");
         }
 
         void CheckAddressing(Session &session)

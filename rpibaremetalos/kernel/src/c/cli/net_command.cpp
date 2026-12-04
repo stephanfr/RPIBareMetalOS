@@ -594,16 +594,15 @@ namespace cli::commands
         }
         else
         {
-            const network_stack::lookup_status resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
+            const ResolveResult resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
 
-            if (resolved.state_ != network_stack::lookup_state::RESOLVED)
+            if (!resolved || !resolved->address_)
             {
-                context << minstd::format(buffer, "ping: {}: {}\n", target,
-                                          (resolved.state_ == network_stack::lookup_state::WAITING) ? "timed out" : network_stack::to_string(resolved.state_));
+                context << minstd::format(buffer, "ping: {}: {}\n", target, ToString(resolved));
                 return;
             }
 
-            destination = resolved.ip_address_;
+            destination = *resolved->address_;
             context << minstd::format(buffer, "{} is {}\n", target, destination.to_string());
         }
 
@@ -613,31 +612,21 @@ namespace cli::commands
         {
             const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
-            switch (result.state_)
+            if (result && (result->state_ == network_stack::echo_state::REPLIED))
             {
-            case network_stack::echo_state::REPLIED:
                 received++;
                 context << minstd::format(buffer, "{} bytes from {}: seq={} time={}.{:03} ms\n", PING_PAYLOAD + 8,
-                                          result.responder_.to_string(), sequence, result.round_trip_us_ / 1000,
-                                          result.round_trip_us_ % 1000);
-                break;
-
-            case network_stack::echo_state::UNREACHABLE:
-                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result.responder_.to_string(), sequence,
-                                          result.error_type_, result.error_code_);
-                break;
-
-            case network_stack::echo_state::WAITING:
-                context << minstd::format(buffer, "seq={}: timed out\n", sequence);
-                break;
-
-            case network_stack::echo_state::FREE:
-                context << minstd::format(buffer, "seq={}: too many pings at once\n", sequence);
-                break;
-
-            default:
-                context << minstd::format(buffer, "seq={}: {}\n", sequence, network_stack::to_string(result.state_));
-                break;
+                                          result->responder_.to_string(), sequence, result->round_trip_us_ / 1000,
+                                          result->round_trip_us_ % 1000);
+            }
+            else if (result && (result->state_ == network_stack::echo_state::UNREACHABLE))
+            {
+                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result->responder_.to_string(), sequence,
+                                          result->error_type_, result->error_code_);
+            }
+            else
+            {
+                context << minstd::format(buffer, "seq={}: {}\n", sequence, ToString(result));
             }
 
             if (sequence < count)
@@ -660,18 +649,15 @@ namespace cli::commands
             return;
         }
 
-        const network_stack::lookup_status result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+        const ResolveResult result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-        if (result.state_ == network_stack::lookup_state::RESOLVED)
+        if (result && result->address_)
         {
-            context << minstd::format(buffer, "{}: {}{}\n", name, result.ip_address_.to_string(), result.cached_ ? " (cached)" : "");
+            context << minstd::format(buffer, "{}: {}{}\n", name, result->address_->to_string(), result->cached_ ? " (cached)" : "");
         }
         else
         {
-            context << minstd::format(buffer, "{}: {}\n", name,
-                                      (result.state_ == network_stack::lookup_state::WAITING) ? "timed out"
-                                      : (result.state_ == network_stack::lookup_state::FREE)  ? "too many lookups at once"
-                                                                                           : network_stack::to_string(result.state_));
+            context << minstd::format(buffer, "{}: {}\n", name, ToString(result));
         }
     }
 } // namespace cli::commands

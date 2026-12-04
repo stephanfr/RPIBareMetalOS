@@ -126,20 +126,20 @@ namespace cli::commands
         {
             uint32_t replies = 0;
             uint64_t total_us = 0;
-            EchoState last_failure = EchoState::REPLIED;
+            minstd::string_view last_failure;
 
             for (uint32_t sequence = 1; sequence <= PINGS; sequence++)
             {
                 const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
-                if (result.state_ == EchoState::REPLIED)
+                if (result && (result->state_ == EchoState::REPLIED))
                 {
                     replies++;
-                    total_us += result.round_trip_us_;
+                    total_us += result->round_trip_us_;
                 }
                 else
                 {
-                    last_failure = result.state_;
+                    last_failure = ToString(result);
                 }
 
                 Pause(PING_INTERVAL);
@@ -156,8 +156,7 @@ namespace cli::commands
 
             if (replies < PINGS)
             {
-                session.context << minstd::format(session.buffer, "; the last unanswered one {}",
-                                                  (last_failure == EchoState::WAITING) ? "timed out" : network_stack::to_string(last_failure));
+                session.context << minstd::format(session.buffer, "; the last unanswered one {}", last_failure);
             }
 
             session.context << "\n";
@@ -175,23 +174,22 @@ namespace cli::commands
 
         ipv4_address CheckLookup(Session &session, const char *name)
         {
-            const network_stack::lookup_status first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+            const ResolveResult first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            if (!session.Check(first.state_ == network_stack::lookup_state::RESOLVED, "the name didn't resolve"))
+            if (!session.Check(first && first->address_, "the name didn't resolve"))
             {
-                session.context << minstd::format(session.buffer, "  {}: {}\n", name,
-                                                  (first.state_ == network_stack::lookup_state::WAITING) ? "timed out" : network_stack::to_string(first.state_));
+                session.context << minstd::format(session.buffer, "  {}: {}\n", name, ToString(first));
                 return ipv4_address();
             }
 
-            const network_stack::lookup_status again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+            const ipv4_address address = *first->address_;
+            const ResolveResult again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, first.ip_address_.to_string(), first.queries_,
-                                              (first.queries_ == 1) ? "y" : "ies");
-            session.Check((again.state_ == network_stack::lookup_state::RESOLVED) && again.cached_ && (again.ip_address_ == first.ip_address_),
-                          "the second lookup didn't come from the cache");
+            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, address.to_string(), first->queries_,
+                                              (first->queries_ == 1) ? "y" : "ies");
+            session.Check(again && again->cached_ && (again->address_ == address), "the second lookup didn't come from the cache");
 
-            return first.ip_address_;
+            return address;
         }
 
         //  Pings 'peer', killing the driver a few pings in, until pings are answered again.  The successor joins the
@@ -218,7 +216,8 @@ namespace cli::commands
                                   "wlan0's link stayed up after the driver was killed");
                 }
 
-                const bool answered = (Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT).state_ == EchoState::REPLIED);
+                const PingResult result = Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+                const bool answered = result && (result->state_ == EchoState::REPLIED);
 
                 if ((killed_ms != 0) && answered)
                 {

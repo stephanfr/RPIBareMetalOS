@@ -28,6 +28,7 @@ namespace
     using minimaltcpip::network_interface;
     using minimaltcpip::network_stack;
     using minimaltcpip::stack_key;
+    using minimaltcpip::udp_socket;
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;
@@ -451,20 +452,22 @@ uint64_t GetNetworkCounter(network_stack::counter counter)
 
 PingResult Ping(ipv4_address destination, const network_stack::echo_request &request, milliseconds timeout)
 {
-    PingResult result = {network_stack::echo_state::FREE, ipv4_address(), 0, 0, 0};
     const uint64_t start_us = NowUs();
+
+    //  The stack times the echo out itself, when it is polled; this deadline only covers a poll that comes late.
+
     const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
     network_stack::start_echo_result started = minstd::unexpected(network_stack::start_echo_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
-              { started = stack->start_echo(destination, request, StackNow()); });
+              { started = stack->start_echo(destination, request, timeout, StackNow()); });
 
     if (!started)
     {
-        return result;
+        return minstd::unexpected(started.result_code());
     }
 
-    const network_stack::echo_handle echo = *started;
+    minimaltcpip::echo &echo = *started;
 
     for (;;)
     {
@@ -475,30 +478,23 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
         {
             LockGuard guard(stack_lock);
 
-            status = stack->echo(echo);
+            status = echo.status();
             seen = stack->completions();
             now_us = NowUs();
 
             if ((status.state_ != network_stack::echo_state::WAITING) || (now_us >= deadline_us))
             {
-                stack->finish_echo(echo);
+                echo.close();
             }
         }
 
-        if (status.state_ != network_stack::echo_state::WAITING)
+        if ((status.state_ != network_stack::echo_state::WAITING) || (now_us >= deadline_us))
         {
-            result.state_ = status.state_;
-            result.responder_ = status.responder_;
-            result.error_type_ = status.error_type_;
-            result.error_code_ = status.error_code_;
-            result.round_trip_us_ = now_us - start_us;
-            return result;
-        }
-
-        if (now_us >= deadline_us)
-        {
-            result.state_ = network_stack::echo_state::WAITING;
-            return result;
+            return PingOutcome{.state_ = (status.state_ == network_stack::echo_state::WAITING) ? network_stack::echo_state::TIMED_OUT : status.state_,
+                               .responder_ = status.responder_,
+                               .error_type_ = status.error_type_,
+                               .error_code_ = status.error_code_,
+                               .round_trip_us_ = now_us - start_us};
         }
 
         waiters.Wait([&]()
@@ -507,20 +503,20 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
     }
 }
 
-network_stack::lookup_status Resolve(minstd::string_view name, milliseconds timeout)
+ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
 {
     const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
-    network_stack::start_lookup_result started = minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
+    network_stack::start_lookup_result started = minstd::unexpected(network_stack::start_lookup_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
               { started = stack->start_lookup(name, StackNow()); });
 
     if (!started)
     {
-        return network_stack::lookup_status();
+        return minstd::unexpected(started.result_code());
     }
 
-    const network_stack::lookup_handle lookup = *started;
+    minimaltcpip::lookup &lookup = *started;
 
     network_doorbell.Ring();
 
@@ -533,13 +529,13 @@ network_stack::lookup_status Resolve(minstd::string_view name, milliseconds time
         {
             LockGuard guard(stack_lock);
 
-            status = stack->lookup(lookup);
+            status = lookup.status();
             seen = stack->completions();
             now_us = NowUs();
 
             if ((status.state_ != network_stack::lookup_state::WAITING) || (now_us >= deadline_us))
             {
-                stack->finish_lookup(lookup);
+                lookup.close();
             }
         }
 
@@ -558,7 +554,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
 {
     const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
     network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
-    network_stack::send_udp_result sent = minstd::unexpected(network_stack::send_udp_result_code::NO_SOCKET);
+    udp_socket::send_result sent = minstd::unexpected(network_stack::send_udp_result_code::CLOSED);
 
     WithStack([&]()
               {
@@ -566,7 +562,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
 
                   if (opened)
                   {
-                      sent = stack->send_udp(*opened, {.ip_address_ = destination, .port_ = port}, request, StackNow());
+                      sent = opened->send({.ip_address_ = destination, .port_ = port}, request, StackNow());
                   } });
 
     if (!opened)
@@ -574,7 +570,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
         return minstd::unexpected(UdpResultCode::NO_SOCKET);
     }
 
-    const network_stack::udp_socket_handle socket = *opened;
+    udp_socket &socket = *opened;
 
     UdpReplyResult result = minstd::unexpected(sent ? UdpResultCode::TIMED_OUT : NotSent(sent.result_code()));
 
@@ -592,7 +588,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
 
             while (!replied)
             {
-                const network_stack::receive_udp_result received = stack->receive_udp(socket);
+                const udp_socket::receive_result received = socket.receive();
 
                 if (!received)
                 {
@@ -609,7 +605,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
 
             if (!replied)
             {
-                const network_stack::udp_error_result error = stack->take_udp_error(socket);
+                const udp_socket::error_result error = socket.take_error();
 
                 refused = error && (error->destination_.ip_address_ == destination) && (error->destination_.port_ == port);
             }
@@ -635,7 +631,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
     }
 
     WithStack([&]()
-              { stack->close_udp(socket); });
+              { socket.close(); });
 
     return result;
 }
@@ -651,9 +647,12 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
     //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
     const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500));
+    const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::NO_ROUTE) || (resolved->state_ == network_stack::echo_state::UNRESOLVED) ||
+                                         (resolved->state_ == network_stack::echo_state::NOT_SENT))
+                                      : ((resolved.result_code() == network_stack::start_echo_result_code::NO_ROUTE) ||
+                                         (resolved.result_code() == network_stack::start_echo_result_code::NOT_SENT));
 
-    if ((resolved.state_ == network_stack::echo_state::NO_ROUTE) || (resolved.state_ == network_stack::echo_state::UNRESOLVED) ||
-        (resolved.state_ == network_stack::echo_state::NOT_SENT))
+    if (unreachable)
     {
         return result;
     }
@@ -667,7 +666,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
         return result;
     }
 
-    const network_stack::udp_socket_handle socket = *opened;
+    udp_socket &socket = *opened;
 
     const uint64_t start_us = NowUs();
     const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count());
@@ -676,10 +675,10 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
 
     while (NowUs() < deadline_us)
     {
-        network_stack::send_udp_result sent;
+        udp_socket::send_result sent;
 
         WithStack([&]()
-                  { sent = stack->send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), StackNow()); });
+                  { sent = socket.send({.ip_address_ = destination, .port_ = port}, payload.view(), StackNow()); });
 
         if (sent)
         {
@@ -700,7 +699,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
     result.elapsed_us_ = NowUs() - start_us;
 
     WithStack([&]()
-              { stack->close_udp(socket); });
+              { socket.close(); });
 
     return result;
 }
@@ -728,6 +727,21 @@ minstd::string_view ToString(UdpResultCode result)
     }
 
     return "unknown";
+}
+
+minstd::string_view ToString(const ResolveResult &result)
+{
+    if (!result)
+    {
+        return network_stack::to_string(result.result_code());
+    }
+
+    return (result->state_ == network_stack::lookup_state::WAITING) ? "timed out" : network_stack::to_string(result->state_);
+}
+
+minstd::string_view ToString(const PingResult &result)
+{
+    return result ? network_stack::to_string(result->state_) : network_stack::to_string(result.result_code());
 }
 
 minstd::string_view ToString(NetworkResult result)

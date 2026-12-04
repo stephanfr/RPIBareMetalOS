@@ -99,24 +99,28 @@ NeighboursResult GetNeighbours(minstd::string_view name);
 
 uint64_t GetNetworkCounter(minimaltcpip::network_stack::counter counter);
 
-struct PingResult
+struct PingOutcome
 {
-    minimaltcpip::network_stack::echo_state state_;      //  WAITING: timed out; FREE: too many pings at once
+    minimaltcpip::network_stack::echo_state state_;      //  never WAITING: TIMED_OUT once the timeout has passed
     minimaltcpip::ipv4_address responder_;
     uint8_t error_type_;
     uint8_t error_code_;
     uint64_t round_trip_us_;
 };
 
-//  One echo request, waiting for its answer up to 'timeout'.  Any task.
+using PingResult = minstd::value_result<minimaltcpip::network_stack::start_echo_result_code, PingOutcome>;
+
+//  One echo request, waiting for its answer up to 'timeout'.  Fails when the echo couldn't start.  Any task.
 
 PingResult Ping(minimaltcpip::ipv4_address destination, const minimaltcpip::network_stack::echo_request &request,
                 minstd::chrono::milliseconds timeout);
 
-//  A name to an address, through the cache or the DNS server, waiting up to 'timeout'.  WAITING: timed out here;
-//      FREE: too many lookups at once.  Any task.
+//  A name to an address, through the cache or the DNS server, waiting up to 'timeout'.  WAITING: timed out here.  Fails
+//      when too many lookups are running.  Any task.
 
-minimaltcpip::network_stack::lookup_status Resolve(minstd::string_view name, minstd::chrono::milliseconds timeout);
+using ResolveResult = minstd::value_result<minimaltcpip::network_stack::start_lookup_result_code, minimaltcpip::network_stack::lookup_status>;
+
+ResolveResult Resolve(minstd::string_view name, minstd::chrono::milliseconds timeout);
 
 typedef enum class UdpResultCode : uint32_t
 {
@@ -159,3 +163,11 @@ minimaltcpip::stack_time StackNow();
 
 minstd::string_view ToString(NetworkResult result);
 minstd::string_view ToString(UdpResultCode result);
+
+//  What became of a name: "timed out" while its lookup is still WAITING.
+
+minstd::string_view ToString(const ResolveResult &result);
+
+//  How a ping ended, or why it couldn't start.
+
+minstd::string_view ToString(const PingResult &result);
