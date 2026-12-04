@@ -127,6 +127,7 @@ typedef enum class UdpResultCode : uint32_t
     BAD_DESTINATION, //  no host can have the address: unspecified, multicast, loopback, or one of ours
     TOO_LONG,        //  past the MTU of the interface it would leave by
     UNREACHABLE,     //  an ICMP error came back about it
+    NOT_SENT,        //  the interface refused it: its ring was full, or its link down
 } UdpResultCode;
 
 using UdpPayload = minimaltcpip::byte_buffer<minimaltcpip::network_stack::MAX_UDP_PAYLOAD>;

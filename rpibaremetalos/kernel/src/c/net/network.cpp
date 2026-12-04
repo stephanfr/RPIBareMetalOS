@@ -199,6 +199,8 @@ namespace
             return UdpResultCode::BAD_DESTINATION;
         case network_stack::send_udp_result_code::TOO_LONG:
             return UdpResultCode::TOO_LONG;
+        case network_stack::send_udp_result_code::NOT_SENT:
+            return UdpResultCode::NOT_SENT;
         default:
             return UdpResultCode::NO_ROUTE;
         }
@@ -675,29 +677,23 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
     while (NowUs() < deadline_us)
     {
         network_stack::send_udp_result sent;
-        bool refused = false;
 
         WithStack([&]()
-                  {
-                      const uint64_t failures = stack->count(Counter::TRANSMIT_FAILURES);
+                  { sent = stack->send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), StackNow()); });
 
-                      sent = stack->send_udp(socket, {.ip_address_ = destination, .port_ = port}, payload.view(), StackNow());
-                      refused = (stack->count(Counter::TRANSMIT_FAILURES) != failures); });
-
-        if (!sent)
+        if (sent)
         {
-            result.state_ = NotSent(sent.result_code());
-            break;
+            result.datagrams_++;
         }
-
-        if (refused)
+        else if (sent.result_code() == network_stack::send_udp_result_code::NOT_SENT)
         {
             result.full_waits_++;
             task::Task::GetTask().SleepFor(milliseconds(1));
         }
         else
         {
-            result.datagrams_++;
+            result.state_ = NotSent(sent.result_code());
+            break;
         }
     }
 
@@ -727,6 +723,8 @@ minstd::string_view ToString(UdpResultCode result)
         return "too long for the interface";
     case UdpResultCode::UNREACHABLE:
         return "unreachable";
+    case UdpResultCode::NOT_SENT:
+        return "refused by the interface";
     }
 
     return "unknown";
