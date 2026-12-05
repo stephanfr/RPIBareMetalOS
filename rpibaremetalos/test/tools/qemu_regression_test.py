@@ -299,7 +299,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net down tnic0')
         check('net down', output, 'tnic0: deconfigured')
         output = send_command('net up tnic0 10.0.2.255/24')
-        check('net up', output, 'tnic0: bad configuration')
+        check('net up', output, 'tnic0: bad address')
         output = send_command('net up wlan9 10.0.2.15/24')
         check('net up', output, 'wlan9: no such interface')
         output = send_command('net up tnic0 10.0.2.15/24 10.0.2.2 10.0.2.3')

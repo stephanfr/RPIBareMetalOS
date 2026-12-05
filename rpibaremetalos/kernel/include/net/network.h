@@ -31,8 +31,14 @@ typedef enum class NetworkResult : uint32_t
 {
     SUCCESS = 0,
     NO_SUCH_INTERFACE,
-    BAD_CONFIGURATION,
+    BAD_PREFIX,
+    BAD_ADDRESS,
+    BAD_GATEWAY,
+    BAD_DNS_SERVER,
+    TABLE_FULL,
     NOT_CONFIGURED,
+    NO_ADDRESS, //  none in use: being checked, taken by another host, or no lease yet
+    NOT_DHCP,
 } NetworkResult;
 
 //  Interfaces are registered at boot and kept for good, so a reference to one stays valid.
@@ -61,7 +67,8 @@ NetworkInterfaceResult GetNetworkInterface(uint32_t index);
 NetworkInterfaceResult FindNetworkInterface(minstd::string_view name);
 
 //  The address is used once ARP finds no other host on it, within address_claim::MAX_CHECK_MS; GetAddressStatus()
-//      tells when.  Reconfiguring an interface empties its ARP cache and stops its DHCP client.
+//      tells when.  Reconfiguring an interface empties its ARP cache and stops its DHCP client; a configuration that is
+//      refused leaves the old one in place.
 
 NetworkResult ConfigureNetworkInterface(minstd::string_view name, const minimaltcpip::network_stack::configuration &configuration);
 
@@ -69,13 +76,13 @@ NetworkResult ConfigureNetworkInterface(minstd::string_view name, const minimalt
 
 NetworkResult StartDhcp(minstd::string_view name);
 
-//  Releases a DHCP lease, first waiting up to network_stack::MAX_RELEASE_WAIT_MS for ARP to find the server, so the
+//  Releases a DHCP lease, first waiting up to network_stack::MAX_RELEASE_WAIT for ARP to find the server, so the
 //      caller must be able to block.  On return the stack no longer takes the interface's frames.
 
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name);
 
-//  Each of these fails with NOT_CONFIGURED for an interface that isn't bound.  An interface waiting for its first
-//      lease reads as configured, with an unspecified address.
+//  Each of these fails with NOT_CONFIGURED for an interface that isn't configured.  GetDhcpStatus() fails with
+//      NOT_DHCP for a static configuration.
 
 using ConfigurationResult = minstd::value_result<NetworkResult, minimaltcpip::network_stack::configuration>;
 using DhcpStatusResult = minstd::value_result<NetworkResult, minimaltcpip::network_stack::dhcp_status>;

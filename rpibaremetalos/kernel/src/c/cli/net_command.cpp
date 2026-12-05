@@ -100,7 +100,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const DhcpStatusResult dhcp = GetDhcpStatus(name);
 
-            if (!dhcp || (dhcp->state_ == dhcp_client::client_state::STOPPED))
+            if (!dhcp)
             {
                 return;
             }
@@ -140,7 +140,7 @@ namespace cli::commands
             const AddressStatusResult status = GetAddressStatus(name);
             const DhcpStatusResult dhcp = GetDhcpStatus(name);
 
-            if (!status || (dhcp && (dhcp->state_ != dhcp_client::client_state::STOPPED)))
+            if (!status || dhcp)
             {
                 return;
             }
@@ -172,22 +172,21 @@ namespace cli::commands
 
                 const ConfigurationResult configured = GetNetworkInterfaceConfiguration(nic.name());
 
-                if (!configured)
+                if (!configured && (configured.result_code() != NetworkResult::NO_ADDRESS))
                 {
                     context << "  not configured\n";
                     continue;
                 }
 
-                const network_stack::configuration &configuration = *configured;
-
                 ShowDhcp(context, nic.name());
 
-                if (configuration.ip_address_.is_unspecified())
+                if (!configured)
                 {
                     ShowAddressCheck(context, nic.name());
                     continue;
                 }
 
+                const network_stack::configuration &configuration = *configured;
 
                 context << minstd::format(buffer, "  inet {}/{}, gateway {}, DNS {}\n", configuration.ip_address_.to_string(),
                                           configuration.prefix_length_,

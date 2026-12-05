@@ -18,9 +18,12 @@
 #include "task/task_impl.h"
 #include "task/wait_queue.h"
 
+#include <array>
+
 namespace
 {
     using minimaltcpip::arp_cache;
+    using minimaltcpip::binding;
     using minimaltcpip::byte_buffer;
     using minimaltcpip::byte_view;
     using minimaltcpip::ipv4_address;
@@ -34,17 +37,22 @@ namespace
     using minstd::chrono::milliseconds;
     using system_stats::KernelStatisticId;
     using Counter = network_stack::counter;
+    using BindCode = network_stack::bind_result_code;
+    using BindingCode = network_stack::binding_result_code;
 
     //  Frames taken from one interface before the others get a turn, and before the lock is let go.
 
     constexpr uint32_t RECEIVE_BATCH = 32;
     constexpr milliseconds IDLE_WAKE(1000);
-    constexpr uint64_t RELEASE_POLL_MS = 20;
 
     minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on
     minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> test_nic_interface;
     minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> wifi_interface;
     task::Mutex stack_lock;                 //  every call into stack, apart from the atomic counter reads
+
+    //  Each configured interface's binding, at its index in the interface registry; under stack_lock.
+
+    minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
     task::IODoorbell network_doorbell;
     task::WaitQueue waiters;                //  for Completions() to move: pings, lookups, UDP exchanges
 
@@ -152,12 +160,12 @@ namespace
 
                 WithStack([&]()
                           {
-                              for (uint32_t i = 0; i < network_stack::MAX_BINDINGS; i++)
+                              for (uint32_t i = 0; i < NetworkInterfaceCount(); i++)
                               {
-                                  const network_stack::interface_result nic = stack->bound_interface(i);
+                                  const NetworkInterfaceResult nic = GetNetworkInterface(i);
                                   uint32_t taken = 0;
 
-                                  while (nic && (taken < RECEIVE_BATCH))
+                                  while (bindings[i] && (taken < RECEIVE_BATCH))
                                   {
                                       const network_interface::receive_result received = nic->receive();
 
@@ -217,28 +225,153 @@ namespace
         return interface->get();
     }
 
-    //  The interface's stack state, read under the lock: NO_SUCH_INTERFACE or NOT_CONFIGURED when there is none.
+    using InterfaceIndexResult = minstd::value_result<NetworkResult, uint32_t>;
+
+    InterfaceIndexResult FindInterfaceIndex(minstd::string_view name)
+    {
+        for (uint32_t i = 0; i < NetworkInterfaceCount(); i++)
+        {
+            if (minstd::string_view(GetNetworkInterface(i)->name()) == name)
+            {
+                return i;
+            }
+        }
+
+        return minstd::unexpected(NetworkResult::NO_SUCH_INTERFACE);
+    }
+
+    NetworkResult FromBindCode(BindCode code)
+    {
+        switch (code)
+        {
+        case BindCode::SUCCESS:
+            return NetworkResult::SUCCESS;
+        case BindCode::BAD_PREFIX:
+            return NetworkResult::BAD_PREFIX;
+        case BindCode::BAD_ADDRESS:
+            return NetworkResult::BAD_ADDRESS;
+        case BindCode::BAD_GATEWAY:
+            return NetworkResult::BAD_GATEWAY;
+        case BindCode::BAD_DNS_SERVER:
+            return NetworkResult::BAD_DNS_SERVER;
+        case BindCode::ALREADY_BOUND:
+        case BindCode::TABLE_FULL:
+            break;
+        }
+
+        return NetworkResult::TABLE_FULL;
+    }
+
+    NetworkResult FromBindingCode(BindingCode code)
+    {
+        switch (code)
+        {
+        case BindingCode::SUCCESS:
+            return NetworkResult::SUCCESS;
+        case BindingCode::NO_ADDRESS:
+            return NetworkResult::NO_ADDRESS;
+        case BindingCode::NOT_DHCP:
+            return NetworkResult::NOT_DHCP;
+        case BindingCode::UNBOUND:
+        case BindingCode::RELEASING:
+            break;
+        }
+
+        return NetworkResult::NOT_CONFIGURED;
+    }
+
+    //  Binds the interface at 'index' with 'bind', in place of its binding.  bind() checks the configuration before the
+    //      interface, so the old binding goes only once the new one is known to be valid.  Under the lock.
+
+    template <typename Bind>
+    NetworkResult Rebind(uint32_t index, Bind &&bind)
+    {
+        {
+            network_stack::bind_result bound = bind();
+
+            if (bound)
+            {
+                bindings[index].emplace(minstd::move(*bound));
+                return NetworkResult::SUCCESS;
+            }
+
+            if (bound.result_code() != BindCode::ALREADY_BOUND)
+            {
+                return FromBindCode(bound.result_code());
+            }
+        }
+
+        bindings[index].reset();
+
+        network_stack::bind_result bound = bind();
+
+        if (!bound)
+        {
+            return FromBindCode(bound.result_code());
+        }
+
+        bindings[index].emplace(minstd::move(*bound));
+
+        return NetworkResult::SUCCESS;
+    }
+
+    //  The interface's binding state, read under the lock: NO_SUCH_INTERFACE or NOT_CONFIGURED when there is none.
 
     template <typename Result, typename Read>
     Result ReadBound(minstd::string_view name, Read &&read)
     {
-        const NetworkInterfaceResult nic = FindNetworkInterface(name);
+        const InterfaceIndexResult index = FindInterfaceIndex(name);
 
-        if (!nic)
+        if (!index)
         {
-            return minstd::unexpected(nic.error());
+            return minstd::unexpected(index.result_code());
         }
 
         LockGuard guard(stack_lock);
 
-        const auto value = read(*nic);
-
-        if (!value)
+        if (!bindings[*index])
         {
             return minstd::unexpected(NetworkResult::NOT_CONFIGURED);
         }
 
+        const auto value = read(*bindings[*index]);
+
+        if (!value)
+        {
+            return minstd::unexpected(FromBindingCode(value.result_code()));
+        }
+
         return *value;
+    }
+
+    //  Configures the named interface with 'bind', then has it ring the network task.
+
+    template <typename Bind>
+    NetworkResult Configure(minstd::string_view name, Bind &&bind)
+    {
+        const InterfaceIndexResult index = FindInterfaceIndex(name);
+        NetworkResult result = NetworkResult::SUCCESS;
+
+        if (!index)
+        {
+            return index.result_code();
+        }
+
+        network_interface &nic = *GetNetworkInterface(*index);
+
+        WithStack([&]()
+                  { result = Rebind(*index, [&]()
+                                    { return bind(nic); }); });
+
+        if (result != NetworkResult::SUCCESS)
+        {
+            return result;
+        }
+
+        nic.set_activity_listener(listener);
+        network_doorbell.Ring();
+
+        return NetworkResult::SUCCESS;
     }
 } // namespace
 
@@ -321,126 +454,134 @@ bool StartNetworkTask()
 
 NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_stack::configuration &configuration)
 {
-    const NetworkInterfaceResult nic = FindNetworkInterface(name);
-    bool bound = false;
-
-    if (!nic)
-    {
-        return nic.error();
-    }
-
-    WithStack([&]()
-              { bound = stack->bind(*nic, configuration, StackNow()); });
-
-    if (!bound)
-    {
-        return NetworkResult::BAD_CONFIGURATION;
-    }
-
-    nic->set_activity_listener(listener);
-    network_doorbell.Ring();
-
-    return NetworkResult::SUCCESS;
+    return Configure(name, [&](network_interface &nic)
+                     { return stack->bind(nic, configuration, StackNow()); });
 }
 
 NetworkResult StartDhcp(minstd::string_view name)
 {
-    const NetworkInterfaceResult nic = FindNetworkInterface(name);
-    bool started = false;
-
-    if (!nic)
-    {
-        return nic.error();
-    }
-
-    WithStack([&]()
-              { started = stack->start_dhcp(*nic, StackNow()); });
-
-    if (!started)
-    {
-        return NetworkResult::BAD_CONFIGURATION;
-    }
-
-    nic->set_activity_listener(listener);
-    network_doorbell.Ring();
-
-    return NetworkResult::SUCCESS;
+    return Configure(name, [](network_interface &nic)
+                     { return stack->start_dhcp(nic, StackNow()); });
 }
 
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 {
-    const NetworkInterfaceResult nic = FindNetworkInterface(name);
-    const minimaltcpip::stack_time give_up = StackNow() + network_stack::MAX_RELEASE_WAIT;
-    bool unbound = false;
+    const InterfaceIndexResult index = FindInterfaceIndex(name);
 
-    if (!nic)
+    if (!index)
     {
-        return nic.error();
+        return index.result_code();
     }
+
+    //  The stack ends the release itself when polled, which the network task does at least every IDLE_WAKE.
+
+    const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(network_stack::MAX_RELEASE_WAIT + IDLE_WAKE).count());
+    network_interface &nic = *GetNetworkInterface(*index);
+    minstd::optional<binding> &held = bindings[*index];
+    minimaltcpip::control_block_id releasing;
+    NetworkResult result = NetworkResult::SUCCESS;
+
+    WithStack([&]()
+              {
+                  if (!held)
+                  {
+                      result = NetworkResult::NOT_CONFIGURED;
+                      return;
+                  }
+
+                  releasing = held->id();
+
+                  //  RELEASING: another task's release, which this one waits for as well.
+
+                  const binding::begin_release_result started = held->begin_release(StackNow());
+
+                  if (!started && (started.result_code() != BindingCode::RELEASING))
+                  {
+                      result = FromBindingCode(started.result_code());
+                  } });
+
+    if (result != NetworkResult::SUCCESS)
+    {
+        return result;
+    }
+
+    network_doorbell.Ring();
 
     //  The network task runs ARP meanwhile, so the lock isn't held across the wait.
 
-    while (StackNow() < give_up)
+    for (;;)
     {
-        bool ready = false;
+        uint32_t seen;
+        uint64_t now_us;
+        bool ours;
+        bool done = false;
 
-        WithStack([&]()
-                  { ready = stack->prepare_release(*nic, StackNow()); });
-
-        if (ready)
         {
-            break;
+            LockGuard guard(stack_lock);
+
+            //  Another task may have finished the release, or configured the interface again since.
+
+            ours = held && (held->id() == releasing);
+            seen = stack->completions();
+            now_us = NowUs();
+
+            if (ours && (!held->address_status() || (now_us >= deadline_us)))
+            {
+                held.reset();
+                done = true;
+            }
         }
 
-        network_doorbell.Ring();
-        task::Task::GetTask().SleepFor(milliseconds(RELEASE_POLL_MS));
+        if (!ours)
+        {
+            return NetworkResult::SUCCESS;
+        }
+
+        if (done)
+        {
+            nic.clear_activity_listener();
+            return NetworkResult::SUCCESS;
+        }
+
+        waiters.Wait([&]()
+                     { return stack->completions() != seen; },
+                     task::WaitReason::EVENT, microseconds(deadline_us - now_us));
     }
-
-    WithStack([&]()
-              { unbound = stack->unbind(*nic, StackNow()); });
-
-    if (!unbound)
-    {
-        return NetworkResult::NOT_CONFIGURED;
-    }
-
-    nic->clear_activity_listener();
-
-    return NetworkResult::SUCCESS;
 }
 
 ConfigurationResult GetNetworkInterfaceConfiguration(minstd::string_view name)
 {
-    return ReadBound<ConfigurationResult>(name, [](const network_interface &nic)
-                                          { return stack->configured(nic); });
+    return ReadBound<ConfigurationResult>(name, [](const binding &bound)
+                                          { return bound.configuration(); });
 }
 
 DhcpStatusResult GetDhcpStatus(minstd::string_view name)
 {
-    return ReadBound<DhcpStatusResult>(name, [](const network_interface &nic)
-                                       { return stack->dhcp(nic); });
+    return ReadBound<DhcpStatusResult>(name, [](const binding &bound)
+                                       { return bound.dhcp(); });
 }
 
 AddressStatusResult GetAddressStatus(minstd::string_view name)
 {
-    return ReadBound<AddressStatusResult>(name, [](const network_interface &nic)
-                                          { return stack->address_status(nic); });
+    return ReadBound<AddressStatusResult>(name, [](const binding &bound)
+                                          { return bound.address_status(); });
 }
 
 NeighboursResult GetNeighbours(minstd::string_view name)
 {
-    return ReadBound<NeighboursResult>(name, [](const network_interface &nic)
+    return ReadBound<NeighboursResult>(name, [](const binding &bound) -> minstd::value_result<BindingCode, Neighbours>
                                        {
-                                           const network_stack::neighbours_result cache = stack->neighbours(nic);
-                                           minstd::optional<Neighbours> in_use;
+                                           const binding::neighbours_result cache = bound.neighbours();
 
-                                           if (cache)
+                                           if (!cache)
                                            {
-                                               in_use = Neighbours();
-
-                                               cache->for_each([&](const arp_cache::entry &entry)
-                                                               { in_use->entries_[in_use->count_++] = entry; });
+                                               return minstd::unexpected(cache.result_code());
                                            }
+
+                                           Neighbours in_use;
+
+                                           cache->for_each([&](const arp_cache::entry &entry)
+                                                           { in_use.entries_[in_use.count_++] = entry; });
 
                                            return in_use; });
 }
@@ -752,10 +893,22 @@ minstd::string_view ToString(NetworkResult result)
         return "success";
     case NetworkResult::NO_SUCH_INTERFACE:
         return "no such interface";
-    case NetworkResult::BAD_CONFIGURATION:
-        return "bad configuration";
+    case NetworkResult::BAD_PREFIX:
+        return "bad prefix";
+    case NetworkResult::BAD_ADDRESS:
+        return "bad address";
+    case NetworkResult::BAD_GATEWAY:
+        return "bad gateway";
+    case NetworkResult::BAD_DNS_SERVER:
+        return "bad DNS server";
+    case NetworkResult::TABLE_FULL:
+        return "no free binding";
     case NetworkResult::NOT_CONFIGURED:
         return "not configured";
+    case NetworkResult::NO_ADDRESS:
+        return "no address in use";
+    case NetworkResult::NOT_DHCP:
+        return "not DHCP";
     }
 
     return "unknown";

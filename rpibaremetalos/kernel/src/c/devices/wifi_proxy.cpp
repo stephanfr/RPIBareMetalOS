@@ -703,7 +703,7 @@ namespace
 
     bool DhcpRunning(const DhcpStatusResult &status)
     {
-        return status && (status->state_ != dhcp_client::client_state::STOPPED);
+        return status.has_value();
     }
 
     //  On link up wlan0 asks for a lease, unless it was configured by hand (`net up`) or still holds one from before
@@ -717,7 +717,8 @@ namespace
         }
 
         const DhcpStatusResult status = GetDhcpStatus(WIFI_INTERFACE_NAME);
-        const bool configured = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME).has_value();
+        const ConfigurationResult configuration = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME);
+        const bool configured = configuration || (configuration.result_code() == NetworkResult::NO_ADDRESS);
         const bool dhcp = DhcpRunning(status);
         const bool leased = dhcp && ((status->state_ == dhcp_client::client_state::BOUND) || (status->state_ == dhcp_client::client_state::RENEWING) ||
                                      (status->state_ == dhcp_client::client_state::REBINDING));

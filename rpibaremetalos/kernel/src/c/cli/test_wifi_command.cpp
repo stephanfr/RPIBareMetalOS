@@ -106,7 +106,7 @@ namespace cli::commands
             return (GetWiFiLinkStatus().state == WIFI_LINK_UP) && session.nic.link_up();
         }
 
-        //  STOPPED when wlan0 isn't configured.
+        //  STOPPED when wlan0 isn't configured by DHCP.
 
         network_stack::dhcp_status DhcpNow()
         {

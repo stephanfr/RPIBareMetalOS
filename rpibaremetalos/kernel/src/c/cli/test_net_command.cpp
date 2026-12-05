@@ -528,8 +528,7 @@ namespace cli::commands
             session.Check(AddressIs(network_stack::address_state::CONFLICT), "the gateway's address wasn't found taken");
             session.Check((Count(Counter::ARP_PROBES_SENT) == probes + 1) && (Count(Counter::ADDRESS_CONFLICTS) == conflicts + 1),
                           "the conflict didn't come from the first probe");
-            session.Check(configured && configured->ip_address_.is_unspecified(),
-                          "the gateway's address was used");
+            session.Check(configured.result_code() == NetworkResult::NO_ADDRESS, "the gateway's address was used");
             session.context << "  static address: the gateway's refused, another host answered its probe\n";
         }
 
