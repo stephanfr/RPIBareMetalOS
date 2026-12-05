@@ -106,7 +106,7 @@ mac_address RingNetworkInterface::address() const
     return ip_address_;
 }
 
-uint32_t RingNetworkInterface::mtu() const
+minstd::optional<uint32_t> RingNetworkInterface::mtu() const
 {
     Guard guard(lock_);
 

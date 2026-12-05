@@ -6,6 +6,7 @@
 
 #include <fixed_string>
 #include <memory_resource>
+#include <optional>
 #include <string_view>
 
 #include <minimaltcpip.h>
@@ -38,7 +39,7 @@ public:
     }
 
     minimaltcpip::mac_address address() const override;
-    uint32_t mtu() const override;
+    minstd::optional<uint32_t> mtu() const override;
     bool link_up() const override;
     uint32_t link_ups() const override;
 
@@ -75,7 +76,7 @@ private:
     bool link_up_ = false;
     uint32_t link_ups_ = 0;
     bool broken_ = false;       //  from a protocol error until the driver's process is released
-    uint32_t mtu_ = 0;
+    minstd::optional<uint32_t> mtu_;
     minimaltcpip::mac_address ip_address_;
     uint32_t protocol_errors_ = 0;
     minimaltcpip::interface_counters counters_{};

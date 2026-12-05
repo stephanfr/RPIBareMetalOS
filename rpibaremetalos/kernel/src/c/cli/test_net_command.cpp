@@ -1255,8 +1255,8 @@ namespace cli::commands
         if (session.Check(first != 0, "the test NIC driver didn't bring its link up"))
         {
             session.Check(session.nic.address() == NIC, "the interface's address isn't the driver's");
-            session.Check(session.nic.mtu() == 1500, "the interface's MTU isn't the driver's");
-            session.context << minstd::format(buffer, "  driver {} up, MTU {}\n", first, session.nic.mtu());
+            session.Check(session.nic.mtu() == 1500U, "the interface's MTU isn't the driver's");
+            session.context << minstd::format(buffer, "  driver {} up, MTU {}\n", first, session.nic.mtu().value_or(0));
 
             Drain(session.nic);
             CheckEcho(session, ECHO_FRAMES, "echo");

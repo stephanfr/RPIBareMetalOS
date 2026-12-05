@@ -164,9 +164,16 @@ namespace cli::commands
                 network_interface &nic = *GetNetworkInterface(i);
 
                 const interface_counters counters = nic.counters();
+                const minstd::optional<uint32_t> mtu = nic.mtu();
+                minstd::fixed_string<16> mtu_text("unknown");
+
+                if (mtu)
+                {
+                    minstd::format(mtu_text, "{}", *mtu);
+                }
 
                 context << minstd::format(buffer, "{}: link {}, MAC {}, MTU {}\n", nic.name(), nic.link_up() ? "up" : "down",
-                                          nic.address().to_string(), nic.mtu());
+                                          nic.address().to_string(), mtu_text);
                 context << minstd::format(buffer, "  {} frames ({} bytes) received, {} ({} bytes) sent\n", counters.frames_received_,
                                           counters.bytes_received_, counters.frames_sent_, counters.bytes_sent_);
 
