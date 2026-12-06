@@ -32,6 +32,7 @@
 #define BROADCAST_ADDRESS   0xFFFFFFFFU
 #define IP_PROTOCOL_ICMP    1
 #define IP_PROTOCOL_UDP     17
+#define IP_PROTOCOL_UNKNOWN 253     /* reserved for experiments (RFC 3692) */
 #define UDP_HEADER          8
 
 #define DHCP_SERVER_PORT    67
@@ -1012,7 +1013,7 @@ static void SendHostile(TestNic *nic, uint32_t target)
     Deliver(nic, frame, length);
 
     length = EchoFrame(nic, frame, ICMP_ECHO_REQUEST, TEST_NIC_PEER_ADDRESS, target, 8);
-    ip[9] = 6;
+    ip[9] = IP_PROTOCOL_UNKNOWN;
     REDO_IP_CHECKSUM();
     Deliver(nic, frame, length);
 
