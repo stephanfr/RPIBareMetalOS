@@ -13,8 +13,9 @@ LD           := g++
 AR           := ar
 CPREPROCESSOR := cpp
 
-C_FLAGS            := -Wall -nostdinc -nostdlib -fno-exceptions -fno-unwind-tables
-CPP_FLAGS          := $(C_FLAGS) -std=c++20 -fno-rtti
+C_CPP_SHARED_FLAGS := -Wall -nostdinc -nostdlib -fno-exceptions -fno-unwind-tables
+C_FLAGS := -std=c17 $(C_CPP_SHARED_FLAGS)
+CPP_FLAGS := -std=c++20 -fno-rtti $(C_CPP_SHARED_FLAGS)
 OPTIMIZATION_FLAGS := -O2
 LDFLAGS            :=
 

@@ -1,10 +1,11 @@
 /*
  *   Preprocessed into build/hypervisor.ld by the Makefile, so the layout comes from include/hypervisor_config.h.
  *
- *   Linked at its fixed physical address: EL2 runs with the MMU off, so no position independence is needed.
+ *   Linked at its fixed physical address: EL2's translation is an identity map, so no position independence is needed.
  */
 
 #include "hypervisor_config.h"
+#include "hypervisor_mmu.h"
 
 ENTRY(HypervisorInstall)
 
@@ -13,6 +14,12 @@ SECTIONS
     . = HYPERVISOR_LOAD_ADDRESS;
 
     .header : { KEEP(*(.header)) }                          /*  must be first: the 64-byte image header  */
+
+    /*  At the same place in every image: a live update copies the new image over them while they are in use.  */
+    .el2_tables ALIGN(4096) : { KEEP(*(.el2_tables)) }
+    ASSERT(ADDR(.el2_tables) == HYPERVISOR_EL2_TABLES_ADDRESS, "EL2's tables moved")
+    ASSERT(SIZEOF(.el2_tables) == HYPERVISOR_EL2_TABLES_SIZE, "EL2's tables changed size")
+
     .text :   { *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
 

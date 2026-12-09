@@ -19,5 +19,6 @@
 
 #define MAX_CORES 16
 #define S_MAX_KERNEL_COMMAND_LINE_LENGTH 2048
-#define S_FULL_CPU_STATE_FRAME_SIZE 288 		        //  Space needed on stack to save all the registers during ISR - must match size of 'FullCPUState'
+#define S_FULL_CPU_STATE_FRAME_SIZE 816 		        //  Space needed on stack to save all the registers during ISR - must match size of 'FullCPUState'
+#define S_FP_SIMD_FRAME_OFFSET 288                       //  Where 'FullCPUState' holds v0-v31, FPCR and FPSR
 #define S_KERNEL_VA_BASE 0xFFFFFF8000000000

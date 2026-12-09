@@ -1,0 +1,60 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "task/embedded_images.h"
+
+#include <string.h>
+
+extern "C" const uint8_t __embedded_hello_start[];
+extern "C" const uint8_t __embedded_hello_end[];
+extern "C" const uint8_t __embedded_hw_rng_driver_start[];
+extern "C" const uint8_t __embedded_hw_rng_driver_end[];
+extern "C" const uint8_t __embedded_console_driver_start[];
+extern "C" const uint8_t __embedded_console_driver_end[];
+extern "C" const uint8_t __embedded_sd_card_driver_start[];
+extern "C" const uint8_t __embedded_sd_card_driver_end[];
+extern "C" const uint8_t __embedded_test_nic_driver_start[];
+extern "C" const uint8_t __embedded_test_nic_driver_end[];
+extern "C" const uint8_t __embedded_wifi_driver_start[];
+extern "C" const uint8_t __embedded_wifi_driver_end[];
+
+namespace
+{
+    constexpr size_t MAX_NAME_LENGTH = 64;
+
+    //  Static, of link-time constants only, so no code builds it.  Built on the stack, GCC 13 zero-filled it with
+    //      16-byte stores at an 8-byte-aligned address despite -mstrict-align, which faults with strict_align=1.
+
+    struct ImageBounds
+    {
+        const char *name;
+        const uint8_t *start;
+        const uint8_t *end;
+    };
+
+    const ImageBounds IMAGES[] = {
+        {"hello.bin", __embedded_hello_start, __embedded_hello_end},
+        {"hw_rng_driver.bin", __embedded_hw_rng_driver_start, __embedded_hw_rng_driver_end},
+        {"console_driver.bin", __embedded_console_driver_start, __embedded_console_driver_end},
+        {"sd_card_driver.bin", __embedded_sd_card_driver_start, __embedded_sd_card_driver_end},
+        {"test_nic_driver.bin", __embedded_test_nic_driver_start, __embedded_test_nic_driver_end},
+        {"wifi_driver.bin", __embedded_wifi_driver_start, __embedded_wifi_driver_end},
+    };
+} // namespace
+
+bool FindEmbeddedImage(const char *name, EmbeddedImage &image)
+{
+    for (const ImageBounds &candidate : IMAGES)
+    {
+        if (strncmp(name, candidate.name, MAX_NAME_LENGTH) == 0)
+        {
+            image.name = candidate.name;
+            image.image = candidate.start;
+            image.size = static_cast<size_t>(candidate.end - candidate.start);
+            return true;
+        }
+    }
+
+    return false;
+}

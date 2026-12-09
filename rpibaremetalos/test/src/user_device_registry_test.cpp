@@ -73,6 +73,21 @@ namespace
         }
     }
 
+    TEST(UserDeviceRegistryTests, TheWiFiControllerTakesTheCardInterruptOnThePi4AndPi5Only)
+    {
+        UserDeviceDescriptor descriptor{};
+
+        CHECK_FALSE(FindUserDevice(RPIBoardType::RPI3, DEVICE_NAME_WIFI_SDIO, descriptor));
+
+        CHECK_TRUE(FindUserDevice(RPIBoardType::RPI4, DEVICE_NAME_WIFI_SDIO, descriptor));
+        CHECK_EQUAL(0xFE300000ULL, descriptor.registers_physical);
+        CHECK_EQUAL(static_cast<int>(Interrupts::WIFI_SDIO), static_cast<int>(descriptor.interrupt));
+
+        CHECK_TRUE(FindUserDevice(RPIBoardType::RPI5, DEVICE_NAME_WIFI_SDIO, descriptor));
+        CHECK_EQUAL(0x1001100000ULL, descriptor.registers_physical);
+        CHECK_EQUAL(static_cast<int>(Interrupts::WIFI_SDIO), static_cast<int>(descriptor.interrupt));
+    }
+
     TEST(UserDeviceRegistryTests, LookupByNameAndByIdAgree)
     {
         for (RPIBoardType board : BOARDS)

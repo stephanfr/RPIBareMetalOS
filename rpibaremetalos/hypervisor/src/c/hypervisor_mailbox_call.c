@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 //  The VideoCore mailbox at EL2: one property-channel exchange, and MAILBOX_CALL, which sends VM 1's messages once
-//      stage-2 has taken the mailbox registers away from it (STAGE2_EL0_DRIVERS_PLAN.md B2).
+//      stage-2 has taken the mailbox registers away from it.
 
 #include "hypervisor_internal.h"
 
@@ -55,7 +55,8 @@ static void DropStaleReplies(uint64_t registers)
     }
 }
 
-//  The MMU is off, so the message's stores are uncached: the DSB alone makes them visible to the VideoCore.
+//  The message is in memory by now, in the pool (Device memory to EL2) or cleaned by HypervisorMailboxExchange: the
+//      DSB alone makes its stores visible to the VideoCore.
 
 static uint32_t Post(uint64_t registers, uint32_t request, uint64_t deadline)
 {
@@ -95,7 +96,7 @@ static uint32_t AwaitReply(uint64_t registers, uint32_t request, uint64_t deadli
     }
 }
 
-uint32_t HypervisorMailboxExchange(uint64_t registers, uint64_t message, uint32_t timeout_ms)
+uint32_t HypervisorMailboxExchange(uint64_t registers, uint64_t message, uint32_t size, uint32_t timeout_ms)
 {
     if ((registers == 0) || ((message & 0xF) != 0) || (message >= VC_BUS_ALIAS_LIMIT))
     {
@@ -106,8 +107,16 @@ uint32_t HypervisorMailboxExchange(uint64_t registers, uint64_t message, uint32_
     const uint64_t deadline = DeadlineAfter(timeout_ms);
 
     DropStaleReplies(registers);
+    HypCleanInvalidateToPoC(message, size);
 
-    return Post(registers, request, deadline) && AwaitReply(registers, request, deadline);
+    if (!Post(registers, request, deadline) || !AwaitReply(registers, request, deadline))
+    {
+        return 0;
+    }
+
+    HypCleanInvalidateToPoC(message, size);
+
+    return 1;
 }
 
 static void CopyWords(uint64_t destination, uint64_t source, uint32_t size)

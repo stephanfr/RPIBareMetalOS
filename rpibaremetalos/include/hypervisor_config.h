@@ -78,6 +78,7 @@
 #define HVC_FN_MAILBOX_CALL (HVC_FN_BASE + 7)
 #define HVC_FN_STAGE2_AUDIT (HVC_FN_BASE + 8)
 #define HVC_FN_LOCKDOWN (HVC_FN_BASE + 9)
+#define HVC_FN_DEVICE_TRANSFER (HVC_FN_BASE + 10)
 
 #define HVC_SUCCESS 0
 #define HVC_NOT_SUPPORTED (-1)
@@ -86,6 +87,7 @@
 #define HVC_UPDATE_ABORTED (-4)
 #define HVC_TIMED_OUT (-5)
 #define HVC_BUSY (-6) //  MAILBOX_CALL: the message is still with the VideoCore; call again with HVC_MAILBOX_CONTINUE
+#define HVC_DEVICE_FAULT (-7) //  DEVICE_TRANSFER: the device faulted EL2's access; the words before it moved
 
 #define HVC_CONSOLE_WRITE_MAX 48 //  bytes per call, carried in x2-x7
 #define HVC_CONSOLE_WRITE_WORDS 6
@@ -116,6 +118,16 @@
 #define HVC_MAILBOX_CONTINUE 1
 #define HVC_MAILBOX_SLICE_MS 5
 #define HVC_MAILBOX_TIMEOUT_MS 1000
+
+//  DEVICE_TRANSFER(port, buffer, words, direction): 'words' 32-bit accesses to one register of a mediated device, in
+//      one trap rather than one each.  'port' is the register's physical address, and must be a device's data port: an
+//      SDHCI's buffer data port, or any register of the test device.  'buffer' is 4-byte aligned RAM VM 1 maps as its
+//      own.  EL2 reads and writes the buffer uncached: the caller cleans it before a write to the device, and cleans and
+//      invalidates it before a read and invalidates it again after.
+
+#define HVC_TRANSFER_MAX_WORDS 128 //  one 512-byte block
+#define HVC_TRANSFER_TO_BUFFER 0
+#define HVC_TRANSFER_TO_DEVICE 1
 
 //  STAGE2_AUDIT, for bringing up a board: a blocked device page VM 1 touches is passed through and reported, up to
 //      this many times, instead of faulting.  Only before stage-2 is first enabled.

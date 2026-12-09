@@ -27,8 +27,9 @@
 #define SYS_CHANNEL_REPLY_NUMBER    14
 #define SYS_CHANNEL_POST_NUMBER     15
 #define SYS_INTERRUPT_ROUTE_NUMBER  16
+#define SYS_DEVICE_TRANSFER_NUMBER  17
 
-#define NUMBER_OF_SYSTEM_CALLS 17
+#define NUMBER_OF_SYSTEM_CALLS 18
 
 #ifndef __ASSEMBLER__
 
@@ -67,6 +68,7 @@ extern "C"
     int sc_InterruptWait(uint32_t handle, uint64_t timeout_microseconds);
     int sc_InterruptAck(uint32_t handle);
     int sc_InterruptRoute(uint32_t handle, uint32_t channel);
+    int sc_DeviceTransfer(uint32_t handle, uint64_t offset, void *buffer, uint32_t words, uint32_t direction);
 
     //  The channel calls, for a driver: results and the memory's layout are in channels.h.
 

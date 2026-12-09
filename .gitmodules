@@ -13,3 +13,6 @@
 [submodule "deps/baremetalbase"]
 	path = deps/baremetalbase
 	url = https://github.com/stephanfr/baremetalbase.git
+[submodule "deps/minimaltcpip"]
+	path = deps/minimaltcpip
+	url = https://github.com/stephanfr/minimaltcpip.git

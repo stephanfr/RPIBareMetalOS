@@ -4,7 +4,7 @@
 
 include ../Makefile.aarch64.mk
 
-SRC_ROOT := src
+SRC_ROOT := kernel/src
 BUILD_ROOT := build
 IMAGE_DIR   := image
 
@@ -19,6 +19,14 @@ QEMU_RPI4_MEMORY       ?= 2G
 #  62.5 MHz.  Keep in step with test/tools/qemu_machines.py.
 QEMU_RPI3_CPU_FLAGS    := -global cortex-a53-arm-cpu.cntfrq=19200000
 QEMU_RPI4_CPU_FLAGS    := -global cortex-a72-arm-cpu.cntfrq=54000000
+
+#  The boards' device trees, loaded where the kernel is told to look for them (devicetree= on the command line), since
+#  QEMU loads the supervisor's ELF over the word the firmware would fill.  Keep DTB_ADDRESS in step with
+#  qemu_regression_test.py.
+QEMU_DTB_ADDRESS       := 0x30000000
+QEMU_RPI3_DTB          := redistrib/bcm2710-rpi-3-b-plus.dtb
+QEMU_RPI4_DTB          := redistrib/bcm2711-rpi-4-b.dtb
+QEMU_DTB_FLAGS          = -device loader,file=$(1),addr=$(QEMU_DTB_ADDRESS),force-raw=on
 
 SOAK_DURATION_SECONDS          ?= 3600
 SOAK_MIN_INTERVAL_SECONDS      ?= 0.2
@@ -44,6 +52,7 @@ $(BUILD_ROOT)/c/devices/rpi3 \
 $(BUILD_ROOT)/c/devices/rpi4 \
 $(BUILD_ROOT)/c/devices/rpi5 \
 $(BUILD_ROOT)/c/devices/video \
+$(BUILD_ROOT)/c/net \
 $(BUILD_ROOT)/c/isr \
 $(BUILD_ROOT)/c/filesystem \
 $(BUILD_ROOT)/c/services \
@@ -64,6 +73,7 @@ C_DIRS     := c \
 			  c/devices/rpi4 \
 			  c/devices/rpi5 \
 			  c/devices/video \
+			  c/net \
 			  c/isr \
 			  c/filesystem \
 			  c/services \
@@ -82,6 +92,7 @@ CPP_DIRS   := c \
 			  c/devices/rpi4 \
 			  c/devices/rpi5 \
 			  c/devices/video \
+			  c/net \
 			  c/isr \
 			  c/filesystem \
 			  c/services \
@@ -109,9 +120,9 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -Iinclude $(INCLUDE_DIRS)
-LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
-LDLIBS = -lfat32filesystem -lminimalstdio -lminimalclib -lminimalstdlib
+INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/include -Iinclude $(INCLUDE_DIRS)
+LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
+LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -120,10 +131,10 @@ LDLIBS = -lfat32filesystem -lminimalstdio -lminimalclib -lminimalstdlib
 #  and the kernel relinks only when an archive's timestamp actually moves.
 
 DEPS_ROOT := ../deps
-DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem
+DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip
 DEP_LIBS := $(foreach lib,$(DEP_LIB_NAMES),$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
 
-LINKER_SCRIPT_TEMPLATE=link.template.ld
+LINKER_SCRIPT_TEMPLATE=kernel/link.template.ld
 LINKER_SCRIPT=$(BUILD_ROOT)/link.ld
 
 #  Rule R2: code that can run BEFORE the high-VA jump must not load a symbol's address
@@ -143,12 +154,12 @@ LINKER_SCRIPT=$(BUILD_ROOT)/link.ld
 #  =TCREL1VAL, =MIDR_EL1_*, =RPI_BOARD_ENUM_* and the *_running_at_high_va jump targets
 #  are all outside it by construction.
 
-BOOT_ASM := src/asm/start.S src/asm/mmu.S src/asm/get_boot_time_settings.S src/asm/identify_board_type.S
+BOOT_ASM := $(addprefix $(SRC_ROOT)/asm/,start.S mmu.S get_boot_time_settings.S identify_board_type.S)
 
 check_boot_asm:
 	@if grep -nE 'ldr[[:space:]]+[xw][0-9]+,[[:space:]]*=(__|running_in_)' $(BOOT_ASM) \
 	    | grep -vE 'PHYSICAL-ENTRY-POINT|LINKER-CONSTANT' ; then \
-	    echo "ERROR: symbol-address literal load in the boot path.  Use adrp/adr (rule R2 in the address-space plan)."; \
+	    echo "ERROR: symbol-address literal load in the boot path.  Use adrp/adr (rule R2 in Makefile.aarch64.mk)."; \
 	    exit 1; \
 	fi
 
@@ -164,29 +175,66 @@ all_clean: clean all
 
 #  ---- User space ------------------------------------------------------------
 #
-#  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a
-#  40-byte UserImageHeader at offset 0 so the loader can tell text, statistics and data
-#  apart (a flat binary has no section table).  It is built with its own flags and its own linker
-#  script and shares NOTHING with the kernel link -- user/syscalls.S deliberately
-#  duplicates the sc_* stubs rather than linking the kernel's copies.  Its only include
-#  path is include/uapi, the user ABI, so a user program cannot include a kernel header.
+#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), and the runtime both link
+#      (runtime/).  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a 40-byte
+#      UserImageHeader at offset 0 so the loader can tell text, statistics and data apart (a flat binary has no section
+#      table).  It is built with its own flags and its own linker script and shares NOTHING with the kernel link --
+#      runtime/syscalls.S deliberately duplicates the sc_* stubs rather than linking the kernel's copies.  Its include
+#      paths are include/uapi, the user ABI, and userland/'s own, so a user program cannot include a kernel header.
 
-USER_DIR      := user
+USERLAND_DIR  := userland
+RUNTIME_DIR   := $(USERLAND_DIR)/runtime
+APPS_DIR      := $(USERLAND_DIR)/apps
+DRIVERS_DIR   := $(USERLAND_DIR)/drivers
 USER_BUILD    := $(BUILD_ROOT)/user
 USER_BIN      := $(USER_BUILD)/hello.bin
 USER_ELF      := $(USER_BUILD)/hello.elf
-USER_LD_TEMPLATE := $(USER_DIR)/user.template.ld
+USER_LD_TEMPLATE := $(RUNTIME_DIR)/user.template.ld
 USER_LD       := $(USER_BUILD)/user.ld
-USER_SRC      := $(USER_DIR)/crt0.S $(USER_DIR)/syscalls.S $(USER_DIR)/hello.c
-USER_RUNTIME  := $(USER_DIR)/crt0.S $(USER_DIR)/syscalls.S
+USER_RUNTIME  := $(RUNTIME_DIR)/crt0.S $(RUNTIME_DIR)/syscalls.S
+USER_SRC      := $(USER_RUNTIME) $(APPS_DIR)/hello.c
 
-#  The EL0 drivers: user images like hello.bin, one per user/<name>_driver.c, linked into the kernel rather than put
-#      on the SD card.
+#  A driver also links the rest of the runtime (the string functions, C++'s support) and the code drivers share.
 
-USER_DRIVERS := hw_rng console sd_card
+DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
+DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
+
+#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/, linked into the kernel rather than
+#      put on the SD card.
+
+USER_DRIVERS := hw_rng console sd_card test_nic wifi
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
-                 -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi
+                 -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
+                 -fno-tree-loop-distribute-patterns
+
+USER_C_FLAGS  := -std=c17
+
+#  C++ at EL0 has no exceptions, RTTI or heap, and no libstdc++: runtime/cxx_runtime.cpp holds what it needs instead.
+
+USER_CXX_FLAGS := -std=c++20 -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables \
+                  -fno-threadsafe-statics -fno-use-cxa-atexit
+
+#  The CYW43455's firmware (Pi 4 and Pi 5) is under the Cypress/Infineon licence, so it is never committed:
+#      `make wifi-firmware` fetches it from a pinned commit of RPi-Distro's firmware-nonfree, checks it, and keeps it
+#      in $(WIFI_FIRMWARE_DIR); each image build then puts it in /firmware on the boot partition, where the kernel
+#      loads it from.  The "minimal" image, as Circle uses: it has the firmware's own WPA2 supplicant (idsup), which
+#      the "standard" one at this commit (7.45.265) dropped for SAE.
+
+WIFI_FIRMWARE_DIR := wifi-firmware
+WIFI_FIRMWARE_COMMIT := c9d3ae6584ab79d19a4f94ccf701e888f9f87a53
+WIFI_FIRMWARE_URL := https://github.com/RPi-Distro/firmware-nonfree/raw/$(WIFI_FIRMWARE_COMMIT)/debian/config/brcm80211
+
+.PHONY: wifi-firmware
+wifi-firmware:
+	@mkdir -p $(WIFI_FIRMWARE_DIR)
+	curl -sfL -o $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin $(WIFI_FIRMWARE_URL)/cypress/cyfmac43455-sdio-minimal.bin
+	curl -sfL -o $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.txt $(WIFI_FIRMWARE_URL)/brcm/brcmfmac43455-sdio.txt
+	curl -sfL -o $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.clm_blob $(WIFI_FIRMWARE_URL)/cypress/cyfmac43455-sdio.clm_blob
+	cd $(WIFI_FIRMWARE_DIR) && printf '%s  %s\n' \
+		3075cb0bdc4b28ed4f08e01b1a216d0ebc70f4022d9d3272a4a43b3c90456e60 brcmfmac43455-sdio.bin \
+		ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d brcmfmac43455-sdio.txt \
+		9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1 brcmfmac43455-sdio.clm_blob | sha256sum -c
 
 #  sd.img is a whole-disk image with an MBR, not a bare filesystem, so mtools needs the
 #  byte offset of the partition to write into -- plain "::" gives "non DOS media".
@@ -203,16 +251,29 @@ $(USER_LD): $(USER_LD_TEMPLATE) $(wildcard include/uapi/*.h)
 	$(CPREPROCESSOR) -P -Iinclude/uapi $(USER_LD_TEMPLATE) -o $(USER_LD)
 
 $(USER_BIN): $(USER_SRC) $(USER_LD) $(wildcard include/uapi/*.h)
-	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_ELF) $(USER_SRC)
+	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) -T $(USER_LD) -o $(USER_ELF) $(USER_SRC)
 	$(OBJCOPY) -O binary $(USER_ELF) $(USER_BIN)
 
-$(USER_BUILD)/%_driver.bin: $(USER_RUNTIME) $(USER_DIR)/%_driver.c $(USER_LD) $(wildcard include/uapi/*.h)
-	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(USER_RUNTIME) $(USER_DIR)/$*_driver.c
+#  A driver is userland/drivers/<name>/*.c and *.cpp, one of them <name>_driver.c or .cpp with its main(), plus the
+#      shared drivers/lib and the runtime.  Its C++ compiles to objects first, with its own flags, then links with the C.
+
+DRIVER_INCLUDES = -I$(DRIVERS_DIR)/lib -I$(DRIVERS_DIR)/$*
+
+.SECONDEXPANSION:
+$(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DRIVERS_DIR)/$$*/*.c $(DRIVERS_DIR)/$$*/*.cpp) \
+                            $$(wildcard $(DRIVERS_DIR)/$$*/*.h) $(wildcard $(DRIVERS_DIR)/lib/*.h) $(wildcard $(RUNTIME_DIR)/*.h) \
+                            $(USER_LD) $(wildcard include/uapi/*.h)
+	@mkdir -p $(USER_BUILD)/$*_objects
+	rm -f $(USER_BUILD)/$*_objects/*.o
+	for source in $(filter %.cpp,$^); do \
+		$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) $(DRIVER_INCLUDES) -c $$source -o $(USER_BUILD)/$*_objects/$$(basename $$source .cpp).o || exit 1; \
+	done
+	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
 user: checkdirs $(USER_BIN) $(DRIVER_BINS)
 
-#  The user images linked into the kernel (src/asm/embedded_images.S, D8 in STAGE2_EL0_DRIVERS_PLAN.md).  .incbin
+#  The user images linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
 #      isn't in the assembler's dependency output, so the object names them here.
 
 EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)
@@ -264,7 +325,8 @@ hypervisor-update-test:
 $(HYPERVISOR_UPDATE_TEST_BIN): hypervisor-update-test
 	@:
 
-$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN)
+$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) \
+        $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(IMG)
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
 	/bin/cp redistrib/*.* image/.
@@ -279,17 +341,23 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(USER_BIN) ::/hello.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
+	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
+		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
+		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
+		mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
+	fi
 
 $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
 	$(LD) $(LDFLAGS) $(OBJ) $(LDLIBS) -g -T $(LINKER_SCRIPT) -o $(ELF)
 
-#  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.
+#  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.  abspath removes the '..'s without
+#      looking at the disk: lib/aarch64 doesn't exist until the library is first built.
 
 .PHONY: FORCE deps deps_clean
 FORCE:
 
 $(DEP_LIBS): FORCE
-	$(MAKE) -C $(@D)/../..
+	$(MAKE) -C $(abspath $(@D)/../..)
 
 deps: $(DEP_LIBS)
 
@@ -299,7 +367,7 @@ deps_clean:
 	@for lib in $(DEP_LIB_NAMES); do $(MAKE) -C $(DEPS_ROOT)/$$lib clean || exit 1; done
 
 $(LINKER_SCRIPT): 
-	$(CPREPROCESSOR) -Iinclude  $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
+	$(CPREPROCESSOR) -Ikernel/include -Iinclude $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
 
 define make-asm-goal
 $(BUILD_ROOT)/$1/%.o: $(SRC_ROOT)/$1/%.S
@@ -334,6 +402,7 @@ clean:
 	@rm -rf $(BUILD_ROOT)
 	@rm -f image/*.*
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
+	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html
 
 echo:
@@ -365,7 +434,8 @@ qemu-regression-rpi3: all
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
 		--sdimage $(IMAGE_DIR)/sd.img \
-		--machine $(QEMU_RPI3_MACHINE)
+		--machine $(QEMU_RPI3_MACHINE) \
+		--dtb $(QEMU_RPI3_DTB)
 
 qemu-regression-rpi4: all
 	python3 $(QEMU_REGRESSION_SCRIPT) \
@@ -375,7 +445,8 @@ qemu-regression-rpi4: all
 		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI4_MACHINE) \
-		--memory $(QEMU_RPI4_MEMORY)
+		--memory $(QEMU_RPI4_MEMORY) \
+		--dtb $(QEMU_RPI4_DTB)
 
 qemu-regression: qemu-regression-rpi3 qemu-regression-rpi4
 
@@ -402,13 +473,13 @@ QEMU_COMMON_FLAGS = \
 	-display none \
 	-no-reboot \
 	$(QEMU_DEBUG) \
-	-append "console=ttys0,57600 host=qemu$(QEMU_STRICT_ALIGN)"
+	-append "console=ttys0,57600 host=qemu devicetree=$(QEMU_DTB_ADDRESS)$(QEMU_STRICT_ALIGN)"
 
 qemu-rpi3: all
-	$(QEMU) -M $(QEMU_RPI3_MACHINE) $(QEMU_RPI3_CPU_FLAGS) $(QEMU_COMMON_FLAGS)
+	$(QEMU) -M $(QEMU_RPI3_MACHINE) $(QEMU_RPI3_CPU_FLAGS) $(call QEMU_DTB_FLAGS,$(QEMU_RPI3_DTB)) $(QEMU_COMMON_FLAGS)
 
 qemu-rpi4: all
-	$(QEMU) -M $(QEMU_RPI4_MACHINE) $(QEMU_RPI4_CPU_FLAGS) -m $(QEMU_RPI4_MEMORY) $(QEMU_COMMON_FLAGS)
+	$(QEMU) -M $(QEMU_RPI4_MACHINE) $(QEMU_RPI4_CPU_FLAGS) -m $(QEMU_RPI4_MEMORY) $(call QEMU_DTB_FLAGS,$(QEMU_RPI4_DTB)) $(QEMU_COMMON_FLAGS)
 
 
 SOAK_COMMON_ARGS = \

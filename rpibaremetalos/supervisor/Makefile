@@ -23,9 +23,8 @@ BUILD_ROOT := build
 IMAGE_DIR  := image
 
 #  Sources shared with the kernel tree.  Assembled into both binaries from one file so the
-#  board-specific logic cannot drift between the kernel and the monitor.  Phase 2 adds
-#  identify_board_type.S; Phase 3 adds setup_physical_timer.S and configure_gic.S.
-SHARED_SRC_ROOT := ../src/asm
+#  board-specific logic cannot drift between the kernel and the monitor.
+SHARED_SRC_ROOT := ../kernel/src/asm
 SHARED_ASM_SRC  := $(SHARED_SRC_ROOT)/identify_board_type.S
 
 ASM_DIRS := asm
@@ -82,7 +81,7 @@ $(BUILD_ROOT)/shared/%.o: $(SHARED_SRC_ROOT)/%.S | $(BUILD_DIRS)
 	$(CC) -x assembler-with-cpp $(STUB_INCLUDES) $(ASM_FLAGS) -MMD -MP -g3 -c $< -o $@
 
 $(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c | $(BUILD_DIRS)
-	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -MMD -MP -g3 -Og -c $< -o $@
+	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only -MMD -MP -g3 -Og -c $< -o $@	#  EL3 doesn't save the kernel's FP/SIMD registers
 
 $(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/supervisor_config.h | $(BUILD_DIRS)
 	$(CPREPROCESSOR) -P -Iinclude -I../include $< -o $@

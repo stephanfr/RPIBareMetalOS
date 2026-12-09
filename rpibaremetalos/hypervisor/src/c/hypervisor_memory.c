@@ -9,8 +9,8 @@
 #define GB_1 0x40000000ull
 #define MB_2 0x200000ull
 
-//  VTCR_EL2: T0SZ 25 (39-bit IPA), SL0 1 (walk from level 1), non-cacheable walks to match EL2's non-cacheable table
-//      writes, inner shareable, 4 KB granule, 40-bit PA.
+//  VTCR_EL2: T0SZ 25 (39-bit IPA), SL0 1 (walk from level 1), non-cacheable walks to match EL2's uncached table
+//      writes (the pool is Device memory to EL2), inner shareable, 4 KB granule, 40-bit PA.
 
 #define VTCR_T0SZ 25ull
 #define VTCR_SL0_LEVEL_1 (1ull << 6)
@@ -63,7 +63,8 @@ typedef struct BoardMemory
 //      allowed pages are the ones the kernel's drivers use.
 //
 //  The Pi 4 mediates both SD controllers: QEMU's raspi4b has only the legacy one, which the kernel then uses instead
-//      of EMMC2.
+//      of EMMC2, and on hardware the legacy one is the WiFi chip's.  The Pi 5 mediates sdio1, the SD card's, and
+//      sdio2, the WiFi chip's.
 //
 //  The Pi 5 locks down what decides where RP1's DMA and MSI writes land: the PCIe root complex's registers, MIP0,
 //      and the MSI-X table, which the kernel names when it locks down.  The table is where the firmware put it, or in
@@ -100,9 +101,10 @@ static const BoardMemory RPI4_MEMORY = {
 static const BoardMemory RPI5_MEMORY = {
     16 * GB_1, 0x107C013000,
     2, {{0x1000000000, 2 * GB_1}, {0x1F00000000, 4 * GB_1}}, //  SoC; RP1 through PCIe
-    2, {{0x107C013000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x1000FFF000, HYPERVISOR_DEVICE_SDHCI}},
-    14, {{0x107C003000, PAGE_4K},    //  system timer
+    3, {{0x107C013000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x1000FFF000, HYPERVISOR_DEVICE_SDHCI}, {0x1001100000, HYPERVISOR_DEVICE_SDHCI}},
+    15, {{0x107C003000, PAGE_4K},    //  system timer
          {0x107D208000, PAGE_4K},    //  RNG
+         {0x107D508000, PAGE_4K},    //  GPIO: WL_ON, cycled before each start of the WiFi driver
          {0x107FFF9000, PAGE_4K},    //  GIC distributor
          {0x107FFFA000, PAGES_8K},   //  GIC CPU interface
          {0x1000120000, PAGES_64K},  //  PCIe2, RP1's root complex
@@ -226,6 +228,37 @@ uint32_t HypervisorMediatedDeviceFor(uint32_t board, uint64_t pool_base, uint64_
     }
 
     return 0;
+}
+
+#define SDHCI_BUFFER_DATA_PORT 0x20
+
+static uint32_t IsTransferPort(const HypervisorMediatedDevice *device, uint64_t offset)
+{
+    switch (device->kind)
+    {
+    case HYPERVISOR_DEVICE_SDHCI:
+        return offset == SDHCI_BUFFER_DATA_PORT;
+
+    case HYPERVISOR_DEVICE_MMIO_TEST:
+        return ((offset % 4) == 0) && (offset < HYPERVISOR_MMIO_TEST_SIZE);
+
+    default:
+        return 0;
+    }
+}
+
+int64_t HypervisorTransferCheck(const volatile Stage2Tables *tables, uint32_t board, uint64_t pool_base, uint64_t port,
+                                uint64_t buffer, uint64_t words, uint64_t direction, HypervisorMediatedDevice *device)
+{
+    if (!HypervisorMediatedDeviceFor(board, pool_base, port, device) || !IsTransferPort(device, port - device->base) ||
+        ((direction != HVC_TRANSFER_TO_BUFFER) && (direction != HVC_TRANSFER_TO_DEVICE)) || (words == 0) ||
+        (words > HVC_TRANSFER_MAX_WORDS) || ((buffer % 4) != 0) ||
+        !Stage2RangeIsIdentity(tables, buffer, words * 4, STAGE2_ATTRIBUTES_NORMAL))
+    {
+        return HVC_INVALID_PARAMETER;
+    }
+
+    return HVC_SUCCESS;
 }
 
 #define VC_BUS_ALIAS_MASK 0x3FFFFFFFu

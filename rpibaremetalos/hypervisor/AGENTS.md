@@ -1,18 +1,32 @@
 # Hypervisor Coding Guide
 
-Rules for code under `rpibaremetalos/hypervisor/`, in addition to the repository's `AGENTS.md`.  The design is in
-`HYPERVISOR_PLAN.md` at the repository root.
+Rules for code under `rpibaremetalos/hypervisor/`, in addition to the repository's `AGENTS.md`.
 
-The hypervisor runs at EL2 with its MMU off, is linked at a fixed physical address (`HYPERVISOR_LOAD_ADDRESS`), and
+The hypervisor runs at EL2 on an identity map, is linked at a fixed physical address (`HYPERVISOR_LOAD_ADDRESS`), and
 is built and updated separately from the kernel.  The only things the two share are `include/hypervisor_config.h`
 and the ABI it versions.
 
-## Memory: the MMU is off
+## Memory: only the hypervisor's region is cached
 
-With `SCTLR_EL2.M = 0` every data access is Device-nGnRnE: uncached and strictly ordered.
+EL2's MMU and data cache are on (`hypervisor_mmu.h`).  Its tables are fixed and board-independent: the hypervisor's
+region (image, stacks, state, staging, trampoline) is Normal write-back; the rest of the first 2 MB, where the
+kernel's start.S runs at EL2 after the install, is Normal non-cacheable; everything else, the kernel's RAM, the pool
+and every device included, is Device-nGnRnE, as it was with the MMU off.
 
-- **No unaligned accesses.**  The build passes `-mstrict-align`; don't defeat it with packed structs or casts.
-- **No atomics, exclusives or locks.**  `LDXR`/`STXR` are unreliable on uncached memory on these SoCs.
+- **Anything EL2 shares with another observer stays uncached.**  The kernel's buffers, the stage-2 tables (walked
+  non-cacheable, per `VTCR_EL2`) and the mailbox bounce buffers (the VideoCore isn't coherent) all lie outside the
+  region, so the kernel's cache maintenance for EL2 still holds.  The exception is the property messages EL2 sends
+  for itself, in `.data`: `HypervisorMailboxExchange` cleans and invalidates them (`HypCleanInvalidateToPoC`).
+  Anything new in the region that the VideoCore, a DMA engine or an uncached reader sees needs the same.
+- **The MMU goes on in `hypervisor_entry.S`, before the stack is touched.**  A core coming from the MMU off first
+  cleans and invalidates the region, so a stale line from a cacheable alias can't hide what was written uncached.
+- **The tables are the same in every image, at the same address.**  A live update copies the new image over them
+  while every core walks them; `UPDATE_COMMIT` refuses an image whose tables differ.  Changing them needs a way to
+  switch tables safely first.
+- **No unaligned accesses.**  The build passes `-mstrict-align`; don't defeat it with packed structs or casts.  Most
+  of what EL2 touches is Device memory, where an unaligned access faults.
+- **No atomics, exclusives or locks.**  `LDXR`/`STXR` are unreliable on uncached memory on these SoCs, and the
+  single-writer protocol below needs none.
 - **Cores coordinate through single-writer flags**: each flag has exactly one writing core, which publishes with
   `dsb sy` then `sev`; readers wait with `wfe` and a timeout.
 - **Only core 0 initializes shared things**: the UART, `HypervisorState`, the banner.
@@ -26,9 +40,9 @@ With `SCTLR_EL2.M = 0` every data access is Device-nGnRnE: uncached and strictly
 - **Unexpected exceptions are fatal.**  Every vector except a synchronous exception from a lower AArch64 EL saves
   x0-x30 and calls `HypervisorFatal`, which prints one `HYP FATAL` line once core 0 has initialized the UART, then
   parks the core.  So does any synchronous exception from a lower EL that is neither an `hvc` nor a stage-2 abort.
-  The one exception EL2 recovers from itself is a data abort in `HypDeviceLoad` or `HypDeviceStore`
-  (`hypervisor_device_access.S`).
-- **Device accesses made for VM 1 go through `HypDeviceLoad` and `HypDeviceStore`,** so a device that faults (its
+  The one exception EL2 recovers from itself is a data abort in `hypervisor_device_access.S`.
+- **Device accesses made for VM 1 go through `hypervisor_device_access.S`** (`HypDeviceLoad`, `HypDeviceStore` and
+  the block loops), so a device that faults (its
   clock off, a PCIe link down) comes back to the kernel as an abort instead of parking the core.  EL2's own register
   accesses (the UART, the mailbox) use `HypRead32` and `HypWrite32`, and a fault there stays fatal.
 - **Stage-2 aborts are emulated or go back to EL1.**  A data abort on a mediated page is done by that page's device
@@ -45,8 +59,8 @@ With `SCTLR_EL2.M = 0` every data access is Device-nGnRnE: uncached and strictly
 - **The trampoline (`hypervisor_trampoline.S`) is copied and run elsewhere.**  It must stay position independent,
   with no literal pool, no stack and no symbol references; it reaches the state through `HYP_STATE_*` offsets,
   which `static_assert`s tie to the struct.  It uses only x0-x18, because x19-x29 still hold the kernel's values.
-- **Code written at EL2 is cleaned and invalidated before it runs.**  EL2's data accesses bypass the caches but its
-  instruction fetches don't: copy, then `dc civac` the range, then `ic iallu` or `ic ialluis`.
+- **Code written at EL2 is cleaned and invalidated before it runs.**  The data and instruction caches aren't coherent
+  with each other: copy, then `dc civac` the range, then `ic iallu` or `ic ialluis`.
 - **A live install never re-initializes anything the kernel owns.**  `LIVE_PRIMARY` imports the state and prints
   one line; `LIVE_SECONDARY` sets the EL2 registers only.
 - **Persistent data lives in `HypervisorState`** (`HYP_STATE`, outside the image), never in `.data`: a live update
@@ -66,7 +80,7 @@ With `SCTLR_EL2.M = 0` every data access is Device-nGnRnE: uncached and strictly
 - **The console UART after boot.**  EL2 initializes the PL011 only on a cold install, on core 0, before the kernel's
   driver exists.  After that it only transmits (`FR` polling, `DR` writes).  The kernel owns `IMSC`, `ICR` and the
   RX FIFO, and on the Pi 5 RP1's MSI-X setup.
-- **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them (`HYPERVISOR_PLAN.md` §3.6);
+- **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them;
   only the stage-2 fault path does, to inject an abort or to step past an emulated access, and it puts back
   `PAR_EL1` after the `AT` that finds a permission fault's IPA (`HPFAR_EL2` is UNKNOWN for those).
 - **The VideoCore mailbox, once stage-2 is on.**  `MAILBOX_CALL` sends one message at a time per core, through that
@@ -79,8 +93,6 @@ With `SCTLR_EL2.M = 0` every data access is Device-nGnRnE: uncached and strictly
   it runs a task there; a cold install clears it.
 
 ## Stage-2
-
-The plan is `STAGE2_EL0_DRIVERS_PLAN.md` at the repository root.
 
 - **VM 1's tables live in the pool the kernel donates** (`MEMORY_DONATE`), which stage-2 unmaps.  Like the
   hypervisor's region, they are EL2-only: VM 1 never sees them.  The top of the pool holds one `MAILBOX_CALL` bounce
@@ -103,7 +115,8 @@ The plan is `STAGE2_EL0_DRIVERS_PLAN.md` at the repository root.
   rules are in `hypervisor_mmio.c` (host-tested), the hardware access in `hypervisor_mediate.c`.  Only single
   general-purpose register loads and stores can be emulated (`ESR_EL2.ISV = 1`); anything else is injected back.
   The test device's registers live in `HypervisorState`.
-- **EL2 writes the tables non-cacheable**, so `VTCR_EL2` makes the walks non-cacheable too.
+- **EL2 writes the tables non-cacheable** (the pool is Device memory to it), so `VTCR_EL2` makes the walks
+  non-cacheable too.
 - **A live install writes `HCR_EL2` once, with its final value.**  Clearing `VM` even briefly would let EL1&0 TLB
   entries cached meanwhile skip stage-2.
 

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  VM 1's stage-2 at EL2 (STAGE2_EL0_DRIVERS_PLAN.md part A): the pool donation, the per-core enable, and the abort
+//  VM 1's stage-2 at EL2: the pool donation, the per-core enable, and the abort
 //      injected back into EL1 when VM 1 touches something stage-2 doesn't map.  The tables are built once, by core 0,
 //      before any core enables them, and never change after that.
 
@@ -80,7 +80,7 @@ static void FindVideoCoreMemory(volatile HypervisorState *state, uint64_t ram_si
     HypMailboxVideoCoreMemoryRequest(videocore_message);
 
     if (!HypervisorMailboxExchange(HypervisorMailboxRegisters(state->board), (uint64_t)(uintptr_t)videocore_message,
-                                   HVC_MAILBOX_TIMEOUT_MS) ||
+                                   sizeof(videocore_message), HVC_MAILBOX_TIMEOUT_MS) ||
         !HypMailboxVideoCoreMemory(videocore_message, &base, &size))
     {
         base = 0;

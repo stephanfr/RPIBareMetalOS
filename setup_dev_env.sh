@@ -1,6 +1,6 @@
 #!/bin/bash -eu
 
-ARM_TOOLCHAIN_VERSION=13.3.rel1
+ARM_TOOLCHAIN_VERSION=15.2.rel1
 ARM_TOOLCHAIN_NAME=arm-gnu-toolchain-$ARM_TOOLCHAIN_VERSION-aarch64-aarch64-none-elf
 
 mkdir ~/dev_tools
@@ -15,20 +15,9 @@ cp -r ~/dev_tools/$ARM_TOOLCHAIN_NAME/lib/gcc ~/dev/gcc-cross/aarch64-none-elf/l
 
 mkdir -p ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits
 
-cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/13.3.1/cstdarg ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/.
-cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/13.3.1/cstddef ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/.
+cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/15.2.1/cstdarg ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/.
+cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/15.2.1/cstddef ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/.
 
-cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/13.3.1/aarch64-none-elf/bits/c++config.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.
-cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/13.3.1/aarch64-none-elf/bits/cpu_defines.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.
-cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/13.3.1/aarch64-none-elf/bits/os_defines.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.
-#   Install Catch2 for Unit Testing
-
-mkdir ~/dev_tools/Catch2
-mkdir ~/dev_tools/Catch2_build
-
-cd ~/dev_tools/Catch2_build
-git clone https://github.com/catchorg/Catch2.git
-
-cd ~/dev_tools/Catch2_build/Catch2
-cmake -Bbuild -H. -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=~/dev_tools/Catch2
-cmake --build build/ --target install
+cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/15.2.1/aarch64-none-elf/bits/c++config.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.
+cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/15.2.1/aarch64-none-elf/bits/cpu_defines.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.
+cp ~/dev_tools/$ARM_TOOLCHAIN_NAME/aarch64-none-elf/include/c++/15.2.1/aarch64-none-elf/bits/os_defines.h ~/dev/gcc-cross/aarch64-none-elf/aarch64-none-elf/include/bits/.

@@ -79,6 +79,9 @@ uint64_t HypervisorHandleSync(HypervisorFrame *frame)
     case HVC_FN_LOCKDOWN:
         return HypervisorLockdown(frame, core);
 
+    case HVC_FN_DEVICE_TRANSFER:
+        return HypervisorDeviceTransfer(frame);
+
     default:
         break;
     }

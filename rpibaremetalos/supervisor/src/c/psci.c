@@ -17,13 +17,11 @@
 //
 //  MUST be kept in step with the dispatcher below.  A function present here but missing
 //      there makes a caller attempt something that returns NOT_SUPPORTED at the point of
-//      use; the reverse hides a function that works.  Each phase adds its function IDs to
-//      BOTH switches - Phase 2 adds SYSTEM_OFF and SYSTEM_RESET, Phase 4 adds CPU_ON,
-//      CPU_OFF and AFFINITY_INFO, Phase 5 adds CPU_SUSPEND and MIGRATE_INFO_TYPE.
+//      use; the reverse hides a function that works.
 //
-//  CPU_SUSPEND is the one function whose flags are not 0: bit[0] selects the power_state
-//      format (0 = original, 1 = extended) and bit[1] reports OS-initiated mode.  Phase 5
-//      returns 0 for it - original format, no OSI - rather than falling into the group here.
+//  CPU_SUSPEND is not implemented.  It is the one function with feature flags: bit[0] selects
+//      the power_state format (0 = original, 1 = extended) and bit[1] reports OS-initiated
+//      mode, so adding it needs its own case.
 
 static int64_t MonitorPSCIFeatures(uint32_t queried_function_id)
 {

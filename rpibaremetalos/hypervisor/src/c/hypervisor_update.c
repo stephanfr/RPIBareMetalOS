@@ -2,15 +2,16 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  Live update (HYPERVISOR_PLAN.md §6).  PREPARE stages and validates a new image, every other core parks in JOIN,
+//  Live update.  PREPARE stages and validates a new image, every other core parks in JOIN,
 //      and COMMIT, once they have all arrived, sends every core through the trampoline, which installs the new image.
 //
-//  EL2 data accesses are non-cacheable, so the kernel cleans its buffer to the point of coherency before PREPARE,
-//      and code written here is cleaned and invalidated before anything executes it.
+//  EL2 reads the kernel's buffer uncached, so the kernel cleans it to the point of coherency before PREPARE.  Code
+//      written here is cleaned and invalidated before anything executes it.
 
 #include "hypervisor_internal.h"
 
 #include "hypervisor_image.h"
+#include "hypervisor_mmu.h"
 #include "hypervisor_update.h"
 #include "stage2.h"
 
@@ -52,26 +53,12 @@ static void CopyPhysical(uint64_t destination, uint64_t source, uint64_t size)
     }
 }
 
-//  Removes any stale line an instruction fetch may have left in a unified cache.
-
-static void CleanInvalidateToPoC(uint64_t start, uint64_t size)
-{
-    const uint64_t line = 4ull << ((READ_SYSREG(CTR_EL0) >> 16) & 0xF);
-
-    for (uint64_t address = start & ~(line - 1); address < start + size; address += line)
-    {
-        __asm__ volatile("dc civac, %0" : : "r"(address) : "memory");
-    }
-
-    DSB_SY();
-}
-
 static void InstallTrampoline(void)
 {
     const uint64_t size = (uint64_t)(HypervisorTrampolineEnd - HypervisorTrampoline);
 
     CopyPhysical(HYPERVISOR_TRAMPOLINE_ADDRESS, (uint64_t)HypervisorTrampoline, size);
-    CleanInvalidateToPoC(HYPERVISOR_TRAMPOLINE_ADDRESS, size);
+    HypCleanInvalidateToPoC(HYPERVISOR_TRAMPOLINE_ADDRESS, size);
 
     __asm__ volatile("ic ialluis\n dsb ish\n isb" : : : "memory");
 }
@@ -99,7 +86,7 @@ static int AllArrived(volatile HypervisorState *state, uint64_t mask)
 }
 
 //  Once stage-2 is on, an unsigned image would let VM 1 replace what protects EL2 from it: only a build that allows
-//      it takes one (STAGE2_EL0_DRIVERS_PLAN.md D7).  The source must then also be VM 1's own RAM.
+//      it takes one.  The source must then also be VM 1's own RAM.
 
 static int64_t Stage2SourceCheck(volatile HypervisorState *state, uint64_t source, uint64_t size)
 {
@@ -116,6 +103,31 @@ static int64_t Stage2SourceCheck(volatile HypervisorState *state, uint64_t sourc
     return Stage2RangeIsIdentity(&state->stage2, source, size, STAGE2_ATTRIBUTES_NORMAL) ? HVC_SUCCESS
                                                                                           : HVC_INVALID_PARAMETER;
 #endif
+}
+
+//  The trampoline copies the image over EL2's tables while every core walks them, so the image must carry the same.
+//      Checked at COMMIT, not PREPARE, so the ABI tests can stage a hand-built image to exercise COMMIT's refusals.
+
+static int64_t SameTables(uint32_t image_size)
+{
+    const uint64_t offset = HYPERVISOR_EL2_TABLES_ADDRESS - HYPERVISOR_LOAD_ADDRESS;
+    const volatile uint64_t *running = (const volatile uint64_t *)HYPERVISOR_EL2_TABLES_ADDRESS;
+    const volatile uint64_t *staged = (const volatile uint64_t *)(HYPERVISOR_STAGING_ADDRESS + offset);
+
+    if (image_size < offset + HYPERVISOR_EL2_TABLES_SIZE)
+    {
+        return HVC_IMAGE_REJECTED;
+    }
+
+    for (uint64_t i = 0; i < HYPERVISOR_EL2_TABLES_SIZE / 8; i++)
+    {
+        if (staged[i] != running[i])
+        {
+            return HVC_IMAGE_REJECTED;
+        }
+    }
+
+    return HVC_SUCCESS;
 }
 
 //  Copies first and validates the copy, so the kernel can't change the image after the check.
@@ -231,6 +243,13 @@ uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t
             frame->x[0] = (uint64_t)(int64_t)HVC_UPDATE_ABORTED;
             return HYP_EXIT_ERET;
         }
+    }
+
+    if (SameTables(state->update_staged_image_size) != HVC_SUCCESS)
+    {
+        Abort(state);
+        frame->x[0] = (uint64_t)(int64_t)HVC_IMAGE_REJECTED;
+        return HYP_EXIT_ERET;
     }
 
     InstallTrampoline();

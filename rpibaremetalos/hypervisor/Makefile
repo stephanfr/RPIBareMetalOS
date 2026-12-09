@@ -33,7 +33,7 @@ BUILD_DIRS := $(BUILD_ROOT)/asm $(BUILD_ROOT)/c $(IMAGE_DIR)
 HYP_EXTRA_FLAGS ?=
 
 #  Live update with stage-2 on takes unsigned images only when this is 1.  Every build sets it until signed images
-#      exist (STAGE2_EL0_DRIVERS_PLAN.md D7, part D); a build that must not be replaceable passes 0.
+#      exist; a build that must not be replaceable passes 0.
 HYP_ALLOW_UNSIGNED_UPDATE ?= 1
 
 #  Separate from HYP_EXTRA_FLAGS, which a command-line assignment replaces whole.
@@ -49,7 +49,7 @@ $(shell mkdir -p $(BUILD_ROOT); echo '$(HYP_DEFINES)' | cmp -s - $(FLAGS_STAMP) 
 
 HYP_INCLUDES := -Iinclude -I../include $(INCLUDE_DIRS)
 
-#  EL2 runs with its MMU off: no FP/SIMD (EL2 doesn't save the kernel's), and no loop-to-memset/memcpy
+#  EL2 is freestanding: no FP/SIMD (EL2 doesn't save the kernel's), and no loop-to-memset/memcpy
 #      transformations, whose library calls would not resolve.
 HYP_C_FLAGS := $(C_FLAGS) -mgeneral-regs-only -fno-builtin -fno-tree-loop-distribute-patterns -O2
 

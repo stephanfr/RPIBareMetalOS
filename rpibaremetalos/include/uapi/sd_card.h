@@ -46,6 +46,7 @@ typedef struct SDCardReply
     uint32_t command_retries;
     uint32_t transfer_aborts;
     uint32_t card_resets;
+    uint32_t bus_clock_khz;             //  the card's clock now: about 50000 at high speed, 25000 at default
 } SDCardReply;
 
 //  The controller families, which differ in bring-up.  BCM2837 is the Pi 3's Arasan controller, which comes up
@@ -55,6 +56,11 @@ typedef struct SDCardReply
 #define SD_CARD_CONTROLLER_BCM2711      1
 #define SD_CARD_CONTROLLER_BCM2712      2
 
-#define SD_CARD_ARGUMENT(controller, clock_hz)  ((((uint64_t)(controller)) << 32) | (uint32_t)(clock_hz))
-#define SD_CARD_ARGUMENT_CONTROLLER(argument)   ((uint32_t)((argument) >> 32))
+//  A driver's argument: the controller family, its base clock, and whether the bus may run at high speed (50 MHz) where
+//      the card has it, or must stay at default speed (25 MHz).
+
+#define SD_CARD_ARGUMENT(controller, clock_hz, high_speed)                                                              \
+    ((((uint64_t)((high_speed) ? 1 : 0)) << 40) | (((uint64_t)(controller) & 0xFF) << 32) | (uint32_t)(clock_hz))
+#define SD_CARD_ARGUMENT_CONTROLLER(argument)   ((uint32_t)(((argument) >> 32) & 0xFF))
 #define SD_CARD_ARGUMENT_CLOCK_HZ(argument)     ((uint32_t)(argument))
+#define SD_CARD_ARGUMENT_HIGH_SPEED(argument)   ((int)(((argument) >> 40) & 1))

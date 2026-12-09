@@ -19,6 +19,11 @@
 //
 //  sc_InterruptRoute(handle, channel) has the device's interrupt also end the receive on a channel the driver serves,
 //      with CHANNEL_EVENT (channels.h), so one wait covers both.  The ack is unchanged.  It lasts until the driver exits.
+//
+//  sc_DeviceTransfer(handle, offset, buffer, words, direction) makes 'words' 32-bit accesses to the register at
+//      'offset', moving them to or from 'buffer', in one call where EL2 traps the page: an SDHCI's data port, read
+//      one block at a time once the controller says the block is ready.  DEVICE_NOT_SUPPORTED means the register
+//      isn't one EL2 moves blocks through, or the hypervisor predates the call: the driver makes single accesses.
 
 #include <stdint.h>
 
@@ -31,9 +36,15 @@
 #define DEVICE_NO_INTERRUPT         -6
 #define DEVICE_TIMED_OUT            -7
 #define DEVICE_NO_MEMORY            -8      /* the registers could not be mapped */
+#define DEVICE_NOT_SUPPORTED        -9
+#define DEVICE_FAULTED              -10     /* the device faulted part way: the transfer's data is incomplete */
 
 #define DEVICE_NAME_LENGTH          32      /* including the terminating NUL */
 #define DEVICE_WAIT_FOREVER         0       /* sc_InterruptWait's timeout */
+
+#define DEVICE_TRANSFER_MAX_WORDS   128     /* one 512-byte block */
+#define DEVICE_TRANSFER_TO_BUFFER   0
+#define DEVICE_TRANSFER_TO_DEVICE   1
 
 //  The registers of system timer compare channel 3, which the kernel leaves free, and its interrupt: for testing the
 //      device calls.  CS at 0x00, CLO at 0x04, C3 at 0x18.
@@ -55,6 +66,12 @@
 //      Pi 3's and 4's pins at boot.
 
 #define DEVICE_NAME_SD_CARD         "sd-card"
+
+//  The WiFi chip's SDIO controller: the Pi 4's legacy Arasan, the Pi 5's sdio2.  EL2 mediates it as it does the SD
+//      card's.  The kernel sets its pins and powers the chip at boot.  QEMU has no chip, and on its raspi4b this
+//      controller holds the SD card, so there it isn't found.
+
+#define DEVICE_NAME_WIFI_SDIO       "wifi-sdio"
 
 //  Device registers take single 32-bit loads and stores, or a byte store where a register needs one.  A load or store pair, or one that writes back its base
 //      register, can't be emulated where EL2 traps the page, so these pin the instruction rather than leave it to the
