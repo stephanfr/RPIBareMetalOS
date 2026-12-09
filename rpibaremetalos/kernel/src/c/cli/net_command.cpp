@@ -51,6 +51,8 @@ namespace cli::commands
         constexpr uint32_t MAX_MEASURE_SECONDS = 600;
         constexpr minimaltcpip::udp_port DISCARD_PORT(9);
         constexpr size_t BLAST_PAYLOAD = 1472;      //  a 1514-byte frame
+        constexpr milliseconds TCP_EXCHANGE_TIMEOUT(10000);
+        constexpr size_t TCP_SHOWN = 64;            //  of what an exchange gets back
 
         bool Matches(const char *token, const char *word)
         {
@@ -499,6 +501,135 @@ namespace cli::commands
                                       result.datagrams_, result.elapsed_us_ / 1000, rate / 100, rate % 100, result.full_waits_);
         }
 
+        minstd::optional<minimaltcpip::tcp_port> ParsePort(minstd::string_view text)
+        {
+            uint32_t value = 0;
+
+            for (size_t i = 0; i < text.size(); i++)
+            {
+                if ((text[i] < '0') || (text[i] > '9') || (value > 0xFFFF))
+                {
+                    return minstd::nullopt;
+                }
+
+                value = value * 10 + static_cast<uint32_t>(text[i] - '0');
+            }
+
+            if ((value == 0) || (value > 0xFFFF))
+            {
+                return minstd::nullopt;
+            }
+
+            return minimaltcpip::tcp_port(static_cast<uint16_t>(value));
+        }
+
+        //  Sends TEXT, finishes, and shows what came back before the peer finished too.
+
+        void Tcp(CommandParser &parser, CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+            const minstd::optional<minimaltcpip::tcp_port> port = ParsePort(minstd::string_view(parser.NextToken()));
+            const minstd::string_view text(parser.NextToken());
+
+            if (!parsed || !port || text.empty())
+            {
+                context << "Usage: net tcp ADDRESS PORT TEXT\n";
+                return;
+            }
+
+            byte_buffer<MAX_CLI_COMMAND_LENGTH> request;
+
+            for (size_t i = 0; i < text.size(); i++)
+            {
+                request.append(static_cast<uint8_t>(text[i]));
+            }
+
+            const TcpReplyResult reply = TcpExchange({.ip_address_ = *parsed, .port_ = *port}, request.view(), TCP_EXCHANGE_TIMEOUT);
+
+            if (!reply)
+            {
+                context << minstd::format(buffer, "{}:{}: {}\n", parsed->to_string(), port->value(), ToString(reply.result_code()));
+                return;
+            }
+
+            minstd::fixed_string<TCP_SHOWN + 1> shown;
+
+            for (size_t i = 0; (i < reply->length()) && (i < TCP_SHOWN); i++)
+            {
+                const uint8_t byte = reply->view()[i];
+
+                shown.push_back(((byte >= ' ') && (byte < 0x7F)) ? static_cast<char>(byte) : '.');
+            }
+
+            context << minstd::format(buffer, "{}:{}: {} bytes sent, {} back: {}\n", parsed->to_string(), port->value(), request.length(),
+                                      reply->length(), shown);
+        }
+
+        void TcpBlastCommand(CommandParser &parser, CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+            const minstd::optional<minimaltcpip::tcp_port> port = ParsePort(minstd::string_view(parser.NextToken()));
+            uint32_t seconds;
+
+            if (!parsed || !port || !ParseSeconds(parser.NextToken(), seconds))
+            {
+                context << "Usage: net tcpblast ADDRESS PORT [SECONDS]\n";
+                return;
+            }
+
+            context << minstd::format(buffer, "{}:{}: {} s of TCP\n", parsed->to_string(), port->value(), seconds);
+
+            const TcpTransferResult result = TcpBlast({.ip_address_ = *parsed, .port_ = *port}, milliseconds(seconds * 1000ULL));
+
+            if (result.connections_ == 0)
+            {
+                context << minstd::format(buffer, "{}:{}: {}\n", parsed->to_string(), port->value(), ToString(result.state_));
+                return;
+            }
+
+            if (result.state_ != TcpResultCode::SUCCESS)
+            {
+                context << minstd::format(buffer, "{}:{}: {}, after {} bytes\n", parsed->to_string(), port->value(), ToString(result.state_),
+                                          result.bytes_);
+                return;
+            }
+
+            const uint64_t rate = CentiMbps(result.bytes_, result.elapsed_us_);
+
+            context << minstd::format(buffer, "{} bytes in {} ms, all acknowledged: {}.{:02} Mbit/s\n", result.bytes_, result.elapsed_us_ / 1000,
+                                      rate / 100, rate % 100);
+        }
+
+        void TcpSinkCommand(CommandParser &parser, CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const minstd::optional<minimaltcpip::tcp_port> port = ParsePort(minstd::string_view(parser.NextToken()));
+            uint32_t seconds;
+
+            if (!port || !ParseSeconds(parser.NextToken(), seconds))
+            {
+                context << "Usage: net tcpsink PORT [SECONDS]\n";
+                return;
+            }
+
+            context << minstd::format(buffer, "port {}: listening for {} s\n", port->value(), seconds);
+
+            const TcpTransferResult result = TcpSink(*port, milliseconds(seconds * 1000ULL));
+
+            if (result.state_ != TcpResultCode::SUCCESS)
+            {
+                context << minstd::format(buffer, "port {}: {}\n", port->value(), ToString(result.state_));
+                return;
+            }
+
+            const uint64_t rate = CentiMbps(result.bytes_, result.elapsed_us_);
+
+            context << minstd::format(buffer, "{} connection(s), {} bytes in {} ms: {}.{:02} Mbit/s\n", result.connections_, result.bytes_,
+                                      result.elapsed_us_ / 1000, rate / 100, rate % 100);
+        }
+
         void Rate(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
@@ -570,10 +701,23 @@ namespace cli::commands
         {
             Rate(parser, context);
         }
+        else if (Matches(token, "tcp"))
+        {
+            Tcp(parser, context);
+        }
+        else if (Matches(token, "tcpblast"))
+        {
+            TcpBlastCommand(parser, context);
+        }
+        else if (Matches(token, "tcpsink"))
+        {
+            TcpSinkCommand(parser, context);
+        }
         else
         {
             context << "Usage: net [up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]] | dhcp INTERFACE | down INTERFACE | trace INTERFACE [show] |\n"
-                       "            blast ADDRESS [SECONDS] | rate INTERFACE [SECONDS]]\n";
+                       "            blast ADDRESS [SECONDS] | rate INTERFACE [SECONDS] | tcp ADDRESS PORT TEXT |\n"
+                       "            tcpblast ADDRESS PORT [SECONDS] | tcpsink PORT [SECONDS]]\n";
         }
     }
 

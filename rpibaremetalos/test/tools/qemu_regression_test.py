@@ -245,7 +245,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
         # and the driver restarted.  Then the IPv4 stack over it: a static address another host has, refused, and one
         # checked by ARP before use; ARP, pings out and in, an ICMP error, a silent neighbour, a lost ARP request,
-        # malformed frames, a burst, and a driver restart while configured.  Then a DHCP lease after a lost DISCOVER,
+        # malformed frames, a burst, TCP to the peer's echo and discard services, and a driver restart while
+        # configured, which ends the TCP connection open across it.  Then a DHCP lease after a lost DISCOVER,
         # DNS lookups, cached and lost, UDP echoes, one of them in fragments, port unreachable ending an exchange and a
         # lookup, a renewal, a NAK and the release.
         output = send_command('test net', timeout=300)
@@ -264,6 +265,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               'ping that drew a redirect: 1 of 1 replied', 'ping through the redirected gateway: 3 of 3 replied',
               'redirect: that host moved to the second gateway, another stayed',
               'ping burst: 200 of 200 replied', 'all reached the driver',
+              'tcp: echoes of 1 to 4096 bytes came back intact, each connection closed',
+              'tcp: 65536 bytes echoed through a stream, in order', 'all acknowledged',
+              'tcp: a closed port refused the connection', 'tcp: a dropped segment was sent again, the echo intact',
+              'tcp: data held by a zero window went when it opened', "tcp: the peer's RST ended the connection",
+              'tcp: the restart ended the open connection, and a new one echoed',
               'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
               'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'dhcp: the address probed by ARP before use, then announced', 'ping over the lease: 3 of 3 replied',
               'nslookup peer.tnic: 10.0.2.2, then from the cache',
@@ -280,6 +286,12 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net')
         check('net', output, 'tnic0: link down, MAC 02:54:4e:00:00:01, MTU 1500', 'not configured',
               'icmp_echoes_answered     10')
+        # TCP's segments depend on timing, delayed ACKs and the blast, so the exact statistics below add these
+        tcp_counts = {name: int(value) for name, value in re.findall(r'^\s*tcp_(sent|received)\s+(\d+)', output, re.MULTILINE)}
+        tcp_sent, tcp_received = tcp_counts.get('sent', 0), tcp_counts.get('received', 0)
+        if tcp_sent == 0 or tcp_received == 0:
+            print('\nFAIL [net]: no TCP segments counted')
+            failures += 1
         output = send_command('ping 10.0.2.2 1')
         check('ping', output, 'seq=1: no route', '10.0.2.2: 1 sent, 0 received')
         output = send_command('ping 10.0.2')
@@ -290,6 +302,16 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('nslookup', output, 'nowhere.tnic: no DNS server')
         output = send_command('nslookup bad..name')
         check('nslookup', output, 'bad..name: bad name')
+        output = send_command('net tcp 10.0.2.2 7 hello')
+        check('net tcp', output, '10.0.2.2:7: no route')
+        output = send_command('net tcp 10.0.2.2 hello')
+        check('net tcp', output, 'Usage: net tcp ADDRESS PORT TEXT')
+        output = send_command('net tcpblast 10.0.2.2 9 1')
+        check('net tcpblast', output, '10.0.2.2:9: 1 s of TCP', '10.0.2.2:9: no route')
+        output = send_command('net tcpsink 9000 1')
+        check('net tcpsink', output, 'port 9000: listening for 1 s', '0 connection(s), 0 bytes')
+        output = send_command('net tcpsink')
+        check('net tcpsink', output, 'Usage: net tcpsink PORT [SECONDS]')
         output = send_command('net dhcp wlan9')
         check('net dhcp', output, 'wlan9: no such interface')
         output = send_command('net dhcp tnic0')
@@ -671,14 +693,14 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # redirect itself: 6 frames out, 5 IPv4 datagrams out and 6 in.
         #
         # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
-        # UDP sent but never reach the IP count or the ring.
+        # UDP sent but never reach the IP count or the ring.  Each TCP segment is one frame and one IPv4 datagram.
         blast_sent = blast_datagrams + 1
-        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10534 + 1 + 3 * (3 + 2) + 46 + 3 + 3 * (3 + 2) + (1 + (3 + 2) + 1) + 5 + 6 + blast_sent,
-                    f'== {10632 + blast_sent}')
+        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10534 + 1 + 3 * (3 + 2) + 46 + 3 + 3 * (3 + 2) + (1 + (3 + 2) + 1) + 5 + 6 + blast_sent + tcp_sent,
+                    f'== {10632 + blast_sent + tcp_sent}')
         expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 20977 + 38 + 2 + 1, '>= 21018')
         expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
-        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 42 + 1 + 1 + 5 + 6, '== 289')
-        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 46 + 1 + 5 + 5 + blast_sent, f'== {283 + blast_sent}')
+        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 42 + 1 + 1 + 5 + 6 + tcp_received, f'== {289 + tcp_received}')
+        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 46 + 1 + 5 + 5 + blast_sent + tcp_sent, f'== {283 + blast_sent + tcp_sent}')
         expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7, '== 7')
         expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 7 + 3 + 1 + 1, '== 12')
         expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')

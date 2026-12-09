@@ -75,7 +75,8 @@ typedef struct PacketRingReceivedPost
 //      to that address and to any address off 10.0.2.0/24, except TEST_NIC_UNREACHABLE_ADDRESS, for which it
 //      answers host unreachable.  At that address it also echoes UDP on TEST_NIC_ECHO_PORT, serves DHCP with one
 //      lease, TEST_NIC_LEASE_ADDRESS/24 with itself as router and DNS server, and answers DNS for TEST_NIC_DNS_NAME
-//      alone.  Each request is a TestNicRequest with a TestNicReply.
+//      alone.  It takes TCP connections there to an echo and a discard service, receiving only in order, and resets
+//      a segment for any other port or for no connection.  Each request is a TestNicRequest with a TestNicReply.
 
 #define CHANNEL_NAME_TEST_NIC           "test-nic"
 
@@ -93,6 +94,9 @@ typedef struct PacketRingReceivedPost
 #define TEST_NIC_REQUEST_SEND_UDP       12      /* a datagram from the peer to 'address', port 'length' */
 #define TEST_NIC_REQUEST_REDIRECT       13      /* redirect the next 'count' echo requests for off-link hosts to
                                                    TEST_NIC_ROUTER_ADDRESS, still answering them */
+#define TEST_NIC_REQUEST_TCP_DROP       14      /* drop the next 'count' TCP segments with data the kernel sends */
+#define TEST_NIC_REQUEST_TCP_ZERO_WINDOW 15     /* offer every TCP connection no window for 'count' ms, then open it */
+#define TEST_NIC_REQUEST_TCP_RESET      16      /* reset every TCP connection at once */
 
 #define TEST_NIC_BREAK_RX_HEAD          1       /* move RX head far past RX tail */
 #define TEST_NIC_BREAK_OVERSIZE_SLOT    2       /* a slot whose length is over PACKET_RING_MAX_FRAME */
@@ -111,6 +115,10 @@ typedef struct PacketRingReceivedPost
 #define TEST_NIC_DNS_TTL                60
 #define TEST_NIC_ECHO_PORT              7
 #define TEST_NIC_MAX_PINGS              16
+#define TEST_NIC_TCP_ECHO_PORT          7       /* sends back what it receives, and finishes once the kernel has */
+#define TEST_NIC_TCP_DISCARD_PORT       9       /* keeps nothing, and finishes once the kernel has */
+#define TEST_NIC_TCP_CONNECTIONS        4       /* a SYN past these is dropped */
+#define TEST_NIC_TCP_WINDOW             8192    /* the most it offers; an echo connection's is the room left to echo */
 
 /* What SEND_HOSTILE sends: malformed IP and ARP, each of which the kernel's stack must count and ignore. */
 
@@ -150,6 +158,13 @@ typedef struct TestNicReply
     uint32_t port_unreachables;                 //  ICMP errors the kernel sent it
     uint32_t protocol_unreachables;
     uint32_t frames_via_router;                 //  IPv4 frames the kernel sent to TEST_NIC_ROUTER_ADDRESS's MAC
+    uint32_t tcp_accepted;                      //  connections whose handshake finished
+    uint32_t tcp_finished;                      //  connections closed both ways
+    uint32_t tcp_bytes_received;                //  in order, by either service
+    uint32_t tcp_out_of_order;                  //  segments with data past what it has, dropped and acknowledged
+    uint32_t tcp_dropped;                       //  segments with data dropped on a TCP_DROP request
+    uint32_t tcp_resent;                        //  its own segments sent again when their timer ran out
+    uint32_t tcp_resets_sent;
 } TestNicReply;
 
 //  A generated frame's payload starts with its sequence number, little-endian, counting from 0 per request; the

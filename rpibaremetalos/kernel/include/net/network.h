@@ -164,12 +164,118 @@ struct UdpBlastResult
 
 UdpBlastResult UdpBlast(minimaltcpip::ipv4_address destination, minimaltcpip::udp_port port, size_t length, minstd::chrono::milliseconds duration);
 
+typedef enum class TcpResultCode : uint32_t
+{
+    SUCCESS = 0,
+    TIMED_OUT,          //  waiting here; the connection goes on
+    BAD_PORT,
+    BAD_DESTINATION,    //  no host can have the address, or it is one of ours
+    NO_ROUTE,
+    NO_CONNECTION,      //  every connection, or every listener, is in use
+    PORT_IN_USE,
+    ENDED,              //  the peer has finished, and everything it sent has been read
+    REFUSED,            //  a RST answered the SYN
+    RESET,
+    UNREACHABLE,        //  an ICMP error ended it before it was established
+    GAVE_UP,            //  nothing was acknowledged for the stack's R2
+    ADDRESS_LOST,       //  its local address went out of use
+    CLOSED,             //  aborted or closed here
+} TcpResultCode;
+
+//  A TCP connection for code that can block: each call takes the stack's lock, and waits for its completions up to a
+//      timeout.  One task at a time.  Destroying it closes the connection.
+//
+//      TcpStream::ConnectResult stream = TcpStream::Connect({.ip_address_ = server, .port_ = tcp_port(7)}, timeout);
+//
+//      if (stream && (stream->Send(request, timeout).value_or(0) == request.length()))
+//      {
+//          (void)stream->Shutdown();
+//          ...  stream->Receive(timeout) until ENDED
+//      }
+
+class TcpStream
+{
+public:
+    using ConnectResult = minstd::value_result<TcpResultCode, TcpStream>;
+    using SendResult = minstd::value_result<TcpResultCode, size_t>;
+    using Bytes = minimaltcpip::byte_buffer<minimaltcpip::network_stack_limits::MAX_TCP_READ>;
+    using ReceiveResult = minstd::value_result<TcpResultCode, Bytes>;
+
+    //  Once the handshake has finished.  On a failure or a timeout the connection is closed.
+
+    static ConnectResult Connect(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds timeout);
+
+    TcpStream(TcpStream &&) noexcept = default;
+    TcpStream &operator=(TcpStream &&) = delete;
+    ~TcpStream();
+
+    //  Queues 'data', waiting for room: how much went before the timeout or the end of the connection, which fails
+    //      only if none did.
+
+    SendResult Send(minimaltcpip::byte_view data, minstd::chrono::milliseconds timeout);
+
+    //  The oldest bytes received, waiting for some; ENDED once the peer has finished and all it sent has been read.
+
+    ReceiveResult Receive(minstd::chrono::milliseconds timeout);
+
+    //  A FIN after what is queued.  Reading goes on.
+
+    TcpResultCode Shutdown();
+
+    //  Waits until both ends have finished and everything sent has been acknowledged.
+
+    TcpResultCode AwaitClose(minstd::chrono::milliseconds timeout);
+
+    void Abort();
+
+    minimaltcpip::tcp_status Status() const;
+
+private:
+    explicit TcpStream(minimaltcpip::tcp_connection &&connection)
+        : connection_(minstd::move(connection))
+    {
+    }
+
+    minimaltcpip::tcp_connection connection_;
+};
+
+constexpr size_t TCP_EXCHANGE_REPLY = 4096;
+
+using TcpReply = minimaltcpip::byte_buffer<TCP_EXCHANGE_REPLY>;
+using TcpReplyResult = minstd::value_result<TcpResultCode, TcpReply>;
+
+//  Connects to 'remote', sends 'request', finishes, and reads until the peer finishes too: what came back, up to
+//      TCP_EXCHANGE_REPLY bytes.  All within 'timeout'.  Any task.
+
+TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout);
+
+struct TcpTransferResult
+{
+    TcpResultCode state_;           //  SUCCESS once it ran and every connection closed cleanly
+    uint32_t connections_;
+    uint64_t bytes_;                //  acknowledged by the peer, or read
+    uint64_t elapsed_us_;
+};
+
+//  Sends to 'remote' for 'duration', as fast as the connection takes it, then finishes and waits for everything to be
+//      acknowledged, for measuring throughput.  Any task.
+
+TcpTransferResult TcpBlast(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds duration);
+
+//  Listens on 'port' for 'duration', reading and dropping what each connection sends, up to MAX_SINK_CONNECTIONS at a
+//      time.  Any task.
+
+constexpr uint32_t MAX_SINK_CONNECTIONS = 4;
+
+TcpTransferResult TcpSink(minimaltcpip::tcp_port port, minstd::chrono::milliseconds duration);
+
 //  The stack's clock, the physical timer's: what its deadlines and lease times count on.
 
 minimaltcpip::stack_time StackNow();
 
 minstd::string_view ToString(NetworkResult result);
 minstd::string_view ToString(UdpResultCode result);
+minstd::string_view ToString(TcpResultCode result);
 
 //  What became of a name: "timed out" while its lookup is still WAITING.
 

@@ -3,15 +3,15 @@
 // license that can be found in the LICENSE file.
 
 //  The test NIC: serves the test-nic channel's packet rings (packet_ring.h) with no device behind them.  It echoes the
-//      kernel's test frames, plays the host 10.0.2.2 for its IPv4 stack -- with a DHCP server, a DNS server and a UDP
-//      echo -- and on request generates frames, pings the kernel, sends it malformed frames or breaks the ring
+//      kernel's test frames, plays the host 10.0.2.2 for its IPv4 stack -- with a DHCP server, a DNS server, a UDP
+//      echo, and TCP echo and discard services -- and on request generates frames, pings the kernel, sends it malformed frames or breaks the ring
 //      protocol, so `test net` can check the kernel's side of the rings and its stack, its recovery from a driver
 //      killed mid-burst, and its handling of a hostile one.
 
 #include "packet_ring.h"
 #include "system_calls.h"
 
-#define GENERATE_POLL_US    1000
+#define POLL_US             1000        /* while generating, or while a TCP timer runs */
 
 #define ETHERNET_HEADER     14
 #define ETHERTYPE_IPV4      0x0800
@@ -31,6 +31,7 @@
 #define LOCAL_MASK          0xFFFFFF00U
 #define BROADCAST_ADDRESS   0xFFFFFFFFU
 #define IP_PROTOCOL_ICMP    1
+#define IP_PROTOCOL_TCP     6
 #define IP_PROTOCOL_UDP     17
 #define IP_PROTOCOL_UNKNOWN 253     /* reserved for experiments (RFC 3692) */
 #define UDP_HEADER          8
@@ -53,6 +54,63 @@
 #define DNS_HEADER          12
 #define DNS_MAX_MESSAGE     512
 
+#define TCP_HEADER          20
+#define TCP_FIN             0x01
+#define TCP_SYN             0x02
+#define TCP_RST             0x04
+#define TCP_PSH             0x08
+#define TCP_ACK             0x10
+#define TCP_MSS             1460
+#define TCP_DEFAULT_MSS     536
+#define TCP_RESEND_US       200000
+#define TCP_MAX_RESENDS     50
+
+typedef enum TcpState
+{
+    TCP_FREE = 0,
+    TCP_SYN_RECEIVED,
+    TCP_ESTABLISHED,
+    TCP_CLOSE_WAIT,             /* the kernel has finished: the FIN follows what is left to send */
+} TcpState;
+
+typedef struct TcpEnds
+{
+    uint8_t mac[PACKET_RING_MAC_LENGTH];        /* the kernel's */
+    uint32_t address;
+    uint32_t port;
+    uint32_t service;                           /* ours */
+} TcpEnds;
+
+typedef struct TcpSegment
+{
+    uint32_t sequence;
+    uint32_t acknowledgment;
+    uint32_t flags;
+    uint32_t window;
+    const uint8_t *payload;
+    uint32_t length;
+} TcpSegment;
+
+//  A connection the kernel opened.  'buffer' holds what an echo connection has yet to have acknowledged, from SND.UNA
+//      on; SND.NXT goes back to SND.UNA when the timer runs out, and an ACK up to 'sent_max' moves it on again.
+
+typedef struct TcpPeer
+{
+    TcpState state;
+    TcpEnds ends;
+    uint32_t snd_una;
+    uint32_t snd_nxt;
+    uint32_t sent_max;
+    uint32_t rcv_nxt;
+    uint32_t snd_wnd;
+    uint32_t advertised;
+    uint32_t mss;
+    uint32_t resends;
+    uint64_t resend_at;                         /* 0 while nothing waits for an ACK */
+    uint32_t length;
+    uint8_t buffer[TEST_NIC_TCP_WINDOW];
+} TcpPeer;
+
 typedef struct TestNic
 {
     uint32_t channel;
@@ -74,6 +132,10 @@ typedef struct TestNic
     uint32_t refuse_remaining;
     uint32_t redirect_remaining;
     uint16_t ip_identification;
+    uint32_t tcp_drop_remaining;
+    uint32_t tcp_initial_sequence;
+    uint64_t tcp_zero_window_until;             /* 0 when the window isn't held closed */
+    TcpPeer tcp[TEST_NIC_TCP_CONNECTIONS];
     TestNicReply counters;
 } TestNic;
 
@@ -158,19 +220,30 @@ static uint32_t Checksum(const uint8_t *data, uint32_t length)
     return Fold(Sum(0, data, length));
 }
 
-//  Over a UDP datagram that holds its own checksum, 0 when the checksum is right.
+//  Over a UDP datagram or TCP segment that holds its own checksum, 0 when the checksum is right.
 
-static uint32_t UdpChecksum(uint32_t source, uint32_t destination, const uint8_t *udp, uint32_t length)
+static uint32_t TransportChecksum(uint32_t protocol, uint32_t source, uint32_t destination, const uint8_t *transport, uint32_t length)
 {
     uint8_t pseudo[12];
 
     Store32(pseudo, source);
     Store32(pseudo + 4, destination);
     pseudo[8] = 0;
-    pseudo[9] = IP_PROTOCOL_UDP;
+    pseudo[9] = (uint8_t)protocol;
     Store16(pseudo + 10, length);
 
-    return Fold(Sum(Sum(0, pseudo, sizeof(pseudo)), udp, length));
+    return Fold(Sum(Sum(0, pseudo, sizeof(pseudo)), transport, length));
+}
+
+static uint64_t NowUs(void)
+{
+    uint64_t ticks;
+    uint64_t frequency;
+
+    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(ticks));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+
+    return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
 }
 
 static volatile uint32_t *Index(const TestNic *nic, uint32_t offset)
@@ -492,7 +565,7 @@ static void SendUdp(TestNic *nic, const uint8_t *destination_mac, uint32_t desti
     Store16(udp + 6, 0);
     Copy(udp + UDP_HEADER, payload, payload_length);
 
-    const uint32_t checksum = UdpChecksum(TEST_NIC_PEER_ADDRESS, destination, udp, udp_length);
+    const uint32_t checksum = TransportChecksum(IP_PROTOCOL_UDP, TEST_NIC_PEER_ADDRESS, destination, udp, udp_length);
 
     Store16(udp + 6, (checksum == 0) ? 0xFFFF : checksum);
     IPHeader(nic, frame + ETHERNET_HEADER, IP_PROTOCOL_UDP, TEST_NIC_PEER_ADDRESS, destination, udp_length);
@@ -790,7 +863,7 @@ static void HandleUdp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     const uint32_t udp_length = Load16(udp + 4);
 
     if ((udp_length < UDP_HEADER) || (udp_length > total - IP_HEADER) ||
-        ((Load16(udp + 6) != 0) && (UdpChecksum(source, destination, udp, udp_length) != 0)))
+        ((Load16(udp + 6) != 0) && (TransportChecksum(IP_PROTOCOL_UDP, source, destination, udp, udp_length) != 0)))
     {
         nic->counters.frames_ignored++;
         return;
@@ -824,6 +897,533 @@ static void HandleUdp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     {
         nic->counters.frames_ignored++;
     }
+}
+
+//  TCP, as a small host: it takes data only in order, acknowledges every segment with data at once, and sends again
+//      everything unacknowledged when its timer runs out.
+
+static int SequenceBefore(uint32_t first, uint32_t second)
+{
+    return (int32_t)(first - second) < 0;
+}
+
+static void SendTcp(TestNic *nic, const TcpEnds *ends, const TcpSegment *segment)
+{
+    uint8_t frame[PACKET_RING_MAX_FRAME];
+    uint8_t *tcp = frame + ETHERNET_HEADER + IP_HEADER;
+    const uint32_t header = TCP_HEADER + (((segment->flags & TCP_SYN) != 0) ? 4 : 0);
+    const uint32_t tcp_length = header + segment->length;
+    uint32_t length = ETHERNET_HEADER + IP_HEADER + tcp_length;
+
+    EthernetHeader(frame, ends->mac, PEER_MAC, ETHERTYPE_IPV4);
+    Store16(tcp, ends->service);
+    Store16(tcp + 2, ends->port);
+    Store32(tcp + 4, segment->sequence);
+    Store32(tcp + 8, segment->acknowledgment);
+    tcp[12] = (uint8_t)((header / 4) << 4);
+    tcp[13] = (uint8_t)segment->flags;
+    Store16(tcp + 14, segment->window);
+    Store32(tcp + 16, 0);
+
+    if ((segment->flags & TCP_SYN) != 0)
+    {
+        tcp[TCP_HEADER] = 2;
+        tcp[TCP_HEADER + 1] = 4;
+        Store16(tcp + TCP_HEADER + 2, TCP_MSS);
+    }
+
+    Copy(tcp + header, segment->payload, segment->length);
+    Store16(tcp + 16, TransportChecksum(IP_PROTOCOL_TCP, TEST_NIC_PEER_ADDRESS, ends->address, tcp, tcp_length));
+    IPHeader(nic, frame + ETHERNET_HEADER, IP_PROTOCOL_TCP, TEST_NIC_PEER_ADDRESS, ends->address, tcp_length);
+
+    if (length < 60)
+    {
+        Zero(frame + length, 60 - length);
+        length = 60;
+    }
+
+    Deliver(nic, frame, length);
+}
+
+static uint32_t TcpWindow(const TestNic *nic, const TcpPeer *peer)
+{
+    if (nic->tcp_zero_window_until != 0)
+    {
+        return 0;
+    }
+
+    return (peer->ends.service == TEST_NIC_TCP_ECHO_PORT) ? TEST_NIC_TCP_WINDOW - peer->length : TEST_NIC_TCP_WINDOW;
+}
+
+static void SendFromPeer(TestNic *nic, TcpPeer *peer, uint32_t sequence, uint32_t flags, const uint8_t *payload, uint32_t length)
+{
+    const TcpSegment segment = {sequence, peer->rcv_nxt, flags, TcpWindow(nic, peer), payload, length};
+
+    SendTcp(nic, &peer->ends, &segment);
+    peer->advertised = segment.window;
+
+    if (SequenceBefore(peer->sent_max, sequence + length))
+    {
+        peer->sent_max = sequence + length;
+    }
+}
+
+static void ArmResend(TcpPeer *peer)
+{
+    if (peer->resend_at == 0)
+    {
+        peer->resend_at = NowUs() + TCP_RESEND_US;
+    }
+}
+
+//  What the kernel's window lets go of an echo's data, then the FIN once the kernel has finished and everything else
+//      has gone.
+
+static void TcpTransmit(TestNic *nic, TcpPeer *peer)
+{
+    if (peer->state == TCP_SYN_RECEIVED)
+    {
+        return;
+    }
+
+    for (;;)
+    {
+        const uint32_t offset = peer->snd_nxt - peer->snd_una;
+
+        if (offset >= peer->length)
+        {
+            break;
+        }
+
+        const uint32_t open = (peer->snd_wnd > offset) ? peer->snd_wnd - offset : 0;
+        uint32_t take = peer->length - offset;
+
+        take = (take < open) ? take : open;
+        take = (take < peer->mss) ? take : peer->mss;
+
+        if (take == 0)
+        {
+            ArmResend(peer);        /* to probe the closed window */
+            return;
+        }
+
+        SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK | TCP_PSH, peer->buffer + offset, take);
+        peer->snd_nxt += take;
+        ArmResend(peer);
+    }
+
+    if ((peer->state == TCP_CLOSE_WAIT) && (peer->snd_nxt == peer->snd_una + peer->length))
+    {
+        SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK | TCP_FIN, 0, 0);
+        peer->snd_nxt++;
+        peer->sent_max = SequenceBefore(peer->sent_max, peer->snd_nxt) ? peer->snd_nxt : peer->sent_max;
+        ArmResend(peer);
+    }
+}
+
+//  Everything unacknowledged again: the SYN-ACK, or the data and the FIN; one byte into a window held closed.
+
+static void TcpResend(TestNic *nic, TcpPeer *peer)
+{
+    peer->resend_at = 0;
+
+    if (++peer->resends > TCP_MAX_RESENDS)
+    {
+        peer->state = TCP_FREE;
+        return;
+    }
+
+    nic->counters.tcp_resent++;
+
+    if (peer->state == TCP_SYN_RECEIVED)
+    {
+        SendFromPeer(nic, peer, peer->snd_una, TCP_SYN | TCP_ACK, 0, 0);
+        ArmResend(peer);
+        return;
+    }
+
+    peer->snd_nxt = peer->snd_una;
+
+    if ((peer->snd_wnd == 0) && (peer->length > 0))
+    {
+        SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK, peer->buffer, 1);
+        peer->snd_nxt++;
+        ArmResend(peer);
+        return;
+    }
+
+    TcpTransmit(nic, peer);
+}
+
+static uint32_t MssOption(const uint8_t *tcp, uint32_t header)
+{
+    for (uint32_t at = TCP_HEADER; at < header;)
+    {
+        if (tcp[at] == 0)
+        {
+            break;
+        }
+
+        if (tcp[at] == 1)
+        {
+            at++;
+            continue;
+        }
+
+        if ((at + 1 >= header) || (tcp[at + 1] < 2) || (at + tcp[at + 1] > header))
+        {
+            break;
+        }
+
+        if ((tcp[at] == 2) && (tcp[at + 1] == 4))
+        {
+            const uint32_t mss = Load16(tcp + at + 2);
+
+            return (mss < TCP_MSS) ? mss : TCP_MSS;
+        }
+
+        at += tcp[at + 1];
+    }
+
+    return TCP_DEFAULT_MSS;
+}
+
+static TcpPeer *FindPeer(TestNic *nic, const TcpEnds *ends)
+{
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        TcpPeer *peer = &nic->tcp[i];
+
+        if ((peer->state != TCP_FREE) && (peer->ends.address == ends->address) && (peer->ends.port == ends->port) &&
+            (peer->ends.service == ends->service))
+        {
+            return peer;
+        }
+    }
+
+    return 0;
+}
+
+//  A SYN to one of the services: a SYN-ACK, if a connection is free.
+
+static void TcpAccept(TestNic *nic, const TcpEnds *ends, uint32_t sequence, uint32_t window, const uint8_t *tcp, uint32_t header)
+{
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        TcpPeer *peer = &nic->tcp[i];
+
+        if (peer->state != TCP_FREE)
+        {
+            continue;
+        }
+
+        nic->tcp_initial_sequence += 0x10000 + (uint32_t)NowUs();
+
+        peer->state = TCP_SYN_RECEIVED;
+        peer->ends = *ends;
+        peer->snd_una = nic->tcp_initial_sequence;
+        peer->snd_nxt = peer->snd_una + 1;
+        peer->sent_max = peer->snd_nxt;
+        peer->rcv_nxt = sequence + 1;
+        peer->snd_wnd = window;
+        peer->mss = MssOption(tcp, header);
+        peer->resends = 0;
+        peer->resend_at = 0;
+        peer->length = 0;
+        SendFromPeer(nic, peer, peer->snd_una, TCP_SYN | TCP_ACK, 0, 0);
+        ArmResend(peer);
+        return;
+    }
+}
+
+//  RFC 9293 3.10.7.1: a segment for no connection is answered with a RST, unless it is one.
+
+static void TcpRefuse(TestNic *nic, const TcpEnds *ends, uint32_t sequence, uint32_t acknowledgment, uint32_t flags, uint32_t length)
+{
+    TcpSegment reset = {acknowledgment, 0, TCP_RST, 0, 0, 0};
+
+    if ((flags & TCP_ACK) == 0)
+    {
+        reset.sequence = 0;
+        reset.acknowledgment = sequence + length + (((flags & TCP_SYN) != 0) ? 1 : 0) + (((flags & TCP_FIN) != 0) ? 1 : 0);
+        reset.flags = TCP_RST | TCP_ACK;
+    }
+
+    SendTcp(nic, ends, &reset);
+    nic->counters.tcp_resets_sent++;
+}
+
+static void TcpAcknowledged(TestNic *nic, TcpPeer *peer, uint32_t acknowledgment, uint32_t window)
+{
+    peer->snd_wnd = window;
+
+    if (!SequenceBefore(peer->snd_una, acknowledgment) || SequenceBefore(peer->sent_max, acknowledgment))
+    {
+        return;
+    }
+
+    if (peer->state == TCP_SYN_RECEIVED)
+    {
+        if (acknowledgment != peer->snd_una + 1)
+        {
+            return;
+        }
+
+        peer->state = TCP_ESTABLISHED;
+        peer->snd_una = acknowledgment;
+        nic->counters.tcp_accepted++;
+    }
+    else if (acknowledgment - peer->snd_una > peer->length)
+    {
+        peer->state = TCP_FREE;         /* the FIN is acknowledged */
+        nic->counters.tcp_finished++;
+        return;
+    }
+    else
+    {
+        const uint32_t acknowledged = acknowledgment - peer->snd_una;
+
+        for (uint32_t i = acknowledged; i < peer->length; i++)
+        {
+            peer->buffer[i - acknowledged] = peer->buffer[i];
+        }
+
+        peer->length -= acknowledged;
+        peer->snd_una = acknowledgment;
+    }
+
+    peer->snd_nxt = SequenceBefore(peer->snd_nxt, acknowledgment) ? acknowledgment : peer->snd_nxt;
+    peer->resends = 0;
+    peer->resend_at = 0;
+
+    if (peer->snd_nxt != peer->snd_una)
+    {
+        ArmResend(peer);
+    }
+}
+
+//  Data at RCV.NXT, as much as the window takes, and a FIN that follows all of it.  Anything with data, or a FIN, is
+//      acknowledged, by what is sent next if that goes at once.
+
+static void TcpReceive(TestNic *nic, TcpPeer *peer, uint32_t sequence, uint32_t flags, const uint8_t *data, uint32_t length)
+{
+    const uint32_t sent = peer->sent_max;
+    const uint32_t was_advertised = peer->advertised;
+    int answer = (length > 0) || ((flags & TCP_FIN) != 0);
+
+    if (peer->state == TCP_SYN_RECEIVED)
+    {
+        return;
+    }
+
+    if ((length > 0) && (nic->tcp_drop_remaining > 0))
+    {
+        nic->tcp_drop_remaining--;
+        nic->counters.tcp_dropped++;
+        return;
+    }
+
+    if ((length > 0) && SequenceBefore(sequence, peer->rcv_nxt) && SequenceBefore(peer->rcv_nxt, sequence + length))
+    {
+        const uint32_t seen = peer->rcv_nxt - sequence;
+
+        data += seen;
+        length -= seen;
+        sequence = peer->rcv_nxt;
+    }
+
+    if ((length > 0) && SequenceBefore(peer->rcv_nxt, sequence))
+    {
+        nic->counters.tcp_out_of_order++;
+    }
+    else if ((length > 0) && (sequence == peer->rcv_nxt) && (peer->state == TCP_ESTABLISHED))
+    {
+        const uint32_t room = TcpWindow(nic, peer);
+        const uint32_t taken = (length < room) ? length : room;
+
+        if (peer->ends.service == TEST_NIC_TCP_ECHO_PORT)
+        {
+            Copy(peer->buffer + peer->length, data, taken);
+            peer->length += taken;
+        }
+
+        peer->rcv_nxt += taken;
+        nic->counters.tcp_bytes_received += taken;
+        flags &= (taken == length) ? 0xFF : ~(uint32_t)TCP_FIN;
+    }
+
+    if (((flags & TCP_FIN) != 0) && (sequence + length == peer->rcv_nxt) && (peer->state == TCP_ESTABLISHED))
+    {
+        peer->rcv_nxt++;
+        peer->state = TCP_CLOSE_WAIT;
+    }
+
+    TcpTransmit(nic, peer);
+
+    //  Nothing went to carry the ACK owed, or the window has opened from under a segment.
+
+    answer = answer || ((was_advertised < peer->mss) && (TcpWindow(nic, peer) >= peer->mss));
+
+    if (answer && (peer->sent_max == sent) && (peer->advertised == was_advertised))
+    {
+        SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK, 0, 0);
+    }
+}
+
+static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32_t source, uint32_t destination)
+{
+    const uint8_t *tcp = frame + ETHERNET_HEADER + IP_HEADER;
+    const uint32_t tcp_length = total - IP_HEADER;
+
+    if ((destination != TEST_NIC_PEER_ADDRESS) || (tcp_length < TCP_HEADER) ||
+        (TransportChecksum(IP_PROTOCOL_TCP, source, destination, tcp, tcp_length) != 0))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    const uint32_t header = (uint32_t)(tcp[12] >> 4) * 4;
+
+    if ((header < TCP_HEADER) || (header > tcp_length))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    TcpEnds ends;
+
+    Copy(ends.mac, frame + PACKET_RING_MAC_LENGTH, PACKET_RING_MAC_LENGTH);
+    ends.address = source;
+    ends.port = Load16(tcp);
+    ends.service = Load16(tcp + 2);
+
+    const uint32_t sequence = Load32(tcp + 4);
+    const uint32_t acknowledgment = Load32(tcp + 8);
+    const uint32_t flags = tcp[13];
+    const uint32_t window = Load16(tcp + 14);
+    TcpPeer *peer = FindPeer(nic, &ends);
+
+    if ((flags & TCP_RST) != 0)
+    {
+        if (peer != 0)
+        {
+            peer->state = TCP_FREE;
+        }
+        return;
+    }
+
+    if (peer == 0)
+    {
+        if (((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) && ((ends.service == TEST_NIC_TCP_ECHO_PORT) || (ends.service == TEST_NIC_TCP_DISCARD_PORT)))
+        {
+            TcpAccept(nic, &ends, sequence, window, tcp, header);
+        }
+        else
+        {
+            TcpRefuse(nic, &ends, sequence, acknowledgment, flags, tcp_length - header);
+        }
+        return;
+    }
+
+    if ((flags & TCP_SYN) != 0)
+    {
+        if ((peer->state == TCP_SYN_RECEIVED) && (sequence + 1 == peer->rcv_nxt))
+        {
+            SendFromPeer(nic, peer, peer->snd_una, TCP_SYN | TCP_ACK, 0, 0);
+        }
+        return;
+    }
+
+    if ((flags & TCP_ACK) == 0)
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    TcpAcknowledged(nic, peer, acknowledgment, window);
+
+    if (peer->state != TCP_FREE)
+    {
+        TcpReceive(nic, peer, sequence, flags, tcp + header, tcp_length - header);
+    }
+}
+
+//  Resets each connection, at the sequence number the kernel expects next if everything it was sent arrived.
+
+static void TcpResetAll(TestNic *nic)
+{
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        TcpPeer *peer = &nic->tcp[i];
+
+        if (peer->state != TCP_FREE)
+        {
+            const TcpSegment reset = {peer->sent_max, 0, TCP_RST, 0, 0, 0};
+
+            SendTcp(nic, &peer->ends, &reset);
+            peer->state = TCP_FREE;
+            nic->counters.tcp_resets_sent++;
+        }
+    }
+}
+
+//  The window held closed for 'ms', each connection told at once.
+
+static void TcpCloseWindow(TestNic *nic, uint32_t ms)
+{
+    nic->tcp_zero_window_until = NowUs() + (uint64_t)ms * 1000;
+
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        TcpPeer *peer = &nic->tcp[i];
+
+        if ((peer->state == TCP_ESTABLISHED) || (peer->state == TCP_CLOSE_WAIT))
+        {
+            SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK, 0, 0);
+        }
+    }
+}
+
+static void TcpTimers(TestNic *nic)
+{
+    const uint64_t now = NowUs();
+
+    if ((nic->tcp_zero_window_until != 0) && (now >= nic->tcp_zero_window_until))
+    {
+        nic->tcp_zero_window_until = 0;
+
+        for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+        {
+            TcpPeer *peer = &nic->tcp[i];
+
+            if ((peer->state == TCP_ESTABLISHED) || (peer->state == TCP_CLOSE_WAIT))
+            {
+                SendFromPeer(nic, peer, peer->snd_nxt, TCP_ACK, 0, 0);
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        TcpPeer *peer = &nic->tcp[i];
+
+        if ((peer->state != TCP_FREE) && (peer->resend_at != 0) && (now >= peer->resend_at))
+        {
+            TcpResend(nic, peer);
+        }
+    }
+}
+
+static int TcpTimerRunning(const TestNic *nic)
+{
+    int running = (nic->tcp_zero_window_until != 0);
+
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        running = running || ((nic->tcp[i].state != TCP_FREE) && (nic->tcp[i].resend_at != 0));
+    }
+
+    return running;
 }
 
 //  The kernel's stack sends no options, so anything else isn't from it.
@@ -865,6 +1465,10 @@ static void HandleIPv4(TestNic *nic, const uint8_t *frame, uint32_t length)
 
     case IP_PROTOCOL_UDP:
         HandleUdp(nic, frame, total, source, destination);
+        break;
+
+    case IP_PROTOCOL_TCP:
+        HandleTcp(nic, frame, total, source, destination);
         break;
 
     default:
@@ -1136,6 +1740,24 @@ static void Serve(TestNic *nic)
         nic->redirect_remaining = request.count;
         break;
 
+    case TEST_NIC_REQUEST_TCP_DROP:
+        nic->tcp_drop_remaining = request.count;
+        break;
+
+    case TEST_NIC_REQUEST_TCP_ZERO_WINDOW:
+        if (request.count == 0)
+        {
+            result = -1;
+            break;
+        }
+
+        TcpCloseWindow(nic, request.count);
+        break;
+
+    case TEST_NIC_REQUEST_TCP_RESET:
+        TcpResetAll(nic);
+        break;
+
     case TEST_NIC_REQUEST_SEND_UDP:
     {
         const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -1185,6 +1807,7 @@ int main(unsigned long arg)
     {
         HandleTransmitted(&nic);
         Generate(&nic);
+        TcpTimers(&nic);
 
         if (nic.received_since_post > 0)
         {
@@ -1194,7 +1817,7 @@ int main(unsigned long arg)
             nic.received_since_post = 0;
         }
 
-        const uint64_t timeout = (nic.generate_remaining > 0) ? GENERATE_POLL_US : CHANNEL_WAIT_FOREVER;
+        const uint64_t timeout = ((nic.generate_remaining > 0) || TcpTimerRunning(&nic)) ? POLL_US : CHANNEL_WAIT_FOREVER;
         const int received = sc_ChannelReceive(nic.channel, timeout, 0);
 
         if (received >= 0)

@@ -31,6 +31,13 @@ namespace
     using minimaltcpip::network_interface;
     using minimaltcpip::network_stack;
     using minimaltcpip::stack_key;
+    using minimaltcpip::tcp_connection;
+    using minimaltcpip::tcp_endpoint;
+    using minimaltcpip::tcp_ending;
+    using minimaltcpip::tcp_listener;
+    using minimaltcpip::tcp_port;
+    using minimaltcpip::tcp_state;
+    using minimaltcpip::tcp_status;
     using minimaltcpip::udp_socket;
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
@@ -54,7 +61,7 @@ namespace
 
     minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
     task::IODoorbell network_doorbell;
-    task::WaitQueue waiters;                //  for Completions() to move: pings, lookups, UDP exchanges
+    task::WaitQueue waiters;                //  for Completions() to move: pings, lookups, UDP exchanges, TCP
 
     class Listener : public network_activity_listener
     {
@@ -843,6 +850,494 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
               { socket.close(); });
 
     return result;
+}
+
+namespace
+{
+    using TcpCode = minimaltcpip::tcp_connection_result_code;
+
+    constexpr milliseconds BLAST_CONNECT_TIMEOUT(10000);    //  the next hop resolved first, if it must be
+    constexpr milliseconds BLAST_CLOSE_TIMEOUT(30000);
+
+    const minstd::array<uint8_t, 4096> BLAST_BYTES = {};
+
+    uint64_t DeadlineUs(milliseconds timeout)
+    {
+        return NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
+    }
+
+    milliseconds Remaining(uint64_t deadline_us)
+    {
+        const uint64_t now_us = NowUs();
+
+        return milliseconds((deadline_us > now_us) ? static_cast<int64_t>((deadline_us - now_us + 999) / 1000) : 0);
+    }
+
+    //  Runs 'attempt' under the lock until it returns true, waiting for a completion between tries; false once
+    //      'deadline_us' passes.  Each try rings the network task, as it may have set a deadline the task must keep.
+
+    template <typename Attempt>
+    bool Await(uint64_t deadline_us, Attempt &&attempt)
+    {
+        for (;;)
+        {
+            bool done = false;
+            uint32_t seen = 0;
+            uint64_t now_us = 0;
+
+            WithStack([&]()
+                      {
+                          done = attempt();
+                          seen = stack->completions();
+                          now_us = NowUs(); });
+
+            network_doorbell.Ring();
+
+            if (done)
+            {
+                return true;
+            }
+
+            if (now_us >= deadline_us)
+            {
+                return false;
+            }
+
+            waiters.Wait([&]()
+                         { return stack->completions() != seen; },
+                         task::WaitReason::EVENT, microseconds(deadline_us - now_us));
+        }
+    }
+
+    //  How a connection that has ended did.
+
+    TcpResultCode Ended(const tcp_status &status)
+    {
+        switch (status.ending_)
+        {
+        case tcp_ending::CLOSED:
+            return TcpResultCode::ENDED;
+        case tcp_ending::REFUSED:
+            return TcpResultCode::REFUSED;
+        case tcp_ending::RESET:
+            return TcpResultCode::RESET;
+        case tcp_ending::TIMED_OUT:
+            return TcpResultCode::GAVE_UP;
+        case tcp_ending::ADDRESS_LOST:
+            return TcpResultCode::ADDRESS_LOST;
+        case tcp_ending::UNREACHABLE:
+            return TcpResultCode::UNREACHABLE;
+        case tcp_ending::OPEN:
+        case tcp_ending::ABORTED:
+            break;
+        }
+
+        return TcpResultCode::CLOSED;
+    }
+
+    bool Connecting(const tcp_status &status)
+    {
+        return (status.state_ == tcp_state::SYN_SENT) || (status.state_ == tcp_state::SYN_RECEIVED);
+    }
+
+    bool Finished(const tcp_status &status)
+    {
+        return (status.state_ == tcp_state::CLOSED) || (status.state_ == tcp_state::TIME_WAIT);
+    }
+
+    TcpResultCode FromConnectCode(network_stack::connect_tcp_result_code code)
+    {
+        switch (code)
+        {
+        case network_stack::connect_tcp_result_code::BAD_PORT:
+            return TcpResultCode::BAD_PORT;
+        case network_stack::connect_tcp_result_code::BAD_DESTINATION:
+            return TcpResultCode::BAD_DESTINATION;
+        case network_stack::connect_tcp_result_code::NO_FREE_CONNECTION:
+            return TcpResultCode::NO_CONNECTION;
+        default:
+            return TcpResultCode::NO_ROUTE;
+        }
+    }
+
+    TcpResultCode FromListenCode(network_stack::listen_tcp_result_code code)
+    {
+        switch (code)
+        {
+        case network_stack::listen_tcp_result_code::BAD_PORT:
+            return TcpResultCode::BAD_PORT;
+        case network_stack::listen_tcp_result_code::PORT_IN_USE:
+            return TcpResultCode::PORT_IN_USE;
+        default:
+            return TcpResultCode::NO_CONNECTION;
+        }
+    }
+} // namespace
+
+TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, milliseconds timeout)
+{
+    const uint64_t deadline_us = DeadlineUs(timeout);
+    network_stack::connect_tcp_result started = minstd::unexpected(network_stack::connect_tcp_result_code::NO_FREE_CONNECTION);
+
+    WithStack([&]()
+              { started = stack->connect_tcp(remote, {}, StackNow()); });
+
+    if (!started)
+    {
+        return minstd::unexpected(FromConnectCode(started.result_code()));
+    }
+
+    TcpStream stream(minstd::move(*started));
+    TcpResultCode code = TcpResultCode::TIMED_OUT;
+
+    Await(deadline_us, [&]()
+          {
+              const tcp_status status = stream.connection_.status();
+
+              if (Connecting(status))
+              {
+                  return false;
+              }
+
+              code = (status.state_ == tcp_state::CLOSED) ? Ended(status) : TcpResultCode::SUCCESS;
+              return true; });
+
+    if (code != TcpResultCode::SUCCESS)
+    {
+        return minstd::unexpected(code);
+    }
+
+    return minstd::move(stream);
+}
+
+TcpStream::~TcpStream()
+{
+    WithStack([&]()
+              { connection_.close(); });
+
+    network_doorbell.Ring();
+}
+
+TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
+{
+    size_t queued = 0;
+    TcpResultCode stopped = TcpResultCode::TIMED_OUT;
+
+    Await(DeadlineUs(timeout), [&]()
+          {
+              while (queued < data.length())
+              {
+                  const tcp_connection::send_result taken = connection_.send(data.subview(queued), StackNow());
+
+                  if (!taken)
+                  {
+                      if (taken.result_code() == TcpCode::FULL)
+                      {
+                          return false;
+                      }
+
+                      stopped = (taken.result_code() == TcpCode::CLOSING) ? TcpResultCode::CLOSED : Ended(connection_.status());
+                      return true;
+                  }
+
+                  queued += *taken;
+              }
+
+              return true; });
+
+    if ((queued == 0) && (data.length() > 0))
+    {
+        return minstd::unexpected(stopped);
+    }
+
+    return queued;
+}
+
+TcpStream::ReceiveResult TcpStream::Receive(milliseconds timeout)
+{
+    ReceiveResult result = minstd::unexpected(TcpResultCode::TIMED_OUT);
+
+    Await(DeadlineUs(timeout), [&]()
+          {
+              const tcp_connection::receive_result read = connection_.receive(StackNow());
+
+              if (read)
+              {
+                  result = *read;
+                  return true;
+              }
+
+              if (read.result_code() == TcpCode::EMPTY)
+              {
+                  return false;
+              }
+
+              result = minstd::unexpected((read.result_code() == TcpCode::END) ? TcpResultCode::ENDED : Ended(connection_.status()));
+              return true; });
+
+    return result;
+}
+
+TcpResultCode TcpStream::Shutdown()
+{
+    TcpResultCode code = TcpResultCode::SUCCESS;
+
+    WithStack([&]()
+              {
+                  const tcp_connection::shutdown_result shut = connection_.shutdown(StackNow());
+
+                  if (!shut && (shut.result_code() != TcpCode::CLOSING))
+                  {
+                      code = Ended(connection_.status());
+                  } });
+
+    network_doorbell.Ring();
+
+    return code;
+}
+
+TcpResultCode TcpStream::AwaitClose(milliseconds timeout)
+{
+    TcpResultCode code = TcpResultCode::TIMED_OUT;
+
+    Await(DeadlineUs(timeout), [&]()
+          {
+              const tcp_status status = connection_.status();
+
+              if (!Finished(status))
+              {
+                  return false;
+              }
+
+              code = (status.ending_ == tcp_ending::CLOSED) ? TcpResultCode::SUCCESS : Ended(status);
+              return true; });
+
+    return code;
+}
+
+void TcpStream::Abort()
+{
+    WithStack([&]()
+              { connection_.abort(StackNow()); });
+
+    network_doorbell.Ring();
+}
+
+tcp_status TcpStream::Status() const
+{
+    LockGuard guard(stack_lock);
+
+    return connection_.status();
+}
+
+TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout)
+{
+    const uint64_t deadline_us = DeadlineUs(timeout);
+    TcpStream::ConnectResult stream = TcpStream::Connect(remote, timeout);
+
+    if (!stream)
+    {
+        return minstd::unexpected(stream.result_code());
+    }
+
+    const TcpStream::SendResult sent = stream->Send(request, Remaining(deadline_us));
+
+    if (!sent)
+    {
+        return minstd::unexpected(sent.result_code());
+    }
+
+    if (*sent < request.length())
+    {
+        return minstd::unexpected(TcpResultCode::TIMED_OUT);
+    }
+
+    const TcpResultCode shut = stream->Shutdown();
+
+    if (shut != TcpResultCode::SUCCESS)
+    {
+        return minstd::unexpected(shut);
+    }
+
+    TcpReply reply;
+
+    for (;;)
+    {
+        const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline_us));
+
+        if (!received)
+        {
+            if (received.result_code() != TcpResultCode::ENDED)
+            {
+                return minstd::unexpected(received.result_code());
+            }
+
+            break;
+        }
+
+        reply.append(received->view());
+    }
+
+    const TcpResultCode closed = stream->AwaitClose(Remaining(deadline_us));
+
+    if (closed != TcpResultCode::SUCCESS)
+    {
+        return minstd::unexpected(closed);
+    }
+
+    return reply;
+}
+
+TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration)
+{
+    TcpTransferResult result = {TcpResultCode::SUCCESS, 0, 0, 0};
+    TcpStream::ConnectResult stream = TcpStream::Connect(remote, BLAST_CONNECT_TIMEOUT);
+
+    if (!stream)
+    {
+        result.state_ = stream.result_code();
+        return result;
+    }
+
+    result.connections_ = 1;
+
+    const uint64_t start_us = NowUs();
+    const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count());
+
+    while (NowUs() < deadline_us)
+    {
+        const TcpStream::SendResult sent = stream->Send(byte_view(BLAST_BYTES), Remaining(deadline_us));
+
+        if (!sent)
+        {
+            result.state_ = (sent.result_code() == TcpResultCode::TIMED_OUT) ? TcpResultCode::SUCCESS : sent.result_code();
+            break;
+        }
+
+        result.bytes_ += *sent;
+    }
+
+    if (result.state_ == TcpResultCode::SUCCESS)
+    {
+        result.state_ = stream->Shutdown();
+    }
+
+    if (result.state_ == TcpResultCode::SUCCESS)
+    {
+        result.state_ = stream->AwaitClose(BLAST_CLOSE_TIMEOUT);
+    }
+
+    result.elapsed_us_ = NowUs() - start_us;
+
+    return result;
+}
+
+TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
+{
+    TcpTransferResult result = {TcpResultCode::SUCCESS, 0, 0, 0};
+    network_stack::listen_tcp_result listening = minstd::unexpected(network_stack::listen_tcp_result_code::NO_FREE_LISTENER);
+
+    WithStack([&]()
+              { listening = stack->listen_tcp(port, {}); });
+
+    if (!listening)
+    {
+        result.state_ = FromListenCode(listening.result_code());
+        return result;
+    }
+
+    minstd::array<minstd::optional<tcp_connection>, MAX_SINK_CONNECTIONS> connections;
+    const uint64_t start_us = NowUs();
+
+    //  Each connection is read until its peer finishes, then finished from this end, and let go once it has closed.
+
+    Await(start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count()), [&]()
+          {
+              for (minstd::optional<tcp_connection> &connection : connections)
+              {
+                  if (!connection)
+                  {
+                      tcp_listener::accept_result accepted = listening->accept();
+
+                      if (!accepted)
+                      {
+                          continue;
+                      }
+
+                      connection.emplace(minstd::move(*accepted));
+                      result.connections_++;
+                  }
+
+                  tcp_connection::receive_result read = connection->receive(StackNow());
+
+                  for (; read; read = connection->receive(StackNow()))
+                  {
+                      result.bytes_ += read->length();
+                  }
+
+                  if (read.result_code() == TcpCode::END)
+                  {
+                      (void)connection->shutdown(StackNow());
+                  }
+
+                  if (Finished(connection->status()))
+                  {
+                      connection.reset();
+                  }
+              }
+
+              return false; });
+
+    WithStack([&]()
+              {
+                  for (minstd::optional<tcp_connection> &connection : connections)
+                  {
+                      connection.reset();
+                  }
+
+                  listening->close(); });
+
+    network_doorbell.Ring();
+    result.elapsed_us_ = NowUs() - start_us;
+
+    return result;
+}
+
+minstd::string_view ToString(TcpResultCode result)
+{
+    switch (result)
+    {
+    case TcpResultCode::SUCCESS:
+        return "success";
+    case TcpResultCode::TIMED_OUT:
+        return "timed out";
+    case TcpResultCode::BAD_PORT:
+        return "bad port";
+    case TcpResultCode::BAD_DESTINATION:
+        return "not a host's address";
+    case TcpResultCode::NO_ROUTE:
+        return "no route";
+    case TcpResultCode::NO_CONNECTION:
+        return "no connection free";
+    case TcpResultCode::PORT_IN_USE:
+        return "port in use";
+    case TcpResultCode::ENDED:
+        return "ended by the peer";
+    case TcpResultCode::REFUSED:
+        return "refused";
+    case TcpResultCode::RESET:
+        return "reset";
+    case TcpResultCode::UNREACHABLE:
+        return "unreachable";
+    case TcpResultCode::GAVE_UP:
+        return "gave up, nothing acknowledged";
+    case TcpResultCode::ADDRESS_LOST:
+        return "its address went out of use";
+    case TcpResultCode::CLOSED:
+        return "closed";
+    }
+
+    return "unknown";
 }
 
 minstd::string_view ToString(UdpResultCode result)

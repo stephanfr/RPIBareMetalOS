@@ -35,6 +35,8 @@ namespace cli::commands
         using minimaltcpip::mac_address;
         using minimaltcpip::network_interface;
         using minimaltcpip::network_stack;
+        using minimaltcpip::tcp_endpoint;
+        using minimaltcpip::tcp_port;
         using minimaltcpip::ETHERNET_MAX_PAYLOAD;
         using minstd::chrono::microseconds;
         using minstd::chrono::milliseconds;
@@ -733,12 +735,52 @@ namespace cli::commands
 
         //  The link comes back up: the address is out of use until ARP has checked it again.
 
+        //  TCP to the peer's echo and discard services, through TcpStream and TcpExchange.
+
+        constexpr milliseconds TCP_TIMEOUT(10000);
+        constexpr size_t STREAM_BYTES = 65536;
+        constexpr uint32_t ZERO_WINDOW_MS = 1000;
+        const tcp_endpoint TCP_ECHO = {.ip_address_ = PEER_ADDRESS, .port_ = tcp_port(TEST_NIC_TCP_ECHO_PORT)};
+        const tcp_endpoint TCP_DISCARD = {.ip_address_ = PEER_ADDRESS, .port_ = tcp_port(TEST_NIC_TCP_DISCARD_PORT)};
+        const tcp_endpoint TCP_CLOSED = {.ip_address_ = PEER_ADDRESS, .port_ = tcp_port(4242)};
+        constexpr uint8_t TCP_CLOSED_DATA[10] = {};
+
+        uint8_t Pattern(size_t index)
+        {
+            return static_cast<uint8_t>((index * 31) + (index >> 8));
+        }
+
+        TcpReply Patterned(size_t length)
+        {
+            TcpReply bytes;
+
+            for (size_t index = 0; index < length; index++)
+            {
+                bytes.append(Pattern(index));
+            }
+
+            return bytes;
+        }
+
+        bool Echoed(const TcpReplyResult &reply, byte_view request)
+        {
+            return reply && (reply->view() == request);
+        }
+
+        bool PeerCounters(Session &session, TestNicReply &reply)
+        {
+            return session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
+        }
+
         void CheckRestartWhileConfigured(Session &session)
         {
             const uint32_t before = GetDriverStatus(DriverId::TEST_NIC).process_id;
             const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
             const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
             const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
+            TcpStream::ConnectResult stream = TcpStream::Connect(TCP_DISCARD, TCP_TIMEOUT);
+
+            session.Check(stream.has_value(), "no TCP connection to the discard service");
 
             RestartDriver(DriverId::TEST_NIC);
 
@@ -756,11 +798,20 @@ namespace cli::commands
 
             session.context << "  link up again: the address checked by ARP before use\n";
             CheckPings(session, PEER_ADDRESS, 3, EchoState::REPLIED, "ping after a driver restart");
+
+            const TcpReply request = Patterned(100);
+
+            if (stream && session.Check(stream->Receive(milliseconds(0)).result_code() == TcpResultCode::ADDRESS_LOST, "a connection outlived its address") &&
+                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "no TCP echo after a driver restart"))
+            {
+                session.context << "  tcp: the restart ended the open connection, and a new one echoed\n";
+            }
         }
 
         //  The IPv4 stack over the test NIC, then the interface handed back.
 
         void CheckBlast(Session &session);
+        void CheckTcp(Session &session);
 
         void CheckStack(Session &session)
         {
@@ -781,6 +832,7 @@ namespace cli::commands
             CheckRedirect(session);
             CheckPings(session, PEER_ADDRESS, BURST_PINGS, EchoState::REPLIED, "ping burst");
             CheckBlast(session);
+            CheckTcp(session);
             CheckRestartWhileConfigured(session);
 
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
@@ -1059,6 +1111,216 @@ namespace cli::commands
                                               result.datagrams_, result.elapsed_us_ / 1000, result.full_waits_);
         }
 
+        void CheckTcpEchoes(Session &session)
+        {
+            constexpr size_t LENGTHS[] = {1, 100, 1460, 1461, 3000, TCP_EXCHANGE_REPLY};
+
+            for (const size_t length : LENGTHS)
+            {
+                const TcpReply request = Patterned(length);
+
+                if (!session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "a TCP echo didn't come back intact"))
+                {
+                    return;
+                }
+            }
+
+            session.context << "  tcp: echoes of 1 to 4096 bytes came back intact, each connection closed\n";
+        }
+
+        //  More than the peer's window, so the stream must read while it sends.
+
+        void CheckTcpStream(Session &session)
+        {
+            TcpStream::ConnectResult stream = TcpStream::Connect(TCP_ECHO, TCP_TIMEOUT);
+
+            if (!session.Check(stream.has_value(), "no TCP connection to the echo service"))
+            {
+                return;
+            }
+
+            const TcpReply block = Patterned(TCP_EXCHANGE_REPLY);
+            const uint64_t start = NowMs();
+            size_t sent = 0;
+            size_t received = 0;
+            bool intact = true;
+            bool ended = false;
+
+            while (!ended && intact && (NowMs() - start < TCP_TIMEOUT.count()))
+            {
+                if (sent < STREAM_BYTES)
+                {
+                    const size_t offset = sent % TCP_EXCHANGE_REPLY;
+                    const TcpStream::SendResult queued = stream->Send(block.view().subview(offset, minstd::min(TCP_EXCHANGE_REPLY - offset, STREAM_BYTES - sent)), milliseconds(10));
+
+                    sent += queued.value_or(0);
+
+                    if ((sent == STREAM_BYTES) && !session.Check(stream->Shutdown() == TcpResultCode::SUCCESS, "the stream couldn't be shut down"))
+                    {
+                        return;
+                    }
+                }
+
+                const TcpStream::ReceiveResult read = stream->Receive(milliseconds((sent < STREAM_BYTES) ? 0 : 100));
+
+                if (read)
+                {
+                    for (size_t index = 0; intact && (index < read->length()); index++)
+                    {
+                        intact = (read->view()[index] == Pattern((received + index) % TCP_EXCHANGE_REPLY));
+                    }
+
+                    received += read->length();
+                }
+                else if (read.result_code() != TcpResultCode::TIMED_OUT)
+                {
+                    ended = (read.result_code() == TcpResultCode::ENDED);
+
+                    if (!session.Check(ended, "the stream ended badly"))
+                    {
+                        return;
+                    }
+                }
+            }
+
+            if (session.Check(intact, "the stream's echo wasn't what was sent") && session.Check(ended && (received == STREAM_BYTES), "the stream's echo stopped short") &&
+                session.Check(stream->AwaitClose(TCP_TIMEOUT) == TcpResultCode::SUCCESS, "the stream didn't close"))
+            {
+                minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+                session.context << minstd::format(buffer, "  tcp: {} bytes echoed through a stream, in order, in {} ms\n", received, NowMs() - start);
+            }
+        }
+
+        void CheckTcpRefused(Session &session)
+        {
+            const uint64_t failures = Count(Counter::TCP_CONNECT_FAILURES);
+            const TcpStream::ConnectResult refused = TcpStream::Connect(TCP_CLOSED, TCP_TIMEOUT);
+
+            if (session.Check(!refused && (refused.result_code() == TcpResultCode::REFUSED), "a closed port's RST didn't refuse the connection") &&
+                session.Check(Count(Counter::TCP_CONNECT_FAILURES) == failures + 1, "the refused connection wasn't counted"))
+            {
+                session.context << "  tcp: a closed port refused the connection\n";
+            }
+        }
+
+        void CheckTcpDropped(Session &session)
+        {
+            TestNicReply reply;
+
+            if (!PeerCounters(session, reply))
+            {
+                return;
+            }
+
+            const uint32_t dropped = reply.tcp_dropped;
+            const uint64_t retransmitted = Count(Counter::TCP_RETRANSMITTED) + Count(Counter::TCP_FAST_RETRANSMITS);
+            const TcpReply request = Patterned(3000);
+
+            if (session.Check(Request(TEST_NIC_REQUEST_TCP_DROP, 1, 0, reply) == CHANNEL_SUCCESS, "the TCP drop request failed") &&
+                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "the echo with a segment dropped didn't come back intact") &&
+                PeerCounters(session, reply) && session.Check(reply.tcp_dropped == dropped + 1, "the peer didn't drop a segment") &&
+                session.Check(Count(Counter::TCP_RETRANSMITTED) + Count(Counter::TCP_FAST_RETRANSMITS) > retransmitted, "the dropped segment wasn't sent again"))
+            {
+                session.context << "  tcp: a dropped segment was sent again, the echo intact\n";
+            }
+        }
+
+        //  The peer offers no window for a while: what is sent waits, probing it, and goes once it opens.
+
+        void CheckTcpZeroWindow(Session &session)
+        {
+            TestNicReply reply;
+            TcpStream::ConnectResult stream = TcpStream::Connect(TCP_DISCARD, TCP_TIMEOUT);
+
+            if (!session.Check(stream.has_value(), "no TCP connection to the discard service") || !PeerCounters(session, reply))
+            {
+                return;
+            }
+
+            const uint32_t before = reply.tcp_bytes_received;
+            const uint64_t segments = Count(Counter::TCP_RECEIVED);
+            const TcpReply data = Patterned(TCP_EXCHANGE_REPLY);
+            const uint64_t start = NowMs();
+
+            //  Sent before the stack has the peer's ACK closing its window, the data would be dropped and wait for a
+            //      retransmission, not a window update.
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_TCP_ZERO_WINDOW, ZERO_WINDOW_MS, 0, reply) == CHANNEL_SUCCESS, "the zero window request failed") ||
+                !session.Check(AwaitCondition([&]()
+                                              { return Count(Counter::TCP_RECEIVED) > segments; }),
+                               "the peer didn't close its window") ||
+                !session.Check(stream->Send(data.view(), TCP_TIMEOUT).value_or(0) == data.length(), "the data wasn't queued") ||
+                !session.Check(stream->Shutdown() == TcpResultCode::SUCCESS, "the connection couldn't be shut down") ||
+                !session.Check(stream->Receive(TCP_TIMEOUT).result_code() == TcpResultCode::ENDED, "the discard service didn't finish") ||
+                !session.Check(stream->AwaitClose(TCP_TIMEOUT) == TcpResultCode::SUCCESS, "the connection didn't close"))
+            {
+                return;
+            }
+
+            const uint64_t elapsed = NowMs() - start;
+
+            if (PeerCounters(session, reply) && session.Check(reply.tcp_bytes_received == before + data.length(), "the peer didn't get all the data") &&
+                session.Check((elapsed >= ZERO_WINDOW_MS - 100) && (elapsed < 2 * ZERO_WINDOW_MS), "the data didn't go when the window opened"))
+            {
+                minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+                session.context << minstd::format(buffer, "  tcp: data held by a zero window went when it opened, after {} ms\n", elapsed);
+            }
+        }
+
+        void CheckTcpReset(Session &session)
+        {
+            TestNicReply reply;
+            TcpStream::ConnectResult stream = TcpStream::Connect(TCP_DISCARD, TCP_TIMEOUT);
+
+            if (!session.Check(stream.has_value(), "no TCP connection to the discard service") ||
+                !session.Check(Request(TEST_NIC_REQUEST_TCP_RESET, 0, 0, reply) == CHANNEL_SUCCESS, "the TCP reset request failed"))
+            {
+                return;
+            }
+
+            if (session.Check(stream->Receive(TCP_TIMEOUT).result_code() == TcpResultCode::RESET, "the peer's RST didn't end the connection") &&
+                session.Check(stream->Send(TCP_CLOSED_DATA, TCP_TIMEOUT).result_code() == TcpResultCode::RESET, "a reset connection took data"))
+            {
+                session.context << "  tcp: the peer's RST ended the connection\n";
+            }
+        }
+
+        //  A second of TCP to the discard service: what the blast counts as acknowledged is what the peer received.
+
+        void CheckTcpBlast(Session &session)
+        {
+            TestNicReply reply;
+
+            if (!PeerCounters(session, reply))
+            {
+                return;
+            }
+
+            const uint32_t before = reply.tcp_bytes_received;
+            const TcpTransferResult result = TcpBlast(TCP_DISCARD, BLAST_TIME);
+
+            if (session.Check((result.state_ == TcpResultCode::SUCCESS) && (result.connections_ == 1) && (result.bytes_ > 0), "the TCP blast failed") &&
+                PeerCounters(session, reply) && session.Check(reply.tcp_bytes_received - before == result.bytes_, "the peer didn't get what the blast counted"))
+            {
+                minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+                session.context << minstd::format(buffer, "  tcp blast: {} bytes in {} ms, all acknowledged\n", result.bytes_, result.elapsed_us_ / 1000);
+            }
+        }
+
+        void CheckTcp(Session &session)
+        {
+            CheckTcpEchoes(session);
+            CheckTcpStream(session);
+            CheckTcpBlast(session);
+            CheckTcpRefused(session);
+            CheckTcpDropped(session);
+            CheckTcpZeroWindow(session);
+            CheckTcpReset(session);
+        }
+
         //  The first renewal, counted from the lease, so a slow run of the checks before can't make this wait for a second.
 
         void CheckRenewal(Session &session, uint32_t renewals)
@@ -1231,7 +1493,7 @@ namespace cli::commands
 
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest net: packet rings and the IPv4 stack, DHCP and DNS through the test NIC driver\n";
+        context << "\ntest net: packet rings and the IPv4 stack, TCP, DHCP and DNS through the test NIC driver\n";
 
         const RingNetworkInterfaceResult interface = GetTestNicInterface();
 
