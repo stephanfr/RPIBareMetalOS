@@ -92,4 +92,9 @@ namespace task
     {
         return mutex_.TryLock();
     }
+
+    bool Mutex::HeldByCaller() const
+    {
+        return mutex_.HeldByCaller();
+    }
 } // namespace task

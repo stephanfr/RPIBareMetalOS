@@ -27,7 +27,6 @@ namespace
     using minimaltcpip::byte_buffer;
     using minimaltcpip::byte_view;
     using minimaltcpip::ipv4_address;
-    using minimaltcpip::network_activity_listener;
     using minimaltcpip::network_interface;
     using minimaltcpip::network_stack;
     using minimaltcpip::stack_key;
@@ -36,6 +35,7 @@ namespace
     using minimaltcpip::tcp_ending;
     using minimaltcpip::tcp_listener;
     using minimaltcpip::tcp_port;
+    using minimaltcpip::tcp_progress;
     using minimaltcpip::tcp_state;
     using minimaltcpip::tcp_status;
     using minimaltcpip::udp_socket;
@@ -47,32 +47,66 @@ namespace
     using BindCode = network_stack::bind_result_code;
     using BindingCode = network_stack::binding_result_code;
 
-    //  Frames taken from one interface before the others get a turn, and before the lock is let go.
+    //  shared_stack's primitives: the scheduler's mutex, wait queue and I/O doorbell.  The names are the library's.
 
-    constexpr uint32_t RECEIVE_BATCH = 32;
-    constexpr milliseconds IDLE_WAKE(1000);
-
-    minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on
-    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> test_nic_interface;
-    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> wifi_interface;
-    task::Mutex stack_lock;                 //  every call into stack, apart from the atomic counter reads
-
-    //  Each configured interface's binding, at its index in the interface registry; under stack_lock.
-
-    minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
-    task::IODoorbell network_doorbell;
-    task::WaitQueue waiters;                //  for Completions() to move: pings, lookups, UDP exchanges, TCP
-
-    class Listener : public network_activity_listener
+    struct StackPrimitives
     {
-    public:
-        void activity() override
+        using mutex_type = task::Mutex;
+        using wait_queue_type = task::WaitQueue;
+        using doorbell_type = task::IODoorbell;
+
+        static void lock(task::Mutex &mutex)
         {
-            network_doorbell.Ring();
+            mutex.Lock();
+        }
+
+        static void unlock(task::Mutex &mutex)
+        {
+            mutex.Unlock();
+        }
+
+        static bool held(const task::Mutex &mutex)
+        {
+            return mutex.HeldByCaller();
+        }
+
+        template <typename Ready>
+        static void wait(task::WaitQueue &queue, Ready &&ready, milliseconds timeout)
+        {
+            (void)queue.Wait(ready, task::WaitReason::EVENT, duration_cast<microseconds>(timeout));
+        }
+
+        static void wake_all(task::WaitQueue &queue)
+        {
+            (void)queue.WakeAll();
+        }
+
+        static void ring(task::IODoorbell &doorbell)
+        {
+            doorbell.Ring();
+        }
+
+        static void sleep(task::IODoorbell &doorbell, milliseconds timeout)
+        {
+            (void)doorbell.Wait(task::WaitReason::DEVICE, duration_cast<microseconds>(timeout));
+        }
+
+        static minimaltcpip::stack_time now()
+        {
+            return StackNow();
         }
     };
 
-    Listener listener;
+    using SharedStack = minimaltcpip::shared_stack<StackPrimitives>;
+
+    minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on; its lock-free reads only
+    minstd::optional<SharedStack> shared;       //  from InitializeNetwork() on; every other call into stack
+    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> test_nic_interface;
+    minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> wifi_interface;
+
+    //  Each configured interface's binding, at its index in the interface registry; under the lock.
+
+    minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
 
     uint64_t NowMs()
     {
@@ -84,26 +118,12 @@ namespace
         return static_cast<uint64_t>(duration_cast<microseconds>(PhysicalTimer::Now().time_since_epoch()).count());
     }
 
-    //  Runs 'action' on the stack under the lock, then wakes the waiters if it settled anything.
-
     template <typename Action>
     void WithStack(Action &&action)
     {
-        uint32_t before;
-        uint32_t after;
+        const SharedStack::guard locked = shared->lock();
 
-        {
-            LockGuard guard(stack_lock);
-
-            before = stack->completions();
-            action();
-            after = stack->completions();
-        }
-
-        if (after != before)
-        {
-            waiters.WakeAll();
-        }
+        action();
     }
 
     int64_t Dropped()
@@ -162,49 +182,13 @@ namespace
         {
             for (;;)
             {
-                bool more = false;
-                minimaltcpip::stack_time next = minimaltcpip::NO_DEADLINE;
-
-                WithStack([&]()
-                          {
-                              for (uint32_t i = 0; i < NetworkInterfaceCount(); i++)
-                              {
-                                  const NetworkInterfaceResult nic = GetNetworkInterface(i);
-                                  uint32_t taken = 0;
-
-                                  while (bindings[i] && (taken < RECEIVE_BATCH))
-                                  {
-                                      const network_interface::receive_result received = nic->receive();
-
-                                      if (!received)
-                                      {
-                                          break;
-                                      }
-
-                                      stack->input(*nic, **received, StackNow());
-                                      taken++;
-                                  }
-
-                                  more = more || (taken == RECEIVE_BATCH);
-                              }
-
-                              stack->poll(StackNow());
-                              next = stack->next_deadline(); });
-
-                if (more)
-                {
-                    continue;
-                }
-
-                const minimaltcpip::stack_time now = StackNow();
-                const milliseconds wait = (next <= now) ? milliseconds(1) : ((next - now < IDLE_WAKE) ? next - now : IDLE_WAKE);
-
-                network_doorbell.Wait(task::WaitReason::DEVICE, wait);
+                shared->run_once();
             }
         }
     };
 
     NetworkTask network_task;
+
     //  Why a datagram didn't go: an address no host has, too long for the interface, or no way to it.
 
     UdpResultCode NotSent(network_stack::send_udp_result_code code)
@@ -334,7 +318,7 @@ namespace
             return minstd::unexpected(index.result_code());
         }
 
-        LockGuard guard(stack_lock);
+        const SharedStack::guard locked = shared->lock();
 
         if (!bindings[*index])
         {
@@ -375,10 +359,9 @@ namespace
             return result;
         }
 
-        nic.set_activity_listener(listener);
-        network_doorbell.Ring();
+        //  The registry holds no more interfaces than shared_stack attaches.
 
-        return NetworkResult::SUCCESS;
+        return shared->attach(nic) ? NetworkResult::SUCCESS : NetworkResult::TABLE_FULL;
     }
 } // namespace
 
@@ -418,6 +401,7 @@ bool InitializeNetwork()
     }
 
     stack = minstd::move(*created);
+    shared.emplace(*stack);
 
     RingNetworkInterface &test_nic = *static_new<RingNetworkInterface>(TEST_NIC_INTERFACE_NAME, ChannelId::TEST_NIC, DriverId::TEST_NIC,
                                                                        __os_dynamic_heap_resource);
@@ -482,7 +466,7 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 
     //  The stack ends the release itself when polled, which the network task does at least every IDLE_WAKE.
 
-    const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(network_stack::MAX_RELEASE_WAIT + IDLE_WAKE).count());
+    const minimaltcpip::stack_time deadline = StackNow() + network_stack::MAX_RELEASE_WAIT + SharedStack::IDLE_WAKE;
     network_interface &nic = *GetNetworkInterface(*index);
     minstd::optional<binding> &held = bindings[*index];
     minimaltcpip::control_block_id releasing;
@@ -512,48 +496,29 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
         return result;
     }
 
-    network_doorbell.Ring();
+    //  The network task runs ARP meanwhile.  Another task may finish the release, or configure the interface again,
+    //      so this watches the binding by id, without the lock or 'held', and wakes on any completion.
 
-    //  The network task runs ARP meanwhile, so the lock isn't held across the wait.
+    (void)shared->wait_any_unlocked(deadline, [&]()
+                                    { return !stack->binding_progress_of(releasing).bound_; });
 
-    for (;;)
+    bool ours = false;
+
+    WithStack([&]()
+              {
+                  ours = held && (held->id() == releasing);
+
+                  if (ours)
+                  {
+                      held.reset();
+                  } });
+
+    if (ours)
     {
-        uint32_t seen;
-        uint64_t now_us;
-        bool ours;
-        bool done = false;
-
-        {
-            LockGuard guard(stack_lock);
-
-            //  Another task may have finished the release, or configured the interface again since.
-
-            ours = held && (held->id() == releasing);
-            seen = stack->completions();
-            now_us = NowUs();
-
-            if (ours && (!held->address_status() || (now_us >= deadline_us)))
-            {
-                held.reset();
-                done = true;
-            }
-        }
-
-        if (!ours)
-        {
-            return NetworkResult::SUCCESS;
-        }
-
-        if (done)
-        {
-            nic.clear_activity_listener();
-            return NetworkResult::SUCCESS;
-        }
-
-        waiters.Wait([&]()
-                     { return stack->completions() != seen; },
-                     task::WaitReason::EVENT, microseconds(deadline_us - now_us));
+        shared->detach(nic);
     }
+
+    return NetworkResult::SUCCESS;
 }
 
 ConfigurationResult GetNetworkInterfaceConfiguration(minstd::string_view name)
@@ -604,7 +569,7 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
 
     //  The stack times the echo out itself, when it is polled; this deadline only covers a poll that comes late.
 
-    const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
+    const minimaltcpip::stack_time deadline = StackNow() + timeout;
     network_stack::start_echo_result started = minstd::unexpected(network_stack::start_echo_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
@@ -616,44 +581,28 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
     }
 
     minimaltcpip::echo &echo = *started;
+    network_stack::echo_status status;
 
-    for (;;)
-    {
-        network_stack::echo_status status;
-        uint32_t seen;
-        uint64_t now_us;
+    shared->wait_unlocked(echo, deadline, [&]()
+                          { return echo.state() != network_stack::echo_state::WAITING; });
 
-        {
-            LockGuard guard(stack_lock);
+    const uint64_t end_us = NowUs();
 
-            status = echo.status();
-            seen = stack->completions();
-            now_us = NowUs();
+    WithStack([&]()
+              {
+                  status = echo.status();
+                  echo.close(); });
 
-            if ((status.state_ != network_stack::echo_state::WAITING) || (now_us >= deadline_us))
-            {
-                echo.close();
-            }
-        }
-
-        if ((status.state_ != network_stack::echo_state::WAITING) || (now_us >= deadline_us))
-        {
-            return PingOutcome{.state_ = (status.state_ == network_stack::echo_state::WAITING) ? network_stack::echo_state::TIMED_OUT : status.state_,
-                               .responder_ = status.responder_,
-                               .error_type_ = status.error_type_,
-                               .error_code_ = status.error_code_,
-                               .round_trip_us_ = now_us - start_us};
-        }
-
-        waiters.Wait([&]()
-                          { return stack->completions() != seen; },
-                          task::WaitReason::EVENT, microseconds(deadline_us - now_us));
-    }
+    return PingOutcome{.state_ = (status.state_ == network_stack::echo_state::WAITING) ? network_stack::echo_state::TIMED_OUT : status.state_,
+                       .responder_ = status.responder_,
+                       .error_type_ = status.error_type_,
+                       .error_code_ = status.error_code_,
+                       .round_trip_us_ = end_us - start_us};
 }
 
 ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
 {
-    const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
+    const minimaltcpip::stack_time deadline = StackNow() + timeout;
     network_stack::start_lookup_result started = minstd::unexpected(network_stack::start_lookup_result_code::NO_FREE_SLOT);
 
     WithStack([&]()
@@ -665,42 +614,22 @@ ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
     }
 
     minimaltcpip::lookup &lookup = *started;
+    network_stack::lookup_status status;
 
-    network_doorbell.Ring();
+    shared->wait_unlocked(lookup, deadline, [&]()
+                          { return lookup.state() != network_stack::lookup_state::WAITING; });
 
-    for (;;)
-    {
-        network_stack::lookup_status status;
-        uint32_t seen;
-        uint64_t now_us;
+    WithStack([&]()
+              {
+                  status = lookup.status();
+                  lookup.close(); });
 
-        {
-            LockGuard guard(stack_lock);
-
-            status = lookup.status();
-            seen = stack->completions();
-            now_us = NowUs();
-
-            if ((status.state_ != network_stack::lookup_state::WAITING) || (now_us >= deadline_us))
-            {
-                lookup.close();
-            }
-        }
-
-        if ((status.state_ != network_stack::lookup_state::WAITING) || (now_us >= deadline_us))
-        {
-            return status;
-        }
-
-        waiters.Wait([&]()
-                     { return stack->completions() != seen; },
-                     task::WaitReason::EVENT, microseconds(deadline_us - now_us));
-    }
+    return status;
 }
 
 UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port, byte_view request, milliseconds timeout)
 {
-    const uint64_t deadline_us = NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
+    const minimaltcpip::stack_time deadline = StackNow() + timeout;
     network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
     udp_socket::send_result sent = minstd::unexpected(network_stack::send_udp_result_code::CLOSED);
 
@@ -719,63 +648,32 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
     }
 
     udp_socket &socket = *opened;
-
     UdpReplyResult result = minstd::unexpected(sent ? UdpResultCode::TIMED_OUT : NotSent(sent.result_code()));
 
-    //  Datagrams from anywhere else are read and dropped.
+    //  Datagrams from anywhere else are read and dropped.  Receiving and the error take no lock.
 
-    while (sent)
+    if (sent)
     {
-        uint32_t seen;
-        uint64_t now_us;
-        bool replied = false;
-        bool refused = false;
+        shared->wait_unlocked(socket, deadline, [&]()
+                              {
+                                  for (udp_socket::receive_result received = socket.receive(); received; received = socket.receive())
+                                  {
+                                      if ((received->source_.ip_address_ == destination) && (received->source_.port_ == port))
+                                      {
+                                          result = received->payload_;
+                                          return true;
+                                      }
+                                  }
 
-        {
-            LockGuard guard(stack_lock);
+                                  const udp_socket::error_result error = socket.take_error();
 
-            while (!replied)
-            {
-                const udp_socket::receive_result received = socket.receive();
+                                  if (error && (error->destination_.ip_address_ == destination) && (error->destination_.port_ == port))
+                                  {
+                                      result = minstd::unexpected(UdpResultCode::UNREACHABLE);
+                                      return true;
+                                  }
 
-                if (!received)
-                {
-                    break;
-                }
-
-                replied = (received->source_.ip_address_ == destination) && (received->source_.port_ == port);
-
-                if (replied)
-                {
-                    result = received->payload_;
-                }
-            }
-
-            if (!replied)
-            {
-                const udp_socket::error_result error = socket.take_error();
-
-                refused = error && (error->destination_.ip_address_ == destination) && (error->destination_.port_ == port);
-            }
-
-            seen = stack->completions();
-            now_us = NowUs();
-        }
-
-        if (refused)
-        {
-            result = minstd::unexpected(UdpResultCode::UNREACHABLE);
-            break;
-        }
-
-        if (replied || (now_us >= deadline_us))
-        {
-            break;
-        }
-
-        waiters.Wait([&]()
-                     { return stack->completions() != seen; },
-                     task::WaitReason::EVENT, microseconds(deadline_us - now_us));
+                                  return false; });
     }
 
     WithStack([&]()
@@ -861,59 +759,23 @@ namespace
 
     const minstd::array<uint8_t, 4096> BLAST_BYTES = {};
 
-    uint64_t DeadlineUs(milliseconds timeout)
+    minimaltcpip::stack_time Deadline(milliseconds timeout)
     {
-        return NowUs() + static_cast<uint64_t>(duration_cast<microseconds>(timeout).count());
+        return StackNow() + timeout;
     }
 
-    milliseconds Remaining(uint64_t deadline_us)
+    milliseconds Remaining(minimaltcpip::stack_time deadline)
     {
-        const uint64_t now_us = NowUs();
+        const minimaltcpip::stack_time now = StackNow();
 
-        return milliseconds((deadline_us > now_us) ? static_cast<int64_t>((deadline_us - now_us + 999) / 1000) : 0);
-    }
-
-    //  Runs 'attempt' under the lock until it returns true, waiting for a completion between tries; false once
-    //      'deadline_us' passes.  Each try rings the network task, as it may have set a deadline the task must keep.
-
-    template <typename Attempt>
-    bool Await(uint64_t deadline_us, Attempt &&attempt)
-    {
-        for (;;)
-        {
-            bool done = false;
-            uint32_t seen = 0;
-            uint64_t now_us = 0;
-
-            WithStack([&]()
-                      {
-                          done = attempt();
-                          seen = stack->completions();
-                          now_us = NowUs(); });
-
-            network_doorbell.Ring();
-
-            if (done)
-            {
-                return true;
-            }
-
-            if (now_us >= deadline_us)
-            {
-                return false;
-            }
-
-            waiters.Wait([&]()
-                         { return stack->completions() != seen; },
-                         task::WaitReason::EVENT, microseconds(deadline_us - now_us));
-        }
+        return (deadline > now) ? milliseconds(deadline - now) : milliseconds(0);
     }
 
     //  How a connection that has ended did.
 
-    TcpResultCode Ended(const tcp_status &status)
+    TcpResultCode Ended(tcp_ending ending)
     {
-        switch (status.ending_)
+        switch (ending)
         {
         case tcp_ending::CLOSED:
             return TcpResultCode::ENDED;
@@ -935,14 +797,14 @@ namespace
         return TcpResultCode::CLOSED;
     }
 
-    bool Connecting(const tcp_status &status)
+    bool Connecting(tcp_state state)
     {
-        return (status.state_ == tcp_state::SYN_SENT) || (status.state_ == tcp_state::SYN_RECEIVED);
+        return (state == tcp_state::SYN_SENT) || (state == tcp_state::SYN_RECEIVED);
     }
 
-    bool Finished(const tcp_status &status)
+    bool Finished(tcp_state state)
     {
-        return (status.state_ == tcp_state::CLOSED) || (status.state_ == tcp_state::TIME_WAIT);
+        return (state == tcp_state::CLOSED) || (state == tcp_state::TIME_WAIT);
     }
 
     TcpResultCode FromConnectCode(network_stack::connect_tcp_result_code code)
@@ -976,7 +838,7 @@ namespace
 
 TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, milliseconds timeout)
 {
-    const uint64_t deadline_us = DeadlineUs(timeout);
+    const minimaltcpip::stack_time deadline = Deadline(timeout);
     network_stack::connect_tcp_result started = minstd::unexpected(network_stack::connect_tcp_result_code::NO_FREE_CONNECTION);
 
     WithStack([&]()
@@ -988,19 +850,16 @@ TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, millisec
     }
 
     TcpStream stream(minstd::move(*started));
-    TcpResultCode code = TcpResultCode::TIMED_OUT;
+    tcp_progress progress;
 
-    Await(deadline_us, [&]()
+    shared->wait_unlocked(stream.connection_, deadline, [&]()
           {
-              const tcp_status status = stream.connection_.status();
+              progress = stream.connection_.progress();
+              return !Connecting(progress.state_); });
 
-              if (Connecting(status))
-              {
-                  return false;
-              }
-
-              code = (status.state_ == tcp_state::CLOSED) ? Ended(status) : TcpResultCode::SUCCESS;
-              return true; });
+    const TcpResultCode code = Connecting(progress.state_)               ? TcpResultCode::TIMED_OUT
+                               : (progress.state_ == tcp_state::CLOSED) ? Ended(progress.ending_)
+                                                                        : TcpResultCode::SUCCESS;
 
     if (code != TcpResultCode::SUCCESS)
     {
@@ -1014,8 +873,6 @@ TcpStream::~TcpStream()
 {
     WithStack([&]()
               { connection_.close(); });
-
-    network_doorbell.Ring();
 }
 
 TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
@@ -1023,11 +880,13 @@ TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
     size_t queued = 0;
     TcpResultCode stopped = TcpResultCode::TIMED_OUT;
 
-    Await(DeadlineUs(timeout), [&]()
+    //  Without the lock: the network task sends what is written.
+
+    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
           {
               while (queued < data.length())
               {
-                  const tcp_connection::send_result taken = connection_.send(data.subview(queued), StackNow());
+                  const tcp_connection::send_result taken = connection_.send(data.subview(queued));
 
                   if (!taken)
                   {
@@ -1036,7 +895,7 @@ TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
                           return false;
                       }
 
-                      stopped = (taken.result_code() == TcpCode::CLOSING) ? TcpResultCode::CLOSED : Ended(connection_.status());
+                      stopped = (taken.result_code() == TcpCode::CLOSING) ? TcpResultCode::CLOSED : Ended(connection_.progress().ending_);
                       return true;
                   }
 
@@ -1057,9 +916,9 @@ TcpStream::ReceiveResult TcpStream::Receive(milliseconds timeout)
 {
     ReceiveResult result = minstd::unexpected(TcpResultCode::TIMED_OUT);
 
-    Await(DeadlineUs(timeout), [&]()
+    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
           {
-              const tcp_connection::receive_result read = connection_.receive(StackNow());
+              const tcp_connection::receive_result read = connection_.receive();
 
               if (read)
               {
@@ -1072,7 +931,7 @@ TcpStream::ReceiveResult TcpStream::Receive(milliseconds timeout)
                   return false;
               }
 
-              result = minstd::unexpected((read.result_code() == TcpCode::END) ? TcpResultCode::ENDED : Ended(connection_.status()));
+              result = minstd::unexpected((read.result_code() == TcpCode::END) ? TcpResultCode::ENDED : Ended(connection_.progress().ending_));
               return true; });
 
     return result;
@@ -1088,51 +947,45 @@ TcpResultCode TcpStream::Shutdown()
 
                   if (!shut && (shut.result_code() != TcpCode::CLOSING))
                   {
-                      code = Ended(connection_.status());
+                      code = Ended(connection_.status().ending_);
                   } });
-
-    network_doorbell.Ring();
 
     return code;
 }
 
 TcpResultCode TcpStream::AwaitClose(milliseconds timeout)
 {
-    TcpResultCode code = TcpResultCode::TIMED_OUT;
+    tcp_progress progress;
 
-    Await(DeadlineUs(timeout), [&]()
+    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
           {
-              const tcp_status status = connection_.status();
+              progress = connection_.progress();
+              return Finished(progress.state_); });
 
-              if (!Finished(status))
-              {
-                  return false;
-              }
+    if (!Finished(progress.state_))
+    {
+        return TcpResultCode::TIMED_OUT;
+    }
 
-              code = (status.ending_ == tcp_ending::CLOSED) ? TcpResultCode::SUCCESS : Ended(status);
-              return true; });
-
-    return code;
+    return (progress.ending_ == tcp_ending::CLOSED) ? TcpResultCode::SUCCESS : Ended(progress.ending_);
 }
 
 void TcpStream::Abort()
 {
     WithStack([&]()
               { connection_.abort(StackNow()); });
-
-    network_doorbell.Ring();
 }
 
 tcp_status TcpStream::Status() const
 {
-    LockGuard guard(stack_lock);
+    const SharedStack::guard locked = shared->lock();
 
     return connection_.status();
 }
 
 TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout)
 {
-    const uint64_t deadline_us = DeadlineUs(timeout);
+    const minimaltcpip::stack_time deadline = Deadline(timeout);
     TcpStream::ConnectResult stream = TcpStream::Connect(remote, timeout);
 
     if (!stream)
@@ -1140,7 +993,7 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
         return minstd::unexpected(stream.result_code());
     }
 
-    const TcpStream::SendResult sent = stream->Send(request, Remaining(deadline_us));
+    const TcpStream::SendResult sent = stream->Send(request, Remaining(deadline));
 
     if (!sent)
     {
@@ -1163,7 +1016,7 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
 
     for (;;)
     {
-        const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline_us));
+        const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline));
 
         if (!received)
         {
@@ -1178,7 +1031,7 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
         reply.append(received->view());
     }
 
-    const TcpResultCode closed = stream->AwaitClose(Remaining(deadline_us));
+    const TcpResultCode closed = stream->AwaitClose(Remaining(deadline));
 
     if (closed != TcpResultCode::SUCCESS)
     {
@@ -1202,11 +1055,11 @@ TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration)
     result.connections_ = 1;
 
     const uint64_t start_us = NowUs();
-    const uint64_t deadline_us = start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count());
+    const minimaltcpip::stack_time deadline = Deadline(duration);
 
-    while (NowUs() < deadline_us)
+    while (StackNow() < deadline)
     {
-        const TcpStream::SendResult sent = stream->Send(byte_view(BLAST_BYTES), Remaining(deadline_us));
+        const TcpStream::SendResult sent = stream->Send(byte_view(BLAST_BYTES), Remaining(deadline));
 
         if (!sent)
         {
@@ -1251,7 +1104,7 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
 
     //  Each connection is read until its peer finishes, then finished from this end, and let go once it has closed.
 
-    Await(start_us + static_cast<uint64_t>(duration_cast<microseconds>(duration).count()), [&]()
+    shared->wait_until_any(Deadline(duration), [&]()
           {
               for (minstd::optional<tcp_connection> &connection : connections)
               {
@@ -1268,9 +1121,9 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
                       result.connections_++;
                   }
 
-                  tcp_connection::receive_result read = connection->receive(StackNow());
+                  tcp_connection::receive_result read = connection->receive();
 
-                  for (; read; read = connection->receive(StackNow()))
+                  for (; read; read = connection->receive())
                   {
                       result.bytes_ += read->length();
                   }
@@ -1280,7 +1133,7 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
                       (void)connection->shutdown(StackNow());
                   }
 
-                  if (Finished(connection->status()))
+                  if (Finished(connection->progress().state_))
                   {
                       connection.reset();
                   }
@@ -1297,7 +1150,6 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
 
                   listening->close(); });
 
-    network_doorbell.Ring();
     result.elapsed_us_ = NowUs() - start_us;
 
     return result;

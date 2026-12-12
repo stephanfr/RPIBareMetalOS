@@ -182,8 +182,9 @@ typedef enum class TcpResultCode : uint32_t
     CLOSED,             //  aborted or closed here
 } TcpResultCode;
 
-//  A TCP connection for code that can block: each call takes the stack's lock, and waits for its completions up to a
-//      timeout.  One task at a time.  Destroying it closes the connection.
+//  A TCP connection for code that can block: each call waits for its completions up to a timeout.  Send() and Receive()
+//      don't take the stack's lock, so one task may send while another receives; the other calls take it, from one task
+//      at a time.  Destroying it closes the connection.
 //
 //      TcpStream::ConnectResult stream = TcpStream::Connect({.ip_address_ = server, .port_ = tcp_port(7)}, timeout);
 //
