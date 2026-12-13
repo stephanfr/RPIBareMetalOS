@@ -10,6 +10,7 @@
 #include <minimaltcpip.h>
 
 #include "devices/physical_timer.h"
+#include "heaps.h"
 #include "net/network.h"
 #include "task/tasks.h"
 
@@ -545,7 +546,7 @@ namespace cli::commands
                 request.append(static_cast<uint8_t>(text[i]));
             }
 
-            const TcpReplyResult reply = TcpExchange({.ip_address_ = *parsed, .port_ = *port}, request.view(), TCP_EXCHANGE_TIMEOUT);
+            const TcpReplyResult reply = TcpExchange({.ip_address_ = *parsed, .port_ = *port}, request.view(), TCP_EXCHANGE_TIMEOUT, __os_dynamic_heap_resource);
 
             if (!reply)
             {
@@ -553,17 +554,18 @@ namespace cli::commands
                 return;
             }
 
+            const minimaltcpip::byte_view received = (*reply)->view();
             minstd::fixed_string<TCP_SHOWN + 1> shown;
 
-            for (size_t i = 0; (i < reply->length()) && (i < TCP_SHOWN); i++)
+            for (size_t i = 0; (i < received.length()) && (i < TCP_SHOWN); i++)
             {
-                const uint8_t byte = reply->view()[i];
+                const uint8_t byte = received[i];
 
                 shown.push_back(((byte >= ' ') && (byte < 0x7F)) ? static_cast<char>(byte) : '.');
             }
 
             context << minstd::format(buffer, "{}:{}: {} bytes sent, {} back: {}\n", parsed->to_string(), port->value(), request.length(),
-                                      reply->length(), shown);
+                                      received.length(), shown);
         }
 
         void TcpBlastCommand(CommandParser &parser, CLISessionContext &context)

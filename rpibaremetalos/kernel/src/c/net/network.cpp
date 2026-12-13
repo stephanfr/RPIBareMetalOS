@@ -983,8 +983,17 @@ tcp_status TcpStream::Status() const
     return connection_.status();
 }
 
-TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout)
+TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout, minstd::pmr::memory_resource &resource)
 {
+    void *const memory = resource.allocate(sizeof(TcpReply), alignof(TcpReply));
+
+    if (memory == nullptr)
+    {
+        return minstd::unexpected(TcpResultCode::NO_MEMORY);
+    }
+
+    minstd::unique_ptr<TcpReply> reply(new (memory) TcpReply(), resource);
+
     const minimaltcpip::stack_time deadline = Deadline(timeout);
     TcpStream::ConnectResult stream = TcpStream::Connect(remote, timeout);
 
@@ -1012,8 +1021,6 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
         return minstd::unexpected(shut);
     }
 
-    TcpReply reply;
-
     for (;;)
     {
         const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline));
@@ -1028,7 +1035,7 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
             break;
         }
 
-        reply.append(received->view());
+        reply->append(*received);
     }
 
     const TcpResultCode closed = stream->AwaitClose(Remaining(deadline));
@@ -1038,7 +1045,7 @@ TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, millis
         return minstd::unexpected(closed);
     }
 
-    return reply;
+    return minstd::move(reply);
 }
 
 TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration)
@@ -1187,6 +1194,8 @@ minstd::string_view ToString(TcpResultCode result)
         return "its address went out of use";
     case TcpResultCode::CLOSED:
         return "closed";
+    case TcpResultCode::NO_MEMORY:
+        return "no memory";
     }
 
     return "unknown";
