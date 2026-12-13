@@ -21,6 +21,7 @@ namespace task
         void Lock() override;
         void Unlock() override;
         bool TryLock();
+        bool HeldByCaller() const;
 
     private:
         BasicMutex<KernelWaitPolicy> mutex_;

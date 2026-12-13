@@ -120,7 +120,7 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/include -Iinclude $(INCLUDE_DIRS)
+INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude $(INCLUDE_DIRS)
 LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
 LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
 
@@ -356,8 +356,12 @@ $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
 .PHONY: FORCE deps deps_clean
 FORCE:
 
+#  The network stack is built with the kernel's limits, which the kernel's own objects see through -Ikernel/config.
+
+$(DEPS_ROOT)/minimaltcpip/lib/aarch64/libminimaltcpip.a: DEP_LIB_ARGS := CONFIG_DIR=$(abspath kernel/config)
+
 $(DEP_LIBS): FORCE
-	$(MAKE) -C $(abspath $(@D)/../..)
+	$(MAKE) -C $(abspath $(@D)/../..) $(DEP_LIB_ARGS)
 
 deps: $(DEP_LIBS)
 

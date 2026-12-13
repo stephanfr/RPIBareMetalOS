@@ -154,6 +154,7 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 
 - **`kernel/`** -- EL1.  `kernel/include/` holds its own headers; `kernel/src/c/devices/` is the kernel's side of each
   device: the interfaces kernel code uses, the proxies that call an EL0 driver, and the drivers still in the kernel.
+- **`kernel/config/`** -- the limits the kernel builds its dependencies with (`minimaltcpip_config.h`).
 - **`hypervisor/`** -- EL2, built and updated separately (`hypervisor/AGENTS.md`).
 - **`supervisor/`** -- EL3, the armstub.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),

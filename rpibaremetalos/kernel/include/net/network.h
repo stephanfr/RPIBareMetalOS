@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include <chrono>
+#include <memory_resource>
 #include <result>
 #include <string_view>
 
@@ -180,10 +181,12 @@ typedef enum class TcpResultCode : uint32_t
     GAVE_UP,            //  nothing was acknowledged for the stack's R2
     ADDRESS_LOST,       //  its local address went out of use
     CLOSED,             //  aborted or closed here
+    NO_MEMORY,
 } TcpResultCode;
 
-//  A TCP connection for code that can block: each call takes the stack's lock, and waits for its completions up to a
-//      timeout.  One task at a time.  Destroying it closes the connection.
+//  A TCP connection for code that can block: each call waits for its completions up to a timeout.  Send() and Receive()
+//      don't take the stack's lock, so one task may send while another receives; the other calls take it, from one task
+//      at a time.  Destroying it closes the connection.
 //
 //      TcpStream::ConnectResult stream = TcpStream::Connect({.ip_address_ = server, .port_ = tcp_port(7)}, timeout);
 //
@@ -198,8 +201,7 @@ class TcpStream
 public:
     using ConnectResult = minstd::value_result<TcpResultCode, TcpStream>;
     using SendResult = minstd::value_result<TcpResultCode, size_t>;
-    using Bytes = minimaltcpip::byte_buffer<minimaltcpip::network_stack_limits::MAX_TCP_READ>;
-    using ReceiveResult = minstd::value_result<TcpResultCode, Bytes>;
+    using ReceiveResult = minstd::value_result<TcpResultCode, minimaltcpip::byte_view>;
 
     //  Once the handshake has finished.  On a failure or a timeout the connection is closed.
 
@@ -214,7 +216,8 @@ public:
 
     SendResult Send(minimaltcpip::byte_view data, minstd::chrono::milliseconds timeout);
 
-    //  The oldest bytes received, waiting for some; ENDED once the peer has finished and all it sent has been read.
+    //  The oldest bytes received, waiting for some; ENDED once the peer has finished and all it sent has been read.  They
+    //      lie in the connection's own buffer: copy what must outlive the next Receive() or the stream.
 
     ReceiveResult Receive(minstd::chrono::milliseconds timeout);
 
@@ -242,12 +245,13 @@ private:
 constexpr size_t TCP_EXCHANGE_REPLY = 4096;
 
 using TcpReply = minimaltcpip::byte_buffer<TCP_EXCHANGE_REPLY>;
-using TcpReplyResult = minstd::value_result<TcpResultCode, TcpReply>;
+using TcpReplyResult = minstd::pointer_result<TcpResultCode, TcpReply>;
 
 //  Connects to 'remote', sends 'request', finishes, and reads until the peer finishes too: what came back, up to
-//      TCP_EXCHANGE_REPLY bytes.  All within 'timeout'.  Any task.
+//      TCP_EXCHANGE_REPLY bytes, in memory from 'resource'.  All within 'timeout'.  Any task.
 
-TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout);
+TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout,
+                           minstd::pmr::memory_resource &resource);
 
 struct TcpTransferResult
 {

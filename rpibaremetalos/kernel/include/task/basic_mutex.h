@@ -39,6 +39,13 @@ namespace task
         BasicMutex &operator=(const BasicMutex &) = delete;
         BasicMutex &operator=(BasicMutex &&) = delete;
 
+        //  Exact for the caller: no other task can make it true or false for the caller.
+
+        bool HeldByCaller() const
+        {
+            return (owner_.load(minstd::memory_order_relaxed) & ~HANDOFF) == Self();
+        }
+
         bool TryLock()
         {
             uintptr_t expected = 0;

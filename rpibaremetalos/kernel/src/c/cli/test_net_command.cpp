@@ -9,6 +9,7 @@
 #include <minimaltcpip.h>
 
 #include "devices/physical_timer.h"
+#include "heaps.h"
 #include "net/network.h"
 #include "net/ring_network_interface.h"
 #include "services/driver_manager.h"
@@ -764,7 +765,7 @@ namespace cli::commands
 
         bool Echoed(const TcpReplyResult &reply, byte_view request)
         {
-            return reply && (reply->view() == request);
+            return reply && ((*reply)->view() == request);
         }
 
         bool PeerCounters(Session &session, TestNicReply &reply)
@@ -802,7 +803,7 @@ namespace cli::commands
             const TcpReply request = Patterned(100);
 
             if (stream && session.Check(stream->Receive(milliseconds(0)).result_code() == TcpResultCode::ADDRESS_LOST, "a connection outlived its address") &&
-                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "no TCP echo after a driver restart"))
+                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT, __os_dynamic_heap_resource), request.view()), "no TCP echo after a driver restart"))
             {
                 session.context << "  tcp: the restart ended the open connection, and a new one echoed\n";
             }
@@ -1119,7 +1120,7 @@ namespace cli::commands
             {
                 const TcpReply request = Patterned(length);
 
-                if (!session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "a TCP echo didn't come back intact"))
+                if (!session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT, __os_dynamic_heap_resource), request.view()), "a TCP echo didn't come back intact"))
                 {
                     return;
                 }
@@ -1167,7 +1168,7 @@ namespace cli::commands
                 {
                     for (size_t index = 0; intact && (index < read->length()); index++)
                     {
-                        intact = (read->view()[index] == Pattern((received + index) % TCP_EXCHANGE_REPLY));
+                        intact = ((*read)[index] == Pattern((received + index) % TCP_EXCHANGE_REPLY));
                     }
 
                     received += read->length();
@@ -1218,7 +1219,7 @@ namespace cli::commands
             const TcpReply request = Patterned(3000);
 
             if (session.Check(Request(TEST_NIC_REQUEST_TCP_DROP, 1, 0, reply) == CHANNEL_SUCCESS, "the TCP drop request failed") &&
-                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT), request.view()), "the echo with a segment dropped didn't come back intact") &&
+                session.Check(Echoed(TcpExchange(TCP_ECHO, request.view(), TCP_TIMEOUT, __os_dynamic_heap_resource), request.view()), "the echo with a segment dropped didn't come back intact") &&
                 PeerCounters(session, reply) && session.Check(reply.tcp_dropped == dropped + 1, "the peer didn't drop a segment") &&
                 session.Check(Count(Counter::TCP_RETRANSMITTED) + Count(Counter::TCP_FAST_RETRANSMITS) > retransmitted, "the dropped segment wasn't sent again"))
             {

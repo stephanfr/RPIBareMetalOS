@@ -95,10 +95,27 @@ namespace
         CHECK_EQUAL(0U, FakeWaitPolicy::handoffs_);
     }
 
+    TEST(MutexHandoffTests, OnlyTheHolderSeesItHeld)
+    {
+        ActAs(a);
+        CHECK_FALSE(mutex->HeldByCaller());
+        mutex->Lock();
+        CHECK_TRUE(mutex->HeldByCaller());
+
+        ActAs(b);
+        CHECK_FALSE(mutex->HeldByCaller());
+
+        ActAs(a);
+        mutex->Unlock();
+        CHECK_FALSE(mutex->HeldByCaller());
+    }
+
     TEST(MutexHandoffTests, AWaiterThatLosesToABargerIsHandedTheLock)
     {
         static bool barger_refused = false;
+        static bool held_while_handoff_asked = false;
         barger_refused = false;
+        held_while_handoff_asked = false;
 
         ActAs(a);
         mutex->Lock();
@@ -119,6 +136,7 @@ namespace
                 barger_refused = !mutex->TryLock();
 
                 ActAs(a);
+                held_while_handoff_asked = mutex->HeldByCaller();
                 mutex->Unlock();
             };
         };
@@ -127,8 +145,10 @@ namespace
         mutex->Lock();
 
         CHECK_TRUE(barger_refused);
+        CHECK_TRUE(held_while_handoff_asked);
         CHECK_EQUAL(2U, b.blocks_);
         CHECK_EQUAL(1U, FakeWaitPolicy::handoffs_);
+        CHECK_TRUE(mutex->HeldByCaller());
 
         ActAs(a);
         CHECK_FALSE(mutex->TryLock());

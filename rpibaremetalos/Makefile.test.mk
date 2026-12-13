@@ -50,7 +50,7 @@ TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_T
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -Ikernel/include -Iinclude -Ihypervisor/include -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
+INCLUDE_DIRS := -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
 LDFLAGS += -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
 LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 
@@ -67,7 +67,8 @@ test-local: clean checkdirs $(TEST_EXE)
 
 test: test-local
 
-#  The network stack's library is built here, as the kernel build does for its archive: the tests link its native one.
+#  The network stack's library is built here, as the kernel build does for its archive: the tests link its native one,
+#      built with the kernel's limits.
 
 MINIMALTCPIP_NATIVE_LIB := ../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR)/libminimaltcpip.a
 
@@ -75,7 +76,7 @@ MINIMALTCPIP_NATIVE_LIB := ../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR)/libminim
 FORCE:
 
 $(MINIMALTCPIP_NATIVE_LIB): FORCE
-	$(MAKE) -C ../deps/minimaltcpip native
+	$(MAKE) -C ../deps/minimaltcpip native CONFIG_DIR=$(abspath kernel/config)
 
 $(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB)
 	$(LD) $(OBJ) $(TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -o $(TEST_EXE)
