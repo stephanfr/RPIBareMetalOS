@@ -693,8 +693,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
     //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
     const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500));
-    const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::NO_ROUTE) || (resolved->state_ == network_stack::echo_state::UNRESOLVED) ||
-                                         (resolved->state_ == network_stack::echo_state::NOT_SENT))
+    const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::UNRESOLVED) || (resolved->state_ == network_stack::echo_state::NOT_SENT))
                                       : ((resolved.result_code() == network_stack::start_echo_result_code::NO_ROUTE) ||
                                          (resolved.result_code() == network_stack::start_echo_result_code::NOT_SENT));
 
