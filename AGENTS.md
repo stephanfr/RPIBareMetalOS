@@ -230,6 +230,14 @@ aarch64-none-elf-objdump -d --no-show-raw-insn image/hypervisor.elf image/superv
   grep -E '[ ,\[{][qdsv]([0-9]|[12][0-9]|3[01])([,. ]|$)'
 ```
 
+## Plans
+
+### Rules
+- **Plans go in `plans/`** at the repository root, one Markdown file per piece of work, named in upper case for it:
+  `plans/MINIMALTCPIP_LONG_LINKS_PLAN.md`.  A plan written elsewhere, such as in plan mode, is moved there.
+- **Plans stay local**: `plans/` is in `.gitignore`.  Don't commit a plan; what a change needs to explain goes in its
+  commit message, its PR or the README.
+
 ## Git Workflow
 
 ### Rules
