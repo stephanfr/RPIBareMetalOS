@@ -64,3 +64,10 @@ uint32_t RPI4PlatformInfo::GetNumberOfCores() const
 {
     return 4;
 }
+
+//  256 KB each way carries 21 Mbit/s over a 100 ms round trip, at 512 KB a connection.
+
+minimaltcpip::tcp_buffer_sizes RPI4PlatformInfo::GetTcpBufferSizes() const
+{
+    return {.send_ = 256 * 1024, .receive_ = 256 * 1024};
+}

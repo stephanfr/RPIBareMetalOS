@@ -9,6 +9,7 @@
 #include "devices/wifi_chip.h"
 #include "heaps.h"
 #include "net/ring_network_interface.h"
+#include "platform/platform_info.h"
 #include "platform/platform_sw_rngs.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
@@ -107,6 +108,11 @@ namespace
     //  Each configured interface's binding, at its index in the interface registry; under the lock.
 
     minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
+
+    //  Held from binding an interface until it is attached, and from unbinding it until it is detached, so that a
+    //      configure and a deconfigure on two tasks can't leave it bound and never read.  Taken before the stack's lock.
+
+    task::Mutex attachment_lock;
 
     uint64_t NowMs()
     {
@@ -349,6 +355,7 @@ namespace
         }
 
         network_interface &nic = *GetNetworkInterface(*index);
+        LockGuard attaching(attachment_lock);
 
         WithStack([&]()
                   { result = Rebind(*index, [&]()
@@ -392,7 +399,7 @@ bool InitializeNetwork()
         return false;
     }
 
-    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key);
+    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key, GetPlatformInfo().GetTcpBufferSizes());
 
     if (!created)
     {
@@ -502,6 +509,7 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
     (void)shared->wait_any_unlocked(deadline, [&]()
                                     { return !stack->binding_progress_of(releasing).bound_; });
 
+    LockGuard detaching(attachment_lock);
     bool ours = false;
 
     WithStack([&]()
@@ -693,8 +701,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
     //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
     const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500));
-    const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::NO_ROUTE) || (resolved->state_ == network_stack::echo_state::UNRESOLVED) ||
-                                         (resolved->state_ == network_stack::echo_state::NOT_SENT))
+    const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::UNRESOLVED) || (resolved->state_ == network_stack::echo_state::NOT_SENT))
                                       : ((resolved.result_code() == network_stack::start_echo_result_code::NO_ROUTE) ||
                                          (resolved.result_code() == network_stack::start_echo_result_code::NOT_SENT));
 
@@ -1109,39 +1116,45 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
     minstd::array<minstd::optional<tcp_connection>, MAX_SINK_CONNECTIONS> connections;
     const uint64_t start_us = NowUs();
 
-    //  Each connection is read until its peer finishes, then finished from this end, and let go once it has closed.
+    //  Each connection is read until its peer finishes, then finished from this end, and let go once it has closed.  A
+    //      slot let go takes the next connection waiting at once: what accept() completes here wakes nobody.
 
     shared->wait_until_any(Deadline(duration), [&]()
           {
               for (minstd::optional<tcp_connection> &connection : connections)
               {
-                  if (!connection)
+                  for (;;)
                   {
-                      tcp_listener::accept_result accepted = listening->accept();
-
-                      if (!accepted)
+                      if (!connection)
                       {
-                          continue;
+                          tcp_listener::accept_result accepted = listening->accept();
+
+                          if (!accepted)
+                          {
+                              break;
+                          }
+
+                          connection.emplace(minstd::move(*accepted));
+                          result.connections_++;
                       }
 
-                      connection.emplace(minstd::move(*accepted));
-                      result.connections_++;
-                  }
+                      tcp_connection::receive_result read = connection->receive();
 
-                  tcp_connection::receive_result read = connection->receive();
+                      for (; read; read = connection->receive())
+                      {
+                          result.bytes_ += read->length();
+                      }
 
-                  for (; read; read = connection->receive())
-                  {
-                      result.bytes_ += read->length();
-                  }
+                      if (read.result_code() == TcpCode::END)
+                      {
+                          (void)connection->shutdown(StackNow());
+                      }
 
-                  if (read.result_code() == TcpCode::END)
-                  {
-                      (void)connection->shutdown(StackNow());
-                  }
+                      if (!Finished(connection->progress().state_))
+                      {
+                          break;
+                      }
 
-                  if (Finished(connection->progress().state_))
-                  {
                       connection.reset();
                   }
               }
