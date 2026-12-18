@@ -9,6 +9,7 @@
 #include "devices/wifi_chip.h"
 #include "heaps.h"
 #include "net/ring_network_interface.h"
+#include "platform/platform_info.h"
 #include "platform/platform_sw_rngs.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
@@ -398,7 +399,7 @@ bool InitializeNetwork()
         return false;
     }
 
-    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key);
+    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key, GetPlatformInfo().GetTcpBufferSizes());
 
     if (!created)
     {

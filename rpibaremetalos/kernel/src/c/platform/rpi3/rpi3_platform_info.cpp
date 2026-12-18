@@ -62,3 +62,11 @@ uint32_t RPI3PlatformInfo::GetNumberOfCores() const
 {
     return 4;
 }
+
+//  A Pi 3 or Zero 2 W has 512 MB to 1 GB: 64 KB each way carries 26 Mbit/s over a 20 ms round trip, at 128 KB a
+//      connection.
+
+minimaltcpip::tcp_buffer_sizes RPI3PlatformInfo::GetTcpBufferSizes() const
+{
+    return {.send_ = 64 * 1024, .receive_ = 64 * 1024};
+}

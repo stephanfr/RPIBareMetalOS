@@ -56,6 +56,9 @@ public:
     virtual uint32_t GetGPUClockRate() const = 0;
     virtual uint32_t GetNumberOfCores() const = 0;
 
+    //  The size of each TCP connection's buffers: a connection moves at most one window each round trip.
+    virtual minimaltcpip::tcp_buffer_sizes GetTcpBufferSizes() const = 0;
+
     bool IsRPI3() const
     {
         return GetBoardType() == RPIBoardType::RPI3;

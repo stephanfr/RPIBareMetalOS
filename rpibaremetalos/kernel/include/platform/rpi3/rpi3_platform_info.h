@@ -24,6 +24,7 @@ public:
     uint8_t *GetEMMCBase() const override;
     uint32_t GetGPUClockRate() const override;
     uint32_t GetNumberOfCores() const override;
+    minimaltcpip::tcp_buffer_sizes GetTcpBufferSizes() const override;
 
 private:
     const uint8_t *ARM_LOCAL_BASE = reinterpret_cast<const uint8_t *>(0x40000000);
