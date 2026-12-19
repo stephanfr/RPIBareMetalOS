@@ -24,9 +24,10 @@
 namespace
 {
     using minimaltcpip::arp_cache;
-    using minimaltcpip::binding;
+    using minimaltcpip::attached_interface;
     using minimaltcpip::byte_buffer;
     using minimaltcpip::byte_view;
+    using minimaltcpip::control_block_id;
     using minimaltcpip::ipv4_address;
     using minimaltcpip::network_interface;
     using minimaltcpip::network_stack;
@@ -45,74 +46,66 @@ namespace
     using minstd::chrono::milliseconds;
     using system_stats::KernelStatisticId;
     using Counter = network_stack::counter;
-    using BindCode = network_stack::bind_result_code;
-    using BindingCode = network_stack::binding_result_code;
+    using InterfaceCode = network_stack::interface_result_code;
+    using ConfigureCode = network_stack::configure_result_code;
 
-    //  shared_stack's primitives: the scheduler's mutex, wait queue and I/O doorbell.  The names are the library's.
+    //  The stack's platform: the scheduler's mutex, wait queues and I/O doorbell, and the physical timer.
 
-    struct StackPrimitives
+    class KernelStackPlatform final : public minimaltcpip::stack_platform
     {
-        using mutex_type = task::Mutex;
-        using wait_queue_type = task::WaitQueue;
-        using doorbell_type = task::IODoorbell;
-
-        static void lock(task::Mutex &mutex)
+    public:
+        void lock() override
         {
-            mutex.Lock();
+            mutex_.Lock();
         }
 
-        static void unlock(task::Mutex &mutex)
+        void unlock() override
         {
-            mutex.Unlock();
+            mutex_.Unlock();
         }
 
-        static bool held(const task::Mutex &mutex)
+        void wait(uint32_t queue, const minimaltcpip::wait_condition &condition, milliseconds timeout) override
         {
-            return mutex.HeldByCaller();
+            (void)queues_[queue].Wait([&]() { return condition.ready(); }, task::WaitReason::EVENT, duration_cast<microseconds>(timeout));
         }
 
-        template <typename Ready>
-        static void wait(task::WaitQueue &queue, Ready &&ready, milliseconds timeout)
+        void wake_all(uint32_t queue) override
         {
-            (void)queue.Wait(ready, task::WaitReason::EVENT, duration_cast<microseconds>(timeout));
+            (void)queues_[queue].WakeAll();
         }
 
-        static void wake_all(task::WaitQueue &queue)
+        void ring() override
         {
-            (void)queue.WakeAll();
+            doorbell_.Ring();
         }
 
-        static void ring(task::IODoorbell &doorbell)
+        void sleep(milliseconds timeout) override
         {
-            doorbell.Ring();
+            (void)doorbell_.Wait(task::WaitReason::DEVICE, duration_cast<microseconds>(timeout));
         }
 
-        static void sleep(task::IODoorbell &doorbell, milliseconds timeout)
-        {
-            (void)doorbell.Wait(task::WaitReason::DEVICE, duration_cast<microseconds>(timeout));
-        }
-
-        static minimaltcpip::stack_time now()
+        minimaltcpip::stack_time now() const override
         {
             return StackNow();
         }
+
+    private:
+        task::Mutex mutex_;
+        minstd::array<task::WaitQueue, network_stack::WAIT_QUEUES> queues_;
+        task::IODoorbell doorbell_;
     };
 
-    using SharedStack = minimaltcpip::shared_stack<StackPrimitives>;
-
-    minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on; its lock-free reads only
-    minstd::optional<SharedStack> shared;       //  from InitializeNetwork() on; every other call into stack
+    KernelStackPlatform platform;
+    minstd::unique_ptr<network_stack> stack;    //  from InitializeNetwork() on
     minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> test_nic_interface;
     minstd::optional<minstd::reference_wrapper<RingNetworkInterface>> wifi_interface;
 
-    //  Each configured interface's binding, at its index in the interface registry; under the lock.
+    //  Each configured interface's attachment, at its index in the interface registry.  The stack reads an interface
+    //      only while it is attached, so an unconfigured one's frames are a test's to take.  Under attachments_lock,
+    //      which is never held across a wait.
 
-    minstd::array<minstd::optional<binding>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> bindings;
-
-    //  Held from binding an interface until it is attached, and from unbinding it until it is detached, so that a
-    //      configure and a deconfigure on two tasks can't leave it bound and never read.  Taken before the stack's lock.
-
-    task::Mutex attachment_lock;
+    minstd::array<minstd::optional<attached_interface>, minimaltcpip::network_stack_limits::MAX_NETWORK_INTERFACES> attachments;
+    task::Mutex attachments_lock;
 
     uint64_t NowMs()
     {
@@ -122,14 +115,6 @@ namespace
     uint64_t NowUs()
     {
         return static_cast<uint64_t>(duration_cast<microseconds>(PhysicalTimer::Now().time_since_epoch()).count());
-    }
-
-    template <typename Action>
-    void WithStack(Action &&action)
-    {
-        const SharedStack::guard locked = shared->lock();
-
-        action();
     }
 
     int64_t Dropped()
@@ -188,7 +173,7 @@ namespace
         {
             for (;;)
             {
-                shared->run_once();
+                stack->run_once();
             }
         }
     };
@@ -237,85 +222,70 @@ namespace
         return minstd::unexpected(NetworkResult::NO_SUCH_INTERFACE);
     }
 
-    NetworkResult FromBindCode(BindCode code)
+    NetworkResult FromConfigureCode(ConfigureCode code)
     {
         switch (code)
         {
-        case BindCode::SUCCESS:
+        case ConfigureCode::SUCCESS:
             return NetworkResult::SUCCESS;
-        case BindCode::BAD_PREFIX:
+        case ConfigureCode::BAD_PREFIX:
             return NetworkResult::BAD_PREFIX;
-        case BindCode::BAD_ADDRESS:
+        case ConfigureCode::BAD_ADDRESS:
             return NetworkResult::BAD_ADDRESS;
-        case BindCode::BAD_GATEWAY:
+        case ConfigureCode::BAD_GATEWAY:
             return NetworkResult::BAD_GATEWAY;
-        case BindCode::BAD_DNS_SERVER:
+        case ConfigureCode::BAD_DNS_SERVER:
             return NetworkResult::BAD_DNS_SERVER;
-        case BindCode::ALREADY_BOUND:
-        case BindCode::TABLE_FULL:
-            break;
-        }
-
-        return NetworkResult::TABLE_FULL;
-    }
-
-    NetworkResult FromBindingCode(BindingCode code)
-    {
-        switch (code)
-        {
-        case BindingCode::SUCCESS:
-            return NetworkResult::SUCCESS;
-        case BindingCode::NO_ADDRESS:
-            return NetworkResult::NO_ADDRESS;
-        case BindingCode::NOT_DHCP:
-            return NetworkResult::NOT_DHCP;
-        case BindingCode::UNBOUND:
-        case BindingCode::RELEASING:
+        case ConfigureCode::DETACHED:
+        case ConfigureCode::RELEASING:
             break;
         }
 
         return NetworkResult::NOT_CONFIGURED;
     }
 
-    //  Binds the interface at 'index' with 'bind', in place of its binding.  bind() checks the configuration before the
-    //      interface, so the old binding goes only once the new one is known to be valid.  Under the lock.
-
-    template <typename Bind>
-    NetworkResult Rebind(uint32_t index, Bind &&bind)
+    NetworkResult FromInterfaceCode(InterfaceCode code)
     {
+        switch (code)
         {
-            network_stack::bind_result bound = bind();
-
-            if (bound)
-            {
-                bindings[index].emplace(minstd::move(*bound));
-                return NetworkResult::SUCCESS;
-            }
-
-            if (bound.result_code() != BindCode::ALREADY_BOUND)
-            {
-                return FromBindCode(bound.result_code());
-            }
+        case InterfaceCode::SUCCESS:
+            return NetworkResult::SUCCESS;
+        case InterfaceCode::NO_ADDRESS:
+            return NetworkResult::NO_ADDRESS;
+        case InterfaceCode::NOT_DHCP:
+            return NetworkResult::NOT_DHCP;
+        case InterfaceCode::DETACHED:
+        case InterfaceCode::RELEASING:
+            break;
         }
 
-        bindings[index].reset();
-
-        network_stack::bind_result bound = bind();
-
-        if (!bound)
-        {
-            return FromBindCode(bound.result_code());
-        }
-
-        bindings[index].emplace(minstd::move(*bound));
-
-        return NetworkResult::SUCCESS;
+        return NetworkResult::NOT_CONFIGURED;
     }
 
-    //  The interface's binding state, read under the lock: NO_SUCH_INTERFACE or NOT_CONFIGURED when there is none.
+    bool Releasing(const minstd::status_result<ConfigureCode> &result)
+    {
+        return !result && (result.result_code() == ConfigureCode::RELEASING);
+    }
+
+    bool Releasing(const minstd::status_result<InterfaceCode> &result)
+    {
+        return !result && (result.result_code() == InterfaceCode::RELEASING);
+    }
+
+    NetworkResult FromResult(const minstd::status_result<ConfigureCode> &result)
+    {
+        return result ? NetworkResult::SUCCESS : FromConfigureCode(result.result_code());
+    }
+
+    NetworkResult FromResult(const minstd::status_result<InterfaceCode> &result)
+    {
+        return result ? NetworkResult::SUCCESS : FromInterfaceCode(result.result_code());
+    }
+
+    //  The interface's attachment state: NO_SUCH_INTERFACE or NOT_CONFIGURED when there is none.
 
     template <typename Result, typename Read>
-    Result ReadBound(minstd::string_view name, Read &&read)
+    Result ReadAttached(minstd::string_view name, Read &&read)
     {
         const InterfaceIndexResult index = FindInterfaceIndex(name);
 
@@ -324,30 +294,31 @@ namespace
             return minstd::unexpected(index.result_code());
         }
 
-        const SharedStack::guard locked = shared->lock();
+        LockGuard locked(attachments_lock);
 
-        if (!bindings[*index])
+        if (!attachments[*index])
         {
             return minstd::unexpected(NetworkResult::NOT_CONFIGURED);
         }
 
-        const auto value = read(*bindings[*index]);
+        const auto value = read(*attachments[*index]);
 
         if (!value)
         {
-            return minstd::unexpected(FromBindingCode(value.result_code()));
+            return minstd::unexpected(FromInterfaceCode(value.result_code()));
         }
 
         return *value;
     }
 
-    //  Configures the named interface with 'bind', then has it ring the network task.
+    //  Attaches the named interface if it isn't, and gives it its address with 'apply'.  An attachment releasing its
+    //      lease is replaced by a new one, which the releasing task then leaves alone.  A configuration refused leaves
+    //      the old one in place, or the interface detached if it had none.
 
-    template <typename Bind>
-    NetworkResult Configure(minstd::string_view name, Bind &&bind)
+    template <typename Apply>
+    NetworkResult Configure(minstd::string_view name, Apply &&apply)
     {
         const InterfaceIndexResult index = FindInterfaceIndex(name);
-        NetworkResult result = NetworkResult::SUCCESS;
 
         if (!index)
         {
@@ -355,20 +326,42 @@ namespace
         }
 
         network_interface &nic = *GetNetworkInterface(*index);
-        LockGuard attaching(attachment_lock);
+        LockGuard locked(attachments_lock);
+        minstd::optional<attached_interface> &held = attachments[*index];
+        const bool new_attachment = !held;
 
-        WithStack([&]()
-                  { result = Rebind(*index, [&]()
-                                    { return bind(nic); }); });
-
-        if (result != NetworkResult::SUCCESS)
+        for (uint32_t attempt = 0; attempt < 2; attempt++)
         {
-            return result;
+            if (!held)
+            {
+                //  The registry holds no more interfaces than the stack attaches, and only this attaches them.
+
+                network_stack::attach_result attached = stack->attach(nic);
+
+                if (!attached)
+                {
+                    return NetworkResult::TABLE_FULL;
+                }
+
+                held.emplace(minstd::move(*attached));
+            }
+
+            const auto applied = apply(*held);
+
+            if (!Releasing(applied))
+            {
+                if (!applied && new_attachment)
+                {
+                    held.reset();
+                }
+
+                return FromResult(applied);
+            }
+
+            held.reset();
         }
 
-        //  The registry holds no more interfaces than shared_stack attaches.
-
-        return shared->attach(nic) ? NetworkResult::SUCCESS : NetworkResult::TABLE_FULL;
+        return NetworkResult::NOT_CONFIGURED;
     }
 } // namespace
 
@@ -399,7 +392,7 @@ bool InitializeNetwork()
         return false;
     }
 
-    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key, GetPlatformInfo().GetTcpBufferSizes());
+    network_stack::create_result created = network_stack::create(__os_static_heap_resource, *key, platform, GetPlatformInfo().GetTcpBufferSizes());
 
     if (!created)
     {
@@ -408,7 +401,6 @@ bool InitializeNetwork()
     }
 
     stack = minstd::move(*created);
-    shared.emplace(*stack);
 
     RingNetworkInterface &test_nic = *static_new<RingNetworkInterface>(TEST_NIC_INTERFACE_NAME, ChannelId::TEST_NIC, DriverId::TEST_NIC,
                                                                        __os_dynamic_heap_resource);
@@ -452,14 +444,14 @@ bool StartNetworkTask()
 
 NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_stack::configuration &configuration)
 {
-    return Configure(name, [&](network_interface &nic)
-                     { return stack->bind(nic, configuration, StackNow()); });
+    return Configure(name, [&](attached_interface &attached)
+                     { return attached.configure(configuration); });
 }
 
 NetworkResult StartDhcp(minstd::string_view name)
 {
-    return Configure(name, [](network_interface &nic)
-                     { return stack->start_dhcp(nic, StackNow()); });
+    return Configure(name, [](attached_interface &attached)
+                     { return attached.start_dhcp(); });
 }
 
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
@@ -471,59 +463,46 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
         return index.result_code();
     }
 
-    //  The stack ends the release itself when polled, which the network task does at least every IDLE_WAKE.
+    //  The stack ends the release itself, which the network task gets to at least every IDLE_WAKE.
 
-    const minimaltcpip::stack_time deadline = StackNow() + network_stack::MAX_RELEASE_WAIT + SharedStack::IDLE_WAKE;
-    network_interface &nic = *GetNetworkInterface(*index);
-    minstd::optional<binding> &held = bindings[*index];
-    minimaltcpip::control_block_id releasing;
-    NetworkResult result = NetworkResult::SUCCESS;
+    const minimaltcpip::stack_time deadline = StackNow() + network_stack::MAX_RELEASE_WAIT + network_stack::IDLE_WAKE;
+    minstd::optional<attached_interface> &held = attachments[*index];
+    control_block_id releasing;
 
-    WithStack([&]()
-              {
-                  if (!held)
-                  {
-                      result = NetworkResult::NOT_CONFIGURED;
-                      return;
-                  }
-
-                  releasing = held->id();
-
-                  //  RELEASING: another task's release, which this one waits for as well.
-
-                  const binding::begin_release_result started = held->begin_release(StackNow());
-
-                  if (!started && (started.result_code() != BindingCode::RELEASING))
-                  {
-                      result = FromBindingCode(started.result_code());
-                  } });
-
-    if (result != NetworkResult::SUCCESS)
     {
-        return result;
+        LockGuard locked(attachments_lock);
+
+        if (!held)
+        {
+            return NetworkResult::NOT_CONFIGURED;
+        }
+
+        releasing = held->id();
+
+        //  RELEASING: another task's release, which this one waits for as well.
+
+        const attached_interface::begin_release_result started = held->begin_release();
+
+        if (!started && (started.result_code() != InterfaceCode::RELEASING))
+        {
+            return FromInterfaceCode(started.result_code());
+        }
     }
 
     //  The network task runs ARP meanwhile.  Another task may finish the release, or configure the interface again,
-    //      so this watches the binding by id, without the lock or 'held', and wakes on any completion.
+    //      so this watches the attachment by id, without the lock or 'held': a release ends with no address.
 
-    (void)shared->wait_any_unlocked(deadline, [&]()
-                                    { return !stack->binding_progress_of(releasing).bound_; });
+    (void)stack->wait_any(deadline, [&]()
+                          {
+                              const network_stack::interface_progress progress = stack->interface_progress_of(releasing);
 
-    LockGuard detaching(attachment_lock);
-    bool ours = false;
+                              return !progress.attached_ || (progress.address_ == network_stack::address_state::NONE); });
 
-    WithStack([&]()
-              {
-                  ours = held && (held->id() == releasing);
+    LockGuard locked(attachments_lock);
 
-                  if (ours)
-                  {
-                      held.reset();
-                  } });
-
-    if (ours)
+    if (held && (held->id() == releasing))
     {
-        shared->detach(nic);
+        held.reset();
     }
 
     return NetworkResult::SUCCESS;
@@ -531,27 +510,27 @@ NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
 
 ConfigurationResult GetNetworkInterfaceConfiguration(minstd::string_view name)
 {
-    return ReadBound<ConfigurationResult>(name, [](const binding &bound)
+    return ReadAttached<ConfigurationResult>(name, [](const attached_interface &bound)
                                           { return bound.configuration(); });
 }
 
 DhcpStatusResult GetDhcpStatus(minstd::string_view name)
 {
-    return ReadBound<DhcpStatusResult>(name, [](const binding &bound)
+    return ReadAttached<DhcpStatusResult>(name, [](const attached_interface &bound)
                                        { return bound.dhcp(); });
 }
 
 AddressStatusResult GetAddressStatus(minstd::string_view name)
 {
-    return ReadBound<AddressStatusResult>(name, [](const binding &bound)
+    return ReadAttached<AddressStatusResult>(name, [](const attached_interface &bound)
                                           { return bound.address_status(); });
 }
 
 NeighboursResult GetNeighbours(minstd::string_view name)
 {
-    return ReadBound<NeighboursResult>(name, [](const binding &bound) -> minstd::value_result<BindingCode, Neighbours>
+    return ReadAttached<NeighboursResult>(name, [](const attached_interface &bound) -> minstd::value_result<InterfaceCode, Neighbours>
                                        {
-                                           const binding::neighbours_result cache = bound.neighbours();
+                                           const attached_interface::neighbours_result cache = bound.neighbours();
 
                                            if (!cache)
                                            {
@@ -578,10 +557,7 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
     //  The stack times the echo out itself, when it is polled; this deadline only covers a poll that comes late.
 
     const minimaltcpip::stack_time deadline = StackNow() + timeout;
-    network_stack::start_echo_result started = minstd::unexpected(network_stack::start_echo_result_code::NO_FREE_SLOT);
-
-    WithStack([&]()
-              { started = stack->start_echo(destination, request, timeout, StackNow()); });
+    network_stack::start_echo_result started = stack->interfaces().start_echo(destination, request, timeout);
 
     if (!started)
     {
@@ -589,17 +565,14 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
     }
 
     minimaltcpip::echo &echo = *started;
-    network_stack::echo_status status;
 
-    shared->wait_unlocked(echo, deadline, [&]()
+    (void)echo.wait_until(deadline, [&]()
                           { return echo.state() != network_stack::echo_state::WAITING; });
 
     const uint64_t end_us = NowUs();
+    const network_stack::echo_status status = echo.status();
 
-    WithStack([&]()
-              {
-                  status = echo.status();
-                  echo.close(); });
+    echo.close();
 
     return PingOutcome{.state_ = (status.state_ == network_stack::echo_state::WAITING) ? network_stack::echo_state::TIMED_OUT : status.state_,
                        .responder_ = status.responder_,
@@ -611,10 +584,7 @@ PingResult Ping(ipv4_address destination, const network_stack::echo_request &req
 ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
 {
     const minimaltcpip::stack_time deadline = StackNow() + timeout;
-    network_stack::start_lookup_result started = minstd::unexpected(network_stack::start_lookup_result_code::NO_FREE_SLOT);
-
-    WithStack([&]()
-              { started = stack->start_lookup(name, StackNow()); });
+    network_stack::start_lookup_result started = stack->interfaces().start_lookup(name);
 
     if (!started)
     {
@@ -622,15 +592,13 @@ ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
     }
 
     minimaltcpip::lookup &lookup = *started;
-    network_stack::lookup_status status;
 
-    shared->wait_unlocked(lookup, deadline, [&]()
-                          { return lookup.state() != network_stack::lookup_state::WAITING; });
+    (void)lookup.wait_until(deadline, [&]()
+                            { return lookup.state() != network_stack::lookup_state::WAITING; });
 
-    WithStack([&]()
-              {
-                  status = lookup.status();
-                  lookup.close(); });
+    const network_stack::lookup_status status = lookup.status();
+
+    lookup.close();
 
     return status;
 }
@@ -638,17 +606,7 @@ ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
 UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port, byte_view request, milliseconds timeout)
 {
     const minimaltcpip::stack_time deadline = StackNow() + timeout;
-    network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
-    udp_socket::send_result sent = minstd::unexpected(network_stack::send_udp_result_code::CLOSED);
-
-    WithStack([&]()
-              {
-                  opened = stack->open_udp(minimaltcpip::udp_port());
-
-                  if (opened)
-                  {
-                      sent = opened->send({.ip_address_ = destination, .port_ = port}, request, StackNow());
-                  } });
+    network_stack::open_udp_result opened = stack->interfaces().open_udp(minimaltcpip::udp_port());
 
     if (!opened)
     {
@@ -656,13 +614,14 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
     }
 
     udp_socket &socket = *opened;
+    const udp_socket::send_result sent = socket.send({.ip_address_ = destination, .port_ = port}, request);
     UdpReplyResult result = minstd::unexpected(sent ? UdpResultCode::TIMED_OUT : NotSent(sent.result_code()));
 
     //  Datagrams from anywhere else are read and dropped.  Receiving and the error take no lock.
 
     if (sent)
     {
-        shared->wait_unlocked(socket, deadline, [&]()
+        (void)socket.wait_until(deadline, [&]()
                               {
                                   for (udp_socket::receive_result received = socket.receive(); received; received = socket.receive())
                                   {
@@ -684,8 +643,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
                                   return false; });
     }
 
-    WithStack([&]()
-              { socket.close(); });
+    socket.close();
 
     return result;
 }
@@ -693,7 +651,6 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
 UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, size_t length, milliseconds duration)
 {
     UdpBlastResult result = {UdpResultCode::NO_ROUTE, 0, 0, 0};
-    network_stack::open_udp_result opened = minstd::unexpected(network_stack::open_udp_result_code::NO_FREE_SOCKET);
     UdpPayload payload;
 
     payload.append_zeros(length);
@@ -710,8 +667,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
         return result;
     }
 
-    WithStack([&]()
-              { opened = stack->open_udp(minimaltcpip::udp_port()); });
+    network_stack::open_udp_result opened = stack->interfaces().open_udp(minimaltcpip::udp_port());
 
     if (!opened)
     {
@@ -728,10 +684,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
 
     while (NowUs() < deadline_us)
     {
-        udp_socket::send_result sent;
-
-        WithStack([&]()
-                  { sent = socket.send({.ip_address_ = destination, .port_ = port}, payload.view(), StackNow()); });
+        const udp_socket::send_result sent = socket.send({.ip_address_ = destination, .port_ = port}, payload.view());
 
         if (sent)
         {
@@ -751,8 +704,7 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
 
     result.elapsed_us_ = NowUs() - start_us;
 
-    WithStack([&]()
-              { socket.close(); });
+    socket.close();
 
     return result;
 }
@@ -846,10 +798,7 @@ namespace
 TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, milliseconds timeout)
 {
     const minimaltcpip::stack_time deadline = Deadline(timeout);
-    network_stack::connect_tcp_result started = minstd::unexpected(network_stack::connect_tcp_result_code::NO_FREE_CONNECTION);
-
-    WithStack([&]()
-              { started = stack->connect_tcp(remote, {}, StackNow()); });
+    network_stack::connect_tcp_result started = stack->interfaces().connect_tcp(remote, {});
 
     if (!started)
     {
@@ -859,7 +808,7 @@ TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, millisec
     TcpStream stream(minstd::move(*started));
     tcp_progress progress;
 
-    shared->wait_unlocked(stream.connection_, deadline, [&]()
+    (void)stream.connection_.wait_until(deadline, [&]()
           {
               progress = stream.connection_.progress();
               return !Connecting(progress.state_); });
@@ -878,8 +827,7 @@ TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, millisec
 
 TcpStream::~TcpStream()
 {
-    WithStack([&]()
-              { connection_.close(); });
+    connection_.close();
 }
 
 TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
@@ -889,7 +837,7 @@ TcpStream::SendResult TcpStream::Send(byte_view data, milliseconds timeout)
 
     //  Without the lock: the network task sends what is written.
 
-    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
+    (void)connection_.wait_until(Deadline(timeout), [&]()
           {
               while (queued < data.length())
               {
@@ -923,7 +871,7 @@ TcpStream::ReceiveResult TcpStream::Receive(milliseconds timeout)
 {
     ReceiveResult result = minstd::unexpected(TcpResultCode::TIMED_OUT);
 
-    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
+    (void)connection_.wait_until(Deadline(timeout), [&]()
           {
               const tcp_connection::receive_result read = connection_.receive();
 
@@ -946,25 +894,21 @@ TcpStream::ReceiveResult TcpStream::Receive(milliseconds timeout)
 
 TcpResultCode TcpStream::Shutdown()
 {
-    TcpResultCode code = TcpResultCode::SUCCESS;
+    const tcp_connection::shutdown_result shut = connection_.shutdown();
 
-    WithStack([&]()
-              {
-                  const tcp_connection::shutdown_result shut = connection_.shutdown(StackNow());
+    if (!shut && (shut.result_code() != TcpCode::CLOSING))
+    {
+        return Ended(connection_.status().ending_);
+    }
 
-                  if (!shut && (shut.result_code() != TcpCode::CLOSING))
-                  {
-                      code = Ended(connection_.status().ending_);
-                  } });
-
-    return code;
+    return TcpResultCode::SUCCESS;
 }
 
 TcpResultCode TcpStream::AwaitClose(milliseconds timeout)
 {
     tcp_progress progress;
 
-    shared->wait_unlocked(connection_, Deadline(timeout), [&]()
+    (void)connection_.wait_until(Deadline(timeout), [&]()
           {
               progress = connection_.progress();
               return Finished(progress.state_); });
@@ -979,14 +923,11 @@ TcpResultCode TcpStream::AwaitClose(milliseconds timeout)
 
 void TcpStream::Abort()
 {
-    WithStack([&]()
-              { connection_.abort(StackNow()); });
+    connection_.abort();
 }
 
 tcp_status TcpStream::Status() const
 {
-    const SharedStack::guard locked = shared->lock();
-
     return connection_.status();
 }
 
@@ -1102,10 +1043,7 @@ TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration)
 TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
 {
     TcpTransferResult result = {TcpResultCode::SUCCESS, 0, 0, 0};
-    network_stack::listen_tcp_result listening = minstd::unexpected(network_stack::listen_tcp_result_code::NO_FREE_LISTENER);
-
-    WithStack([&]()
-              { listening = stack->listen_tcp(port, {}); });
+    network_stack::listen_tcp_result listening = stack->interfaces().listen_tcp(port, {});
 
     if (!listening)
     {
@@ -1119,7 +1057,7 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
     //  Each connection is read until its peer finishes, then finished from this end, and let go once it has closed.  A
     //      slot let go takes the next connection waiting at once: what accept() completes here wakes nobody.
 
-    shared->wait_until_any(Deadline(duration), [&]()
+    (void)stack->wait_any(Deadline(duration), [&]()
           {
               for (minstd::optional<tcp_connection> &connection : connections)
               {
@@ -1147,7 +1085,7 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
 
                       if (read.result_code() == TcpCode::END)
                       {
-                          (void)connection->shutdown(StackNow());
+                          (void)connection->shutdown();
                       }
 
                       if (!Finished(connection->progress().state_))
@@ -1161,14 +1099,12 @@ TcpTransferResult TcpSink(tcp_port port, milliseconds duration)
 
               return false; });
 
-    WithStack([&]()
-              {
-                  for (minstd::optional<tcp_connection> &connection : connections)
-                  {
-                      connection.reset();
-                  }
+    for (minstd::optional<tcp_connection> &connection : connections)
+    {
+        connection.reset();
+    }
 
-                  listening->close(); });
+    listening->close();
 
     result.elapsed_us_ = NowUs() - start_us;
 
