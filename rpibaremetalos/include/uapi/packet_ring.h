@@ -76,7 +76,14 @@ typedef struct PacketRingReceivedPost
 //      answers host unreachable.  At that address it also echoes UDP on TEST_NIC_ECHO_PORT, serves DHCP with one
 //      lease, TEST_NIC_LEASE_ADDRESS/24 with itself as router and DNS server, and answers DNS for TEST_NIC_DNS_NAME
 //      alone.  It takes TCP connections there to an echo and a discard service, receiving only in order, and resets
-//      a segment for any other port or for no connection.  Each request is a TestNicRequest with a TestNicReply.
+//      a segment for any other port or for no connection.
+//
+//      Over IPv6 the peer has a link-local address from its MAC and TEST_NIC_IPV6_PEER in TEST_NIC_IPV6_PREFIX/64.  It
+//      is the link's router: it answers a solicitation with an advertisement of that prefix, itself as DNS server, and
+//      the flags of the last ADVERTISE request.  It answers neighbour solicitations for its addresses, echo to them and
+//      to any address off the prefix -- with address unreachable for TEST_NIC_IPV6_UNREACHABLE_PREFIX -- and the same
+//      UDP, DNS and TCP services.  Its DNS answers AAAA as well as A over either family, and its DHCPv6 server leases
+//      TEST_NIC_IPV6_LEASE.  Each request is a TestNicRequest with a TestNicReply.
 
 #define CHANNEL_NAME_TEST_NIC           "test-nic"
 
@@ -97,6 +104,14 @@ typedef struct PacketRingReceivedPost
 #define TEST_NIC_REQUEST_TCP_DROP       14      /* drop the next 'count' TCP segments with data the kernel sends */
 #define TEST_NIC_REQUEST_TCP_ZERO_WINDOW 15     /* offer every TCP connection no window for 'count' ms, then open it */
 #define TEST_NIC_REQUEST_TCP_RESET      16      /* reset every TCP connection at once */
+#define TEST_NIC_REQUEST_ADVERTISE      17      /* advertise now and from then on with the TEST_NIC_ADVERTISE_* flags in 'count' */
+#define TEST_NIC_REQUEST_PING6          18      /* solicit 'address6', then send it 'count' echo requests */
+#define TEST_NIC_REQUEST_SET_LEASE6     19      /* DHCPv6 leases last 'count' seconds, renewed at half, from the next reply */
+#define TEST_NIC_REQUEST_TCP6_REFUSE    20      /* reset the next 'count' SYNs to its services that come over IPv6 */
+
+#define TEST_NIC_ADVERTISE_MANAGED      1       /* M: addresses from DHCPv6 */
+#define TEST_NIC_ADVERTISE_OTHER        2       /* O: the rest from DHCPv6 */
+#define TEST_NIC_ADVERTISE_NO_SLAAC     4       /* the prefix without A, so no address is made from it */
 
 #define TEST_NIC_BREAK_RX_HEAD          1       /* move RX head far past RX tail */
 #define TEST_NIC_BREAK_OVERSIZE_SLOT    2       /* a slot whose length is over PACKET_RING_MAX_FRAME */
@@ -120,6 +135,14 @@ typedef struct PacketRingReceivedPost
 #define TEST_NIC_TCP_CONNECTIONS        4       /* a SYN past these is dropped */
 #define TEST_NIC_TCP_WINDOW             8192    /* the most it offers; an echo connection's is the room left to echo */
 
+/* IPv6 addresses as a /64 prefix and interface identifiers */
+#define TEST_NIC_IPV6_PREFIX            0x20010DB800000002ULL   /* 2001:db8:0:2::/64 */
+#define TEST_NIC_IPV6_PEER              0x2ULL                  /* 2001:db8:0:2::2 */
+#define TEST_NIC_IPV6_LEASE             0x15ULL                 /* 2001:db8:0:2::15 */
+#define TEST_NIC_IPV6_PEER_LINK_LOCAL   0x00544EFFFE000002ULL   /* fe80::54:4eff:fe00:2, from the peer's MAC */
+#define TEST_NIC_IPV6_UNREACHABLE_PREFIX 0x20010DB8FFFF0000ULL  /* 2001:db8:ffff::/64 */
+#define TEST_NIC_DEFAULT_LEASE6         3600
+
 /* What SEND_HOSTILE sends: malformed IP and ARP, each of which the kernel's stack must count and ignore. */
 
 #define TEST_NIC_HOSTILE_IP_MALFORMED   5       /* bad checksum, total length past the frame, header length 16,
@@ -135,6 +158,7 @@ typedef struct TestNicRequest
     uint32_t count;
     uint32_t length;
     uint32_t address;                           //  IPv4, host order
+    uint8_t address6[16];                       //  IPv6
 } TestNicRequest;
 
 typedef struct TestNicReply
@@ -165,6 +189,19 @@ typedef struct TestNicReply
     uint32_t tcp_dropped;                       //  segments with data dropped on a TCP_DROP request
     uint32_t tcp_resent;                        //  its own segments sent again when their timer ran out
     uint32_t tcp_resets_sent;
+    uint32_t router_solicitations;
+    uint32_t router_advertisements;
+    uint32_t neighbour_advertisements;          //  answers for the peer's addresses
+    uint32_t mld_reports;
+    uint32_t echoes6_answered;                  //  ICMPv6 echo replies and address unreachables sent
+    uint32_t ping6_replies;                     //  echo replies to its own IPv6 pings
+    uint32_t udp6_echoed;
+    uint32_t tcp6_accepted;                     //  of tcp_accepted, those over IPv6
+    uint32_t dhcpv6_advertises;
+    uint32_t dhcpv6_replies;                    //  every REPLY
+    uint32_t dhcpv6_renewals;                   //  REPLYs to RENEW and REBIND
+    uint32_t dhcpv6_releases;
+    uint32_t dhcpv6_informations;               //  REPLYs to INFORMATION-REQUEST
 } TestNicReply;
 
 //  A generated frame's payload starts with its sequence number, little-endian, counting from 0 per request; the

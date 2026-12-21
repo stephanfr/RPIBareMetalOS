@@ -40,6 +40,7 @@ typedef enum class NetworkResult : uint32_t
     NOT_CONFIGURED,
     NO_ADDRESS, //  none in use: being checked, taken by another host, or no lease yet
     NOT_DHCP,
+    MTU_TOO_SMALL, //  the link carries less than IPv6 needs, 1280 bytes
 } NetworkResult;
 
 //  Interfaces are registered at boot and kept for good, so a reference to one stays valid.
@@ -78,7 +79,7 @@ NetworkResult ConfigureNetworkInterface(minstd::string_view name, const minimalt
 NetworkResult StartDhcp(minstd::string_view name);
 
 //  Releases a DHCP lease, first waiting up to network_stack::MAX_RELEASE_WAIT for ARP to find the server, so the
-//      caller must be able to block.  On return the stack no longer takes the interface's frames.
+//      caller must be able to block.  On return the stack no longer takes the interface's frames, and IPv6 is off too.
 
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name);
 
@@ -105,12 +106,38 @@ using NeighboursResult = minstd::value_result<NetworkResult, Neighbours>;
 
 NeighboursResult GetNeighbours(minstd::string_view name);
 
+//  IPv6 on the interface, in place of any it had, attaching the interface if it isn't; IPv4 is left as it is.  Without a
+//      secret in 'settings', addresses are made from one hashed from the board's serial number and the interface's MAC,
+//      so a board keeps its addresses on a network across restarts, and the addresses tell nothing of the MAC.
+
+NetworkResult StartIpv6(minstd::string_view name, const minimaltcpip::ipv6_settings &settings);
+
+//  Sends a DHCPv6 RELEASE if there is a lease.  The interface stays attached, for IPv4.
+
+NetworkResult StopIpv6(minstd::string_view name);
+
+using Ipv6StatusResult = minstd::value_result<NetworkResult, minimaltcpip::ipv6_status>;
+
+Ipv6StatusResult GetIpv6Status(minstd::string_view name);
+
+//  A copy of the IPv6 neighbour entries in use, the first 'count_' of 'entries_'.
+
+struct Ipv6Neighbours
+{
+    minimaltcpip::neighbour_cache::entry entries_[minimaltcpip::neighbour_cache::ENTRIES];
+    uint32_t count_ = 0;
+};
+
+using Ipv6NeighboursResult = minstd::value_result<NetworkResult, Ipv6Neighbours>;
+
+Ipv6NeighboursResult GetIpv6Neighbours(minstd::string_view name);
+
 uint64_t GetNetworkCounter(minimaltcpip::network_stack::counter counter);
 
 struct PingOutcome
 {
     minimaltcpip::network_stack::echo_state state_;      //  never WAITING: TIMED_OUT once the timeout has passed
-    minimaltcpip::ipv4_address responder_;
+    minimaltcpip::ip_address responder_;
     uint8_t error_type_;
     uint8_t error_code_;
     uint64_t round_trip_us_;
@@ -118,10 +145,14 @@ struct PingOutcome
 
 using PingResult = minstd::value_result<minimaltcpip::network_stack::start_echo_result_code, PingOutcome>;
 
+//  What sends to an address takes a 'zone': the one configured interface to leave by.  A link-local IPv6 address needs it
+//      when more than one interface has IPv6 on, as each link has its own: "fe80::1%wlan0" (RFC 4007 11).  Empty: the
+//      stack chooses.  A zone that isn't a configured interface has no route.
+
 //  One echo request, waiting for its answer up to 'timeout'.  Fails when the echo couldn't start.  Any task.
 
-PingResult Ping(minimaltcpip::ipv4_address destination, const minimaltcpip::network_stack::echo_request &request,
-                minstd::chrono::milliseconds timeout);
+PingResult Ping(const minimaltcpip::ip_address &destination, const minimaltcpip::network_stack::echo_request &request,
+                minstd::chrono::milliseconds timeout, minstd::string_view zone = {});
 
 //  A name to an address, through the cache or the DNS server, waiting up to 'timeout'.  WAITING: timed out here.  Fails
 //      when too many lookups are running.  Any task.
@@ -140,6 +171,7 @@ typedef enum class UdpResultCode : uint32_t
     TOO_LONG,        //  past the MTU of the interface it would leave by
     UNREACHABLE,     //  an ICMP error came back about it
     NOT_SENT,        //  the interface refused it: its ring was full, or its link down
+    AMBIGUOUS_LINK,  //  a link-local address with no zone, and several links it could be on
 } UdpResultCode;
 
 using UdpPayload = minimaltcpip::byte_buffer<minimaltcpip::network_stack::MAX_UDP_PAYLOAD>;
@@ -148,8 +180,8 @@ using UdpReplyResult = minstd::value_result<UdpResultCode, UdpPayload>;
 //  One datagram to 'destination':'port' from an ephemeral port, then the payload of the first datagram back from
 //      there, or an ICMP error about it.  Any task.
 
-UdpReplyResult UdpExchange(minimaltcpip::ipv4_address destination, minimaltcpip::udp_port port, minimaltcpip::byte_view request,
-                           minstd::chrono::milliseconds timeout);
+UdpReplyResult UdpExchange(const minimaltcpip::ip_address &destination, minimaltcpip::udp_port port, minimaltcpip::byte_view request,
+                           minstd::chrono::milliseconds timeout, minstd::string_view zone = {});
 
 struct UdpBlastResult
 {
@@ -161,9 +193,10 @@ struct UdpBlastResult
 
 //  Datagrams of 'length' bytes to 'destination':'port' for 'duration', as fast as the interface takes them, for
 //      measuring throughput.  The next hop is resolved first, so a host that answers no pings delays the start by
-//      the ARP hold time.  Any task.
+//      the hold time.  Any task.
 
-UdpBlastResult UdpBlast(minimaltcpip::ipv4_address destination, minimaltcpip::udp_port port, size_t length, minstd::chrono::milliseconds duration);
+UdpBlastResult UdpBlast(const minimaltcpip::ip_address &destination, minimaltcpip::udp_port port, size_t length, minstd::chrono::milliseconds duration,
+                        minstd::string_view zone = {});
 
 typedef enum class TcpResultCode : uint32_t
 {
@@ -182,6 +215,8 @@ typedef enum class TcpResultCode : uint32_t
     ADDRESS_LOST,       //  its local address went out of use
     CLOSED,             //  aborted or closed here
     NO_MEMORY,
+    AMBIGUOUS_LINK,     //  a link-local address with no zone, and several links it could be on
+    NOT_RESOLVED,       //  the name has no address, or the lookup failed
 } TcpResultCode;
 
 //  A TCP connection for code that can block: each call waits for its completions up to a timeout.  Send() and Receive()
@@ -205,7 +240,12 @@ public:
 
     //  Once the handshake has finished.  On a failure or a timeout the connection is closed.
 
-    static ConnectResult Connect(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds timeout);
+    static ConnectResult Connect(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds timeout, minstd::string_view zone = {});
+
+    //  Resolves 'name', then tries its addresses in the order the lookup gives, each with an equal share of what is left
+    //      of 'timeout'.  A failure is the last address's.
+
+    static ConnectResult Connect(minstd::string_view name, minimaltcpip::tcp_port port, minstd::chrono::milliseconds timeout);
 
     TcpStream(TcpStream &&) noexcept = default;
     TcpStream &operator=(TcpStream &&) = delete;
@@ -251,7 +291,12 @@ using TcpReplyResult = minstd::pointer_result<TcpResultCode, TcpReply>;
 //      TCP_EXCHANGE_REPLY bytes, in memory from 'resource'.  All within 'timeout'.  Any task.
 
 TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout,
-                           minstd::pmr::memory_resource &resource);
+                           minstd::pmr::memory_resource &resource, minstd::string_view zone = {});
+
+//  The same with the connection Connect() makes by name.
+
+TcpReplyResult TcpExchange(minstd::string_view name, minimaltcpip::tcp_port port, minimaltcpip::byte_view request,
+                           minstd::chrono::milliseconds timeout, minstd::pmr::memory_resource &resource);
 
 struct TcpTransferResult
 {
@@ -264,7 +309,7 @@ struct TcpTransferResult
 //  Sends to 'remote' for 'duration', as fast as the connection takes it, then finishes and waits for everything to be
 //      acknowledged, for measuring throughput.  Any task.
 
-TcpTransferResult TcpBlast(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds duration);
+TcpTransferResult TcpBlast(const minimaltcpip::tcp_endpoint &remote, minstd::chrono::milliseconds duration, minstd::string_view zone = {});
 
 //  Listens on 'port' for 'duration', reading and dropping what each connection sends, up to MAX_SINK_CONNECTIONS at a
 //      time.  Any task.

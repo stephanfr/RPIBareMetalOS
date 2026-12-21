@@ -176,18 +176,18 @@ namespace cli::commands
         {
             const ResolveResult first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            if (!session.Check(first && first->address_, "the name didn't resolve"))
+            if (!session.Check(first && first->ipv4(), "the name didn't resolve"))
             {
                 session.context << minstd::format(session.buffer, "  {}: {}\n", name, ToString(first));
                 return ipv4_address();
             }
 
-            const ipv4_address address = *first->address_;
+            const ipv4_address address = *first->ipv4();
             const ResolveResult again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
             session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, address.to_string(), first->queries_,
                                               (first->queries_ == 1) ? "y" : "ies");
-            session.Check(again && again->cached_ && (again->address_ == address), "the second lookup didn't come from the cache");
+            session.Check(again && again->cached_ && (again->ipv4() == address), "the second lookup didn't come from the cache");
 
             return address;
         }

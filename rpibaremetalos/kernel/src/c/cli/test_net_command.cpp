@@ -32,7 +32,11 @@ namespace cli::commands
         using minimaltcpip::ethernet_header;
         using minimaltcpip::icmp_message;
         using minimaltcpip::interface_counters;
+        using minimaltcpip::ip_address;
         using minimaltcpip::ipv4_address;
+        using minimaltcpip::ipv6_address;
+        using minimaltcpip::ipv6_addresses;
+        using minimaltcpip::ipv6_status;
         using minimaltcpip::mac_address;
         using minimaltcpip::network_interface;
         using minimaltcpip::network_stack;
@@ -432,8 +436,8 @@ namespace cli::commands
 
         //  'count' pings to 'destination', each expected to end as 'expected'; how many did.
 
-        uint32_t CheckPings(Session &session, ipv4_address destination, uint32_t count, EchoState expected, const char *label,
-                            milliseconds timeout = PING_TIMEOUT)
+        uint32_t CheckPings(Session &session, const ip_address &destination, uint32_t count, EchoState expected, const char *label,
+                            milliseconds timeout = PING_TIMEOUT, minstd::string_view zone = {})
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t matched = 0;
@@ -441,7 +445,7 @@ namespace cli::commands
 
             for (uint32_t sequence = 1; sequence <= count; sequence++)
             {
-                const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, timeout);
+                const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, timeout, zone);
 
                 if (!result || (result->state_ != expected))
                 {
@@ -950,9 +954,9 @@ namespace cli::commands
             const ResolveResult first = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
             const ResolveResult second = Resolve("PEER.tnic.", RESOLVE_TIMEOUT);
 
-            session.Check(first && (first->address_ == PEER_ADDRESS) && !first->cached_ && (first->queries_ == 1),
+            session.Check(first && (first->ipv4() == PEER_ADDRESS) && !first->cached_ && (first->queries_ == 1),
                           "peer.tnic didn't resolve to the peer with one query");
-            session.Check(second && (second->address_ == PEER_ADDRESS) && second->cached_,
+            session.Check(second && (second->ipv4() == PEER_ADDRESS) && second->cached_,
                           "the second lookup, in other case and with a trailing dot, didn't come from the cache");
             session.Check((Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && (reply.dns_answered == answered + 1),
                           "the cached lookup reached the server");
@@ -972,9 +976,9 @@ namespace cli::commands
 
             const ResolveResult by_name = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
 
-            if (session.Check(by_name && by_name->address_, "peer.tnic stopped resolving"))
+            if (session.Check(by_name && by_name->ipv4(), "peer.tnic stopped resolving"))
             {
-                CheckPings(session, *by_name->address_, 3, EchoState::REPLIED, "ping peer.tnic");
+                CheckPings(session, *by_name->ipv4(), 3, EchoState::REPLIED, "ping peer.tnic");
             }
         }
 
@@ -1475,6 +1479,421 @@ namespace cli::commands
             Drain(session.nic);
         }
 
+        //  IPv6, with the test NIC as host and router.  It runs last, and prints what it added to the counters that the
+        //      QEMU regression checks exactly, since its timers make them vary: TCP's segments left out, which that
+        //      counts already.
+
+        ipv6_address Ipv6(uint64_t prefix, uint64_t identifier)
+        {
+            byte_buffer<ipv6_address::LENGTH> bytes;
+
+            bytes.append_be32(static_cast<uint32_t>(prefix >> 32));
+            bytes.append_be32(static_cast<uint32_t>(prefix));
+            bytes.append_be32(static_cast<uint32_t>(identifier >> 32));
+            bytes.append_be32(static_cast<uint32_t>(identifier));
+
+            return ipv6_address(bytes.view());
+        }
+
+        constexpr uint64_t LINK_LOCAL_PREFIX = 0xFE80000000000000ULL;
+        constexpr uint32_t LEASE6_SECONDS = 12;             //  so the renewal comes 6 s after the lease
+        constexpr milliseconds IPV6_WAIT(15000);            //  a solicitation's delay, address checks, and DHCPv6's first delay
+        constexpr milliseconds DHCPV6_WAIT(20000);
+
+        const ipv6_address PEER6 = Ipv6(TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+        const ipv6_address PEER6_LINK_LOCAL = Ipv6(LINK_LOCAL_PREFIX, TEST_NIC_IPV6_PEER_LINK_LOCAL);
+        const ipv6_address LEASE6 = Ipv6(TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_LEASE);
+        const ipv6_address REMOTE6 = Ipv6(0x20010DB800010000ULL, 7);
+        const ipv6_address UNREACHABLE6 = Ipv6(TEST_NIC_IPV6_UNREACHABLE_PREFIX, 1);
+
+        int Request6(uint32_t kind, uint32_t count, const ipv6_address &address, TestNicReply &reply)
+        {
+            TestNicRequest request = {};
+            size_t reply_length = 0;
+
+            request.kind = kind;
+            request.count = count;
+
+            for (size_t i = 0; i < ipv6_address::LENGTH; i++)
+            {
+                request.address6[i] = address.bytes()[i];
+            }
+
+            const int result = GetChannel(ChannelId::TEST_NIC).Call(&request, sizeof(request), &reply, sizeof(reply), reply_length, CALL_TIMEOUT);
+
+            if ((result == CHANNEL_SUCCESS) && ((reply_length != sizeof(reply)) || (reply.result != 0)))
+            {
+                return CHANNEL_TOO_LONG;
+            }
+
+            return result;
+        }
+
+        //  The address of 'source' in use, if there is one.
+
+        minstd::optional<ipv6_address> InUse(const ipv6_status &status, ipv6_addresses::address_source source)
+        {
+            for (const ipv6_addresses::entry &entry : status.addresses_)
+            {
+                if ((entry.source_ == source) && (entry.state_ == ipv6_addresses::address_state::PREFERRED))
+                {
+                    return entry.prefix_.ip_address_;
+                }
+            }
+
+            return minstd::nullopt;
+        }
+
+        template <typename Done>
+        bool AwaitIpv6(Done &&done, milliseconds timeout)
+        {
+            const minimaltcpip::stack_time deadline = StackNow() + timeout;
+
+            for (;;)
+            {
+                const Ipv6StatusResult status = GetIpv6Status(TEST_NIC_INTERFACE_NAME);
+
+                if (status && done(*status))
+                {
+                    return true;
+                }
+
+                if (StackNow() >= deadline)
+                {
+                    return false;
+                }
+
+                task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
+            }
+        }
+
+        //  Until the test NIC's counters satisfy 'done'.
+
+        template <typename Done>
+        bool AwaitPeer(Done &&done)
+        {
+            TestNicReply reply = {};
+
+            return AwaitCondition([&]()
+                                  { return (Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS) && done(reply); });
+        }
+
+        //  A link-local address, then one from the advertised prefix, each checked before use.
+
+        bool CheckSlaac(Session &session, ipv6_address &slaac)
+        {
+            if (!session.Check(StartIpv6(TEST_NIC_INTERFACE_NAME, {}) == NetworkResult::SUCCESS, "IPv6 could not be started"))
+            {
+                return false;
+            }
+
+            //  The two are checked at once, as a router is solicited before the link-local address is in use.
+
+            const bool global = AwaitIpv6([](const ipv6_status &status)
+                                          { return (status.state_ == minimaltcpip::ipv6_state::GLOBAL) &&
+                                                   InUse(status, ipv6_addresses::address_source::LINK_LOCAL) &&
+                                                   InUse(status, ipv6_addresses::address_source::SLAAC); },
+                                          IPV6_WAIT);
+            const Ipv6StatusResult status = GetIpv6Status(TEST_NIC_INTERFACE_NAME);
+
+            if (!session.Check(global && status, "no link-local and SLAAC addresses came into use"))
+            {
+                return false;
+            }
+
+            slaac = *InUse(*status, ipv6_addresses::address_source::SLAAC);
+
+            const bool routed = (status->routers_.size() == 1) && (status->routers_[0].ip_address_ == PEER6_LINK_LOCAL);
+
+            session.Check(slaac.in_prefix(Ipv6(TEST_NIC_IPV6_PREFIX, 0), 64), "the SLAAC address isn't in the advertised prefix");
+            session.Check(routed, "the peer isn't the only router");
+            session.Check(status->dns_server_ && (*status->dns_server_ == PEER6), "the advertised DNS server wasn't taken");
+            session.context << "  ipv6: link-local and SLAAC addresses checked before use, router and DNS server advertised\n";
+
+            return true;
+        }
+
+        void CheckPings6(Session &session, const ipv6_address &slaac)
+        {
+            TestNicReply reply = {};
+
+            CheckPings(session, PEER6, 3, EchoState::REPLIED, "ping6 the peer");
+            CheckPings(session, PEER6_LINK_LOCAL, 3, EchoState::REPLIED, "ping6 the peer's link-local address", PING_TIMEOUT, TEST_NIC_INTERFACE_NAME);
+            CheckPings(session, REMOTE6, 3, EchoState::REPLIED, "ping6 off-link, through the router");
+
+            const PingResult unreachable = Ping(UNREACHABLE6, {.sequence_ = 1, .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+
+            if (session.Check(unreachable && (unreachable->state_ == EchoState::UNREACHABLE) && (unreachable->responder_ == ip_address(PEER6)) &&
+                                  (unreachable->error_type_ == 1) && (unreachable->error_code_ == 3),
+                              "2001:db8:ffff::1 wasn't answered address unreachable"))
+            {
+                session.context << "  ping6 2001:db8:ffff::1: address unreachable, from the router\n";
+            }
+
+            session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
+
+            const uint32_t before = reply.ping6_replies;
+
+            if (session.Check(Request6(TEST_NIC_REQUEST_PING6, KERNEL_PINGED, slaac, reply) == CHANNEL_SUCCESS, "the IPv6 ping request failed") &&
+                session.Check(AwaitPeer([&](const TestNicReply &now)
+                                        { return now.ping6_replies == before + KERNEL_PINGED; }),
+                              "the kernel didn't answer the test NIC's IPv6 pings"))
+            {
+                session.context << "  pinged over IPv6 by the test NIC, after it solicited the address: 10 of 10 answered\n";
+            }
+        }
+
+        void CheckServices6(Session &session)
+        {
+            constexpr size_t LENGTHS[] = {1, 1440, 1441, 3000};
+            TestNicReply reply = {};
+            const ResolveResult resolved = Resolve(TEST_NIC_DNS_NAME, RESOLVE_TIMEOUT);
+
+            if (session.Check(resolved && (resolved->addresses_.size() == 1) && (resolved->addresses_.front() == ip_address(PEER6)),
+                              "peer.tnic didn't resolve to the peer's IPv6 address alone"))
+            {
+                session.context << "  nslookup peer.tnic over IPv6: 2001:db8:0:2::2\n";
+            }
+
+            uint32_t echoed = 0;
+
+            for (uint32_t i = 0; i < 5; i++)
+            {
+                byte_buffer<512> datagram;
+
+                for (size_t b = 0; b < 100 * i + 1; b++)
+                {
+                    datagram.append(static_cast<uint8_t>(b + i));
+                }
+
+                const UdpReplyResult answer = UdpExchange(PEER6, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
+
+                echoed += (answer && (answer->view() == datagram.view())) ? 1 : 0;
+            }
+
+            if (session.Check(echoed == 5, "a UDP echo over IPv6 didn't come back intact"))
+            {
+                session.context << "  udp echo over IPv6: 5 of 5 datagrams back intact\n";
+            }
+
+            session.Check(Request(TEST_NIC_REQUEST_COUNTERS, 0, 0, reply) == CHANNEL_SUCCESS, "the counters request failed");
+
+            const uint32_t accepted = reply.tcp6_accepted;
+            bool intact = true;
+
+            for (const size_t length : LENGTHS)
+            {
+                const TcpReply request = Patterned(length);
+
+                intact = intact && Echoed(TcpExchange({.ip_address_ = PEER6, .port_ = tcp_port(TEST_NIC_TCP_ECHO_PORT)}, request.view(), TCP_TIMEOUT,
+                                                      __os_dynamic_heap_resource),
+                                          request.view());
+            }
+
+            if (session.Check(intact, "a TCP echo over IPv6 didn't come back intact") &&
+                session.Check(PeerCounters(session, reply) && (reply.tcp6_accepted == accepted + 4), "the echoes weren't over IPv6"))
+            {
+                session.context << "  tcp over IPv6: echoes of 1 to 3000 bytes came back intact\n";
+            }
+        }
+
+        //  With IPv4 as well, a name's IPv6 address is tried first, and its IPv4 one once that is refused.
+
+        void CheckConnectByName(Session &session)
+        {
+            TestNicReply reply = {};
+
+            if (!Configure(session) || !session.Check(PeerCounters(session, reply), "the counters request failed"))
+            {
+                return;
+            }
+
+            const uint32_t accepted = reply.tcp_accepted;
+            const uint32_t accepted6 = reply.tcp6_accepted;
+            const uint32_t resets = reply.tcp_resets_sent;
+            const TcpReply request = Patterned(100);
+
+            if (session.Check(Request(TEST_NIC_REQUEST_TCP6_REFUSE, 1, 0, reply) == CHANNEL_SUCCESS, "the refuse request failed") &&
+                session.Check(Echoed(TcpExchange(TEST_NIC_DNS_NAME, tcp_port(TEST_NIC_TCP_ECHO_PORT), request.view(), TCP_TIMEOUT, __os_dynamic_heap_resource),
+                                     request.view()),
+                              "peer.tnic's echo didn't come back by name") &&
+                session.Check(PeerCounters(session, reply) && (reply.tcp_resets_sent == resets + 1) && (reply.tcp_accepted == accepted + 1) &&
+                                  (reply.tcp6_accepted == accepted6),
+                              "the IPv6 address wasn't refused, then the IPv4 one used"))
+            {
+                session.context << "  tcp by name: refused over IPv6, then echoed over IPv4\n";
+            }
+        }
+
+        //  The peer's own address, which it defends.
+
+        void CheckDuplicate(Session &session)
+        {
+            const uint64_t conflicts = Count(Counter::IPV6_ADDRESS_CONFLICTS);
+            minimaltcpip::ipv6_settings settings;
+
+            settings.autoconfigure_ = false;
+            settings.address_ = minimaltcpip::ipv6_prefix{.ip_address_ = PEER6, .length_ = 64};
+
+            if (!session.Check(StartIpv6(TEST_NIC_INTERFACE_NAME, settings) == NetworkResult::SUCCESS, "IPv6 could not be started with the peer's address"))
+            {
+                return;
+            }
+
+            const bool refused = AwaitIpv6([](const ipv6_status &status)
+                                           {
+                                               for (const ipv6_addresses::entry &entry : status.addresses_)
+                                               {
+                                                   if ((entry.prefix_.ip_address_ == PEER6) && (entry.state_ == ipv6_addresses::address_state::DUPLICATE))
+                                                   {
+                                                       return true;
+                                                   }
+                                               }
+
+                                               return false; },
+                                           IPV6_WAIT);
+
+            if (session.Check(refused && (Count(Counter::IPV6_ADDRESS_CONFLICTS) == conflicts + 1), "the peer's address wasn't found taken"))
+            {
+                session.context << "  ipv6 static address: the peer's refused, found taken when checked\n";
+            }
+
+            session.Check(StopIpv6(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "IPv6 could not be stopped");
+        }
+
+        //  A link with no SLAAC prefix: first only the other configuration from DHCPv6, then a lease as well.
+
+        void CheckDhcpv6(Session &session)
+        {
+            TestNicReply reply = {};
+
+            if (!session.Check(PeerCounters(session, reply), "the counters request failed"))
+            {
+                return;
+            }
+
+            const TestNicReply before = reply;
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_SET_LEASE6, LEASE6_SECONDS, 0, reply) == CHANNEL_SUCCESS, "the lease request failed") ||
+                !session.Check(Request(TEST_NIC_REQUEST_ADVERTISE, TEST_NIC_ADVERTISE_OTHER | TEST_NIC_ADVERTISE_NO_SLAAC, 0, reply) == CHANNEL_SUCCESS,
+                               "the advertise request failed") ||
+                !session.Check(StartIpv6(TEST_NIC_INTERFACE_NAME, {}) == NetworkResult::SUCCESS, "IPv6 could not be started"))
+            {
+                return;
+            }
+
+            const bool informed = AwaitIpv6([](const ipv6_status &status)
+                                            { return status.dhcpv6_state_ == minimaltcpip::dhcpv6_client::client_state::INFORMED; },
+                                            DHCPV6_WAIT);
+            const Ipv6StatusResult other = GetIpv6Status(TEST_NIC_INTERFACE_NAME);
+
+            if (session.Check(informed && other && (other->state_ == minimaltcpip::ipv6_state::LINK_LOCAL) && other->other_configuration_ &&
+                                  other->dns_server_ && (*other->dns_server_ == PEER6),
+                              "the other configuration wasn't asked for") &&
+                session.Check(PeerCounters(session, reply) && (reply.dhcpv6_informations == before.dhcpv6_informations + 1),
+                              "no INFORMATION-REQUEST reached the server"))
+            {
+                session.context << "  dhcpv6: the other configuration asked for, and no address made\n";
+            }
+
+            if (!session.Check(Request(TEST_NIC_REQUEST_ADVERTISE, TEST_NIC_ADVERTISE_MANAGED | TEST_NIC_ADVERTISE_NO_SLAAC, 0, reply) == CHANNEL_SUCCESS,
+                               "the advertise request failed"))
+            {
+                return;
+            }
+
+            const bool leased = AwaitIpv6([](const ipv6_status &status)
+                                          { return (status.state_ == minimaltcpip::ipv6_state::GLOBAL) &&
+                                                   (InUse(status, ipv6_addresses::address_source::DHCPV6) == LEASE6); },
+                                          DHCPV6_WAIT);
+            const Ipv6StatusResult managed = GetIpv6Status(TEST_NIC_INTERFACE_NAME);
+
+            if (!session.Check(leased && managed && managed->managed_ && !InUse(*managed, ipv6_addresses::address_source::SLAAC),
+                               "2001:db8:0:2::15 wasn't leased, alone"))
+            {
+                return;
+            }
+
+            session.context << "  dhcpv6: 2001:db8:0:2::15 leased once a router asked, checked before use\n";
+            CheckPings(session, PEER6, 3, EchoState::REPLIED, "ping6 over the lease");
+
+            const uint32_t renewals = reply.dhcpv6_renewals;
+
+            if (session.Check(AwaitPeer([&](const TestNicReply &now)
+                                        { return now.dhcpv6_renewals > renewals; }) &&
+                                  AwaitIpv6([](const ipv6_status &status)
+                                            { return (status.dhcpv6_state_ == minimaltcpip::dhcpv6_client::client_state::BOUND) &&
+                                                     (status.lease_.ip_address_ == LEASE6); },
+                                            DHCPV6_WAIT),
+                              "the lease wasn't renewed"))
+            {
+                session.context << "  dhcpv6: the lease renewed, its address kept\n";
+            }
+
+            session.Check(PeerCounters(session, reply), "the counters request failed");
+
+            const uint32_t releases = reply.dhcpv6_releases;
+
+            if (session.Check(StopIpv6(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "IPv6 could not be stopped") &&
+                session.Check(AwaitPeer([&](const TestNicReply &now)
+                                        { return now.dhcpv6_releases == releases + 1; }),
+                              "the lease wasn't released"))
+            {
+                session.context << "  dhcpv6: the lease released when IPv6 stopped\n";
+            }
+        }
+
+        void CheckIpv6(Session &session)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const interface_counters frames = session.nic.counters();
+            const uint64_t ip_sent = Count(Counter::IP_SENT);
+            const uint64_t ip_received = Count(Counter::IP_RECEIVED);
+            const uint64_t ip_dropped = Count(Counter::IP_MALFORMED) + Count(Counter::IP_FRAGMENTS_DROPPED) + Count(Counter::IP_NOT_FOR_US) +
+                                        Count(Counter::IP_UNKNOWN_PROTOCOLS);
+            const uint64_t udp_sent = Count(Counter::UDP_SENT);
+            const uint64_t udp_received = Count(Counter::UDP_RECEIVED);
+            const uint64_t echo_replies = Count(Counter::ICMP_ECHO_REPLIES);
+            const uint64_t echoes_answered = Count(Counter::ICMP_ECHOES_ANSWERED);
+            const uint64_t dns_queries = Count(Counter::DNS_QUERIES_SENT);
+            const uint64_t arp_requests = Count(Counter::ARP_REQUESTS_SENT);
+            const uint64_t tcp_sent = Count(Counter::TCP_SENT);
+            const uint64_t tcp_received = Count(Counter::TCP_RECEIVED);
+            ipv6_address slaac;
+
+            if (CheckSlaac(session, slaac))
+            {
+                CheckPings6(session, slaac);
+                CheckServices6(session);
+                CheckConnectByName(session);
+            }
+
+            session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
+            session.Check(GetIpv6Status(TEST_NIC_INTERFACE_NAME).result_code() == NetworkResult::NOT_CONFIGURED, "IPv6 stayed on after deconfiguring");
+
+            CheckDuplicate(session);
+            CheckDhcpv6(session);
+
+            DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME);
+
+            const interface_counters after = session.nic.counters();
+            const uint64_t dropped = Count(Counter::IP_MALFORMED) + Count(Counter::IP_FRAGMENTS_DROPPED) + Count(Counter::IP_NOT_FOR_US) +
+                                     Count(Counter::IP_UNKNOWN_PROTOCOLS);
+            const uint64_t segments_sent = Count(Counter::TCP_SENT) - tcp_sent;
+            const uint64_t segments_received = Count(Counter::TCP_RECEIVED) - tcp_received;
+
+            session.context << minstd::format(buffer, "  ipv6 counts: frames_sent={} frames_received={} ip_sent={} ip_received={} ip_dropped={}",
+                                              after.frames_sent_ - frames.frames_sent_ - segments_sent,
+                                              after.frames_received_ - frames.frames_received_ - segments_received,
+                                              Count(Counter::IP_SENT) - ip_sent - segments_sent, Count(Counter::IP_RECEIVED) - ip_received - segments_received,
+                                              dropped - ip_dropped);
+            session.context << minstd::format(buffer, " udp_sent={} udp_received={} icmp_echo_replies={} icmp_echoes_answered={}",
+                                              Count(Counter::UDP_SENT) - udp_sent, Count(Counter::UDP_RECEIVED) - udp_received,
+                                              Count(Counter::ICMP_ECHO_REPLIES) - echo_replies, Count(Counter::ICMP_ECHOES_ANSWERED) - echoes_answered);
+            session.context << minstd::format(buffer, " dns_queries_sent={} arp_requests_sent={}\n", Count(Counter::DNS_QUERIES_SENT) - dns_queries,
+                                              Count(Counter::ARP_REQUESTS_SENT) - arp_requests);
+        }
+
         void CheckLinkPosts(Session &session)
         {
             TestNicReply reply = {};
@@ -1494,7 +1913,7 @@ namespace cli::commands
 
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest net: packet rings and the IPv4 stack, TCP, DHCP and DNS through the test NIC driver\n";
+        context << "\ntest net: packet rings and the IP stack, TCP, DHCP, DHCPv6 and DNS through the test NIC driver\n";
 
         const RingNetworkInterfaceResult interface = GetTestNicInterface();
 
@@ -1531,6 +1950,7 @@ namespace cli::commands
             CheckHostile(session, TEST_NIC_BREAK_BAD_POST, "unknown post");
             CheckStack(session);
             CheckAddressing(session);
+            CheckIpv6(session);
         }
 
         StopDriver(DriverId::TEST_NIC);

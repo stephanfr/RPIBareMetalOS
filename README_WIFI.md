@@ -16,9 +16,11 @@ there (`wifi band any` stops it; `wifi band` alone shows it).
 Once joined, the network is the `wlan0` interface: it gets an address by DHCP, and `net`, `ping` and `nslookup` work
 over it.  `test wifi [PEER] [NAME]` checks all of that against the network joined, pinging PEER (the gateway unless
 given; some routers answer no pings) and looking up NAME, then kills the WiFi driver and checks it comes back.
-`net trace wlan0` captures the ARP and unicast IPv4 frames that follow, and `net trace wlan0 show` lists them, each as
-the stack would judge it.  `net blast ADDRESS [SECONDS]` measures sending, with UDP to the host's discard port, and
-`net rate wlan0 [SECONDS]` what the interface moves each way while another host sends to it.
+`net ipv6 wlan0` turns IPv6 on too: a link-local address, then what the network's router advertises, by SLAAC or
+DHCPv6, and `net` shows how it stands.  A link-local address names its interface, as in `ping fe80::1%wlan0`.
+`net trace wlan0` captures the ARP, unicast IPv4 and IPv6 frames that follow, and `net trace wlan0 show` lists them,
+each as the stack would judge it.  `net blast ADDRESS [SECONDS]` measures sending, with UDP to the host's discard
+port, and `net rate wlan0 [SECONDS]` what the interface moves each way while another host sends to it.
 
 To join at boot, put a `wifi.txt` on the boot partition:
 

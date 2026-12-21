@@ -248,18 +248,26 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # malformed frames, a burst, TCP to the peer's echo and discard services, and a driver restart while
         # configured, which ends the TCP connection open across it.  Then a DHCP lease after a lost DISCOVER,
         # DNS lookups, cached and lost, UDP echoes, one of them in fragments, port unreachable ending an exchange and a
-        # lookup, a renewal, a NAK and the release.
+        # lookup, a renewal, a NAK and the release.  Then IPv6, the test NIC its router: link-local and SLAAC addresses,
+        # pings both ways, DNS, UDP and TCP, a name's IPv4 address tried once its IPv6 one refused, the peer's own address
+        # found taken, and DHCPv6, first for the other configuration and then a lease, its renewal and release.
         output = send_command('test net', timeout=300)
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
         blast_datagrams, blast_full = (int(blast.group(1)), int(blast.group(2))) if blast else (0, 0)
+        # Its IPv6 part prints what it added to the counters below, TCP's segments left out, as its timers make them vary
+        ipv6_line = re.search(r'ipv6 counts:(.*)', output)
+        v6 = {name: int(value) for name, value in re.findall(r'(\w+)=(\d+)', ipv6_line.group(1))} if ipv6_line else {}
+        v6 = {name: v6.get(name, 0) for name in ('frames_sent', 'frames_received', 'ip_sent', 'ip_received', 'ip_dropped', 'udp_sent',
+                                                 'udp_received', 'icmp_echo_replies', 'icmp_echoes_answered', 'dns_queries_sent',
+                                                 'arp_requests_sent')}
         check('test net', output, 'PASS: net test', 'echo: 10000 frames echoed intact',
               '10000 generated frames received in sequence', 'link down and up through status posts',
               'killed mid-burst', 'after the kill: 100 frames echoed intact',
               'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
               "static address: the gateway's refused, another host answered its probe",
               'static address: probed by ARP before use, then announced', 'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
-              'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 no ARP reply',
+              'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 next hop did not answer',
               'ping after a lost ARP request: 1 of 1 replied', 'pinged by the test NIC: 10 of 10 answered',
               'malformed IP, ICMP and ARP: each counted and ignored', 'udp to a closed port: answered with port unreachable',
               'ping that drew a redirect: 1 of 1 replied', 'ping through the redirected gateway: 3 of 3 replied',
@@ -280,12 +288,22 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               'dhcp: a NAK at renewal lost the lease, and a new one followed', 'ping over the new lease: 3 of 3 replied',
               'dhcp: link up again, the lease confirmed by INIT-REBOOT, then its address checked',
               'ping after the link came back: 3 of 3 replied',
-              'dhcp: the lease released on deconfiguring, its server found by ARP first')
+              'dhcp: the lease released on deconfiguring, its server found by ARP first',
+              'ipv6: link-local and SLAAC addresses checked before use, router and DNS server advertised',
+              'ping6 the peer: 3 of 3 replied', "ping6 the peer's link-local address: 3 of 3 replied",
+              'ping6 off-link, through the router: 3 of 3 replied', 'ping6 2001:db8:ffff::1: address unreachable, from the router',
+              'pinged over IPv6 by the test NIC, after it solicited the address: 10 of 10 answered',
+              'nslookup peer.tnic over IPv6: 2001:db8:0:2::2', 'udp echo over IPv6: 5 of 5 datagrams back intact',
+              'tcp over IPv6: echoes of 1 to 3000 bytes came back intact', 'tcp by name: refused over IPv6, then echoed over IPv4',
+              "ipv6 static address: the peer's refused, found taken when checked",
+              'dhcpv6: the other configuration asked for, and no address made',
+              'dhcpv6: 2001:db8:0:2::15 leased once a router asked, checked before use', 'ping6 over the lease: 3 of 3 replied',
+              'dhcpv6: the lease renewed, its address kept', 'dhcpv6: the lease released when IPv6 stopped', 'ipv6 counts:')
 
         # net and ping at the CLI, with the test NIC's driver stopped.
         output = send_command('net')
         check('net', output, 'tnic0: link down, MAC 02:54:4e:00:00:01, MTU 1500', 'not configured',
-              'icmp_echoes_answered     10')
+              f'icmp_echoes_answered     {10 + v6["icmp_echoes_answered"]}')
         # TCP's segments depend on timing, delayed ACKs and the blast, so the exact statistics below add these
         tcp_counts = {name: int(value) for name, value in re.findall(r'^\s*tcp_(sent|received)\s+(\d+)', output, re.MULTILINE)}
         tcp_sent, tcp_received = tcp_counts.get('sent', 0), tcp_counts.get('received', 0)
@@ -295,7 +313,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('ping 10.0.2.2 1')
         check('ping', output, 'seq=1: no route', '10.0.2.2: 1 sent, 0 received')
         output = send_command('ping 10.0.2')
-        check('ping', output, 'Usage: ping ADDRESS|NAME [COUNT]')
+        check('ping', output, 'Usage: ping ADDRESS[%INTERFACE]|NAME [COUNT]')
+        output = send_command('ping fe80::1%wlan9 1')
+        check('ping', output, 'Usage: ping ADDRESS[%INTERFACE]|NAME [COUNT]')
+        output = send_command('ping 2001:db8::1 1')
+        check('ping', output, 'seq=1: no route', '2001:db8::1: 1 sent, 0 received')
         output = send_command('ping nowhere.tnic 1')
         check('ping', output, 'ping: nowhere.tnic: no DNS server')
         output = send_command('nslookup nowhere.tnic')
@@ -303,11 +325,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('nslookup bad..name')
         check('nslookup', output, 'bad..name: bad name')
         output = send_command('net tcp 10.0.2.2 7 hello')
-        check('net tcp', output, '10.0.2.2:7: no route')
+        check('net tcp', output, '10.0.2.2 port 7: no route')
         output = send_command('net tcp 10.0.2.2 hello')
-        check('net tcp', output, 'Usage: net tcp ADDRESS PORT TEXT')
+        check('net tcp', output, 'Usage: net tcp ADDRESS[%INTERFACE]|NAME PORT TEXT')
         output = send_command('net tcpblast 10.0.2.2 9 1')
-        check('net tcpblast', output, '10.0.2.2:9: 1 s of TCP', '10.0.2.2:9: no route')
+        check('net tcpblast', output, '10.0.2.2 port 9: 1 s of TCP', '10.0.2.2 port 9: no route')
         output = send_command('net tcpsink 9000 1')
         check('net tcpsink', output, 'port 9000: listening for 1 s', '0 connection(s), 0 bytes')
         output = send_command('net tcpsink')
@@ -332,6 +354,25 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('net down', output, 'tnic0: deconfigured')
         output = send_command('net down tnic0')
         check('net down', output, 'tnic0: not configured')
+        # `net ipv6`: here only what is refused before anything is sent
+        output = send_command('net ipv6')
+        check('net ipv6', output, 'Usage: net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS] | net ipv6 INTERFACE off')
+        output = send_command('net ipv6 wlan9')
+        check('net ipv6', output, 'wlan9: no such interface')
+        output = send_command('net ipv6 tnic0 2001:db8::50/64 2001:db9::1')
+        check('net ipv6', output, 'tnic0: bad gateway')
+        output = send_command('net ipv6 tnic0 off')
+        check('net ipv6', output, 'tnic0: not configured')
+        # A static IPv6 address on the link that is down: shown, and checked only once it comes up, so nothing is sent
+        output = send_command('net ipv6 tnic0 2001:db8::50/64 fe80::1 dns 2001:db8::53')
+        check('net ipv6', output, 'tnic0: IPv6 started, checking its addresses')
+        output = send_command('net')
+        check('net', output, 'ipv6 checking, DNS 2001:db8::53', 'inet6 2001:db8::50/64, static, being checked, valid never',
+              '/64, link-local, being checked, valid never', 'router fe80::1, expires never')
+        output = send_command('net ipv6 tnic0 off')
+        check('net ipv6', output, 'tnic0: IPv6 off')
+        output = send_command('net down tnic0')
+        check('net down', output, 'tnic0: deconfigured')
 
         # wifi: QEMU has no chip, and on raspi4b the chip's controller holds the SD card.
         output = send_command('wifi status')
@@ -355,7 +396,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net trace wlan0')
         check('net trace', output, 'wlan0: no such interface')
         output = send_command('net trace tnic0')
-        check('net trace', output, 'tnic0: tracing ARP and unicast IPv4 frames both ways')
+        check('net trace', output, 'tnic0: tracing ARP, unicast IPv4 and IPv6 frames both ways')
         child.sendline('net trace tnic0 show')
         child.expect(r'tnic0: \d+ frame\(s\) traced', timeout=TIMEOUT)
         child.expect(PROMPT, timeout=TIMEOUT)
@@ -363,9 +404,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # `net blast` and `net rate`, for throughput: here only their refusals, since tnic0 has no driver outside `test net`
         output = send_command('net blast')
-        check('net blast', output, 'Usage: net blast ADDRESS [SECONDS]')
+        check('net blast', output, 'Usage: net blast ADDRESS[%INTERFACE] [SECONDS]')
         output = send_command('net blast 10.0.2.2 1')
-        check('net blast', output, '10.0.2.2: no route, or no ARP reply')
+        check('net blast', output, "10.0.2.2: no route, or the next hop didn't resolve")
         output = send_command('net rate tnic0 1')
         check('net rate', output, 'tnic0: received 0 frames, 0.00 Mbit/s; sent 0 frames, 0.00 Mbit/s')
 
@@ -693,24 +734,28 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # redirect itself: 6 frames out, 5 IPv4 datagrams out and 6 in.
         #
         # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
-        # UDP sent but never reach the IP count or the ring.  Each TCP segment is one frame and one IPv4 datagram.
+        # UDP sent but never reach the IP count or the ring.  Each TCP segment is one frame and one IP datagram.
+        #
+        # The IPv6 part adds what it printed, 'v6'.
         blast_sent = blast_datagrams + 1
-        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == 10534 + 1 + 3 * (3 + 2) + 46 + 3 + 3 * (3 + 2) + (1 + (3 + 2) + 1) + 5 + 6 + blast_sent + tcp_sent,
-                    f'== {10632 + blast_sent + tcp_sent}')
-        expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 20977 + 38 + 2 + 1, '>= 21018')
+        frames_sent = 10632 + blast_sent + tcp_sent + v6['frames_sent']
+        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
+        expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 21018 + v6['frames_received'], f">= {21018 + v6['frames_received']}")
         expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
-        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == 234 + 42 + 1 + 1 + 5 + 6 + tcp_received, f'== {289 + tcp_received}')
-        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == 226 + 46 + 1 + 5 + 5 + blast_sent + tcp_sent, f'== {283 + blast_sent + tcp_sent}')
-        expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7, '== 7')
-        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 7 + 3 + 1 + 1, '== 12')
+        ip_received = 289 + tcp_received + v6['ip_received']
+        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == ip_received, f'== {ip_received}')
+        ip_sent = 283 + blast_sent + tcp_sent + v6['ip_sent']
+        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == ip_sent, f'== {ip_sent}')
+        expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7 + v6['ip_dropped'], f"== {7 + v6['ip_dropped']}")
+        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 12 + v6['arp_requests_sent'], f"== {12 + v6['arp_requests_sent']}")
         expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')
-        expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10, '== 10')
-        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 215 + 12 + 1 + 5, '== 233')
-        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == 35 + 1 + 3 + blast_datagrams + blast_full,
-                    f'== {39 + blast_datagrams + blast_full}')
-        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 33, '== 33')
+        expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10 + v6['icmp_echoes_answered'], f"== {10 + v6['icmp_echoes_answered']}")
+        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 233 + v6['icmp_echo_replies'], f"== {233 + v6['icmp_echo_replies']}")
+        udp_sent = 39 + blast_datagrams + blast_full + v6['udp_sent']
+        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == udp_sent, f'== {udp_sent}')
+        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 33 + v6['udp_received'], f"== {33 + v6['udp_received']}")
         expect_stat(65, 'probe', 'net.dhcp_leases', lambda v: v == 2, '== 2')
-        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 5, '== 5')
+        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 5 + v6['dns_queries_sent'], f"== {5 + v6['dns_queries_sent']}")
 
         # test addrspace — checks the address space / page table layer, including
         # that the syscall boundary range-checks before it walks.

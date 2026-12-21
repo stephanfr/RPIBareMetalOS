@@ -34,13 +34,22 @@ namespace cli::commands
         using minimaltcpip::frame_trace;
         using minimaltcpip::icmp_message;
         using minimaltcpip::interface_counters;
+        using minimaltcpip::ip_address;
         using minimaltcpip::ipv4_address;
         using minimaltcpip::ipv4_header;
+        using minimaltcpip::ipv6_address;
+        using minimaltcpip::ipv6_addresses;
+        using minimaltcpip::ipv6_header;
+        using minimaltcpip::ipv6_settings;
+        using minimaltcpip::ipv6_status;
+        using minimaltcpip::neighbour_cache;
         using minimaltcpip::network_interface;
         using minimaltcpip::network_stack;
+        using minimaltcpip::router_list;
         using minimaltcpip::udp_datagram;
         using minstd::chrono::microseconds;
         using minstd::chrono::milliseconds;
+        using ::ToString;
 
         constexpr uint32_t MAX_PING_COUNT = 1000;
         constexpr uint32_t DEFAULT_PING_COUNT = 4;
@@ -52,6 +61,7 @@ namespace cli::commands
         constexpr uint32_t MAX_MEASURE_SECONDS = 600;
         constexpr minimaltcpip::udp_port DISCARD_PORT(9);
         constexpr size_t BLAST_PAYLOAD = 1472;      //  a 1514-byte frame
+        constexpr size_t BLAST_PAYLOAD_IPV6 = 1452; //  the same, behind IPv6's longer header
         constexpr milliseconds TCP_EXCHANGE_TIMEOUT(10000);
         constexpr size_t TCP_SHOWN = 64;            //  of what an exchange gets back
 
@@ -136,6 +146,133 @@ namespace cli::commands
                                       SecondsUntil(status.lease_.expires_));
         }
 
+        //  Seconds from now, or "never" for no deadline.
+
+        minstd::fixed_string<24> Until(minimaltcpip::stack_time deadline)
+        {
+            minstd::fixed_string<24> text("never");
+
+            if (deadline != minimaltcpip::NO_DEADLINE)
+            {
+                text.clear();
+                minstd::format(text, "in {} s", SecondsUntil(deadline));
+            }
+
+            return text;
+        }
+
+        minstd::string_view ToString(ipv6_addresses::address_source source)
+        {
+            switch (source)
+            {
+            case ipv6_addresses::address_source::LINK_LOCAL:
+                return "link-local";
+            case ipv6_addresses::address_source::STATIC:
+                return "static";
+            case ipv6_addresses::address_source::SLAAC:
+                return "SLAAC";
+            case ipv6_addresses::address_source::DHCPV6:
+                return "DHCPv6";
+            }
+
+            return "unknown";
+        }
+
+        minstd::string_view ToString(ipv6_addresses::address_state state)
+        {
+            switch (state)
+            {
+            case ipv6_addresses::address_state::FREE:
+                return "free";
+            case ipv6_addresses::address_state::CHECKING:
+                return "being checked";
+            case ipv6_addresses::address_state::PREFERRED:
+                return "preferred";
+            case ipv6_addresses::address_state::DEPRECATED:
+                return "deprecated";
+            case ipv6_addresses::address_state::DUPLICATE:
+                return "another host has it";
+            }
+
+            return "unknown";
+        }
+
+        minstd::string_view ToString(neighbour_cache::entry_state state)
+        {
+            switch (state)
+            {
+            case neighbour_cache::entry_state::FREE:
+                return "free";
+            case neighbour_cache::entry_state::INCOMPLETE:
+                return "resolving";
+            case neighbour_cache::entry_state::REACHABLE:
+                return "reachable";
+            case neighbour_cache::entry_state::STALE:
+                return "stale";
+            case neighbour_cache::entry_state::DELAY:
+                return "delay";
+            case neighbour_cache::entry_state::PROBE:
+                return "probe";
+            }
+
+            return "unknown";
+        }
+
+        void ShowIpv6(CLISessionContext &context, minstd::string_view name)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const Ipv6StatusResult ipv6 = GetIpv6Status(name);
+
+            if (!ipv6 || (ipv6->state_ == minimaltcpip::ipv6_state::OFF))
+            {
+                return;
+            }
+
+            const ipv6_status &status = *ipv6;
+
+            context << minstd::format(buffer, "  ipv6 {}, DNS {}\n", network_stack::to_string(status.state_),
+                                      status.dns_server_ ? status.dns_server_->to_string() : ipv6_address::string_type("none"));
+
+            for (const ipv6_addresses::entry &address : status.addresses_)
+            {
+                context << minstd::format(buffer, "  inet6 {}/{}, {}, {}, valid {}\n", address.prefix_.ip_address_.to_string(), address.prefix_.length_,
+                                          ToString(address.source_), ToString(address.state_), Until(address.valid_until_));
+            }
+
+            for (const router_list::router &router : status.routers_)
+            {
+                context << minstd::format(buffer, "  router {}, expires {}\n", router.ip_address_.to_string(), Until(router.expires_));
+            }
+
+            if (status.managed_ || status.other_configuration_)
+            {
+                context << minstd::format(buffer, "  a router asks for DHCPv6: {}\n", status.managed_ ? "addresses and the rest" : "all but addresses");
+            }
+
+            if (!status.lease_.ip_address_.is_unspecified())
+            {
+                context << minstd::format(buffer, "  dhcpv6 {}, lease {}, renew {}, expires {}\n", minimaltcpip::dhcpv6_client::to_string(status.dhcpv6_state_),
+                                          status.lease_.ip_address_.to_string(), Until(status.lease_.renew_), Until(status.lease_.valid_until_));
+            }
+            else if ((status.dhcpv6_state_ != minimaltcpip::dhcpv6_client::client_state::STOPPED) &&
+                     (status.dhcpv6_state_ != minimaltcpip::dhcpv6_client::client_state::IDLE))
+            {
+                context << minstd::format(buffer, "  dhcpv6 {}\n", minimaltcpip::dhcpv6_client::to_string(status.dhcpv6_state_));
+            }
+
+            const Ipv6NeighboursResult neighbours = GetIpv6Neighbours(name);
+
+            for (uint32_t n = 0; neighbours && (n < neighbours->count_); n++)
+            {
+                const neighbour_cache::entry &neighbour = neighbours->entries_[n];
+                const bool resolved = (neighbour.state_ != neighbour_cache::entry_state::INCOMPLETE);
+
+                context << minstd::format(buffer, "  neighbour {} {}, {}\n", neighbour.ip_address_.to_string(),
+                                          resolved ? neighbour.mac_address_.to_string() : minimaltcpip::mac_address::string_type("(resolving)"),
+                                          ToString(neighbour.state_));
+            }
+        }
+
         //  A static address not yet in use; DHCP shows its own check.
 
         void ShowAddressCheck(CLISessionContext &context, minstd::string_view name)
@@ -193,6 +330,7 @@ namespace cli::commands
                 if (!configured)
                 {
                     ShowAddressCheck(context, nic.name());
+                    ShowIpv6(context, nic.name());
                     continue;
                 }
 
@@ -213,6 +351,8 @@ namespace cli::commands
                     context << minstd::format(buffer, "  neighbour {:<16} {}\n", neighbour.ip_address_.to_string(),
                                               resolved ? neighbour.mac_address_.to_string() : "(resolving)");
                 }
+
+                ShowIpv6(context, nic.name());
             }
         }
 
@@ -282,6 +422,85 @@ namespace cli::commands
             const NetworkResult result = StartDhcp(minstd::string_view(name));
 
             context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "DHCP started" : ToString(result));
+        }
+
+        //  net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS], or net ipv6 INTERFACE off.
+
+        void Ipv6(CommandParser &parser, CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const char *name = parser.NextToken();
+            const char *token = parser.NextToken();
+            const auto usage = [&]()
+            { context << "Usage: net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS] | net ipv6 INTERFACE off\n"; };
+
+            if (name == nullptr)
+            {
+                usage();
+                return;
+            }
+
+            if (Matches(token, "off") && (parser.NextToken() == nullptr))
+            {
+                const NetworkResult result = StopIpv6(minstd::string_view(name));
+
+                context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "IPv6 off" : ToString(result));
+                return;
+            }
+
+            ipv6_settings settings;
+
+            if ((token != nullptr) && !Matches(token, "dns"))
+            {
+                const ipv6_address::prefix_parse_result address = ipv6_address::from_prefix_string(minstd::string_view(token));
+
+                if (!address)
+                {
+                    usage();
+                    return;
+                }
+
+                settings.address_ = *address;
+                token = parser.NextToken();
+
+                if ((token != nullptr) && !Matches(token, "dns"))
+                {
+                    const ipv6_address::parse_result gateway = ipv6_address::from_string(minstd::string_view(token));
+
+                    if (!gateway)
+                    {
+                        usage();
+                        return;
+                    }
+
+                    settings.gateway_ = *gateway;
+                    token = parser.NextToken();
+                }
+            }
+
+            if (Matches(token, "dns"))
+            {
+                const ipv6_address::parse_result dns = ipv6_address::from_string(minstd::string_view(parser.NextToken()));
+
+                if (!dns)
+                {
+                    usage();
+                    return;
+                }
+
+                settings.dns_server_ = *dns;
+                token = parser.NextToken();
+            }
+
+            if (token != nullptr)
+            {
+                usage();
+                return;
+            }
+
+            const NetworkResult result = StartIpv6(minstd::string_view(name), settings);
+
+            context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "IPv6 started, checking its addresses" : ToString(result));
         }
 
         void Down(CommandParser &parser, CLISessionContext &context)
@@ -354,6 +573,60 @@ namespace cli::commands
             }
         }
 
+        //  An IPv6 packet, as DescribeIPv4() shows an IPv4 one.
+
+        void DescribeIPv6(CLISessionContext &context, const ethernet_frame &frame, size_t captured)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const ipv6_header::parse_result header = ipv6_header::parse(frame);
+
+            if (!header)
+            {
+                context << minstd::format(buffer, "IPv6, malformed: {}", ipv6_header::to_string(header.error()));
+                return;
+            }
+
+            context << minstd::format(buffer, "IPv6 {} > {}, hop limit {}, length {}", header->source().to_string(), header->destination().to_string(),
+                                      static_cast<uint32_t>(header->hop_limit()), header->bytes().length());
+
+            const minstd::optional<minimaltcpip::ipv6_upper_layer> upper = header->upper_layer();
+
+            if (!upper)
+            {
+                context << ", a fragment";
+                return;
+            }
+
+            const byte_view payload = upper->bytes_;
+            const size_t payload_offset = ethernet_header::SIZE + header->bytes().length() - payload.length();
+            const size_t held = (captured > payload_offset) ? captured - payload_offset : 0;
+
+            if ((upper->protocol_ == ipv6_header::PROTOCOL_ICMPV6) && (held >= icmp_message::HEADER_SIZE))
+            {
+                const bool echo = (payload[0] == minimaltcpip::icmpv6::ECHO_REQUEST) || (payload[0] == minimaltcpip::icmpv6::ECHO_REPLY);
+
+                context << minstd::format(buffer, ", ICMPv6 type {} code {}", static_cast<uint32_t>(payload[0]), static_cast<uint32_t>(payload[1]));
+
+                if (echo)
+                {
+                    context << minstd::format(buffer, " id {:#x} seq {}", static_cast<uint32_t>(payload.be16(4)), static_cast<uint32_t>(payload.be16(6)));
+                }
+            }
+            else if ((upper->protocol_ == ipv4_header::PROTOCOL_UDP) && (held >= udp_datagram::HEADER_SIZE))
+            {
+                context << minstd::format(buffer, ", UDP {} > {}", static_cast<uint32_t>(payload.be16(0)), static_cast<uint32_t>(payload.be16(2)));
+            }
+            else
+            {
+                context << minstd::format(buffer, ", protocol {}", static_cast<uint32_t>(upper->protocol_));
+            }
+
+            if (upper->fragmented_)
+            {
+                context << ", first fragment";
+            }
+        }
+
         void ShowTrace(CLISessionContext &context, const network_interface &nic)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
@@ -392,6 +665,10 @@ namespace cli::commands
                 if (header->ethertype() == ethernet_header::ETHERTYPE_IPV4)
                 {
                     DescribeIPv4(context, copy, captured);
+                }
+                else if (header->ethertype() == ethernet_header::ETHERTYPE_IPV6)
+                {
+                    DescribeIPv6(context, copy, captured);
                 }
                 else if (header->ethertype() == ethernet_header::ETHERTYPE_ARP)
                 {
@@ -448,12 +725,45 @@ namespace cli::commands
             }
             else if (nic->start_trace())
             {
-                context << minstd::format(buffer, "{}: tracing ARP and unicast IPv4 frames both ways; `net trace {} show` to see them\n", name, name);
+                context << minstd::format(buffer, "{}: tracing ARP, unicast IPv4 and IPv6 frames both ways; `net trace {} show` to see them\n", name, name);
             }
             else
             {
                 context << minstd::format(buffer, "{}: can't be traced\n", name);
             }
+        }
+
+        //  An address of either family, and after a '%' the interface a link-local one is on: "fe80::1%tnic0".
+
+        struct Host
+        {
+            ip_address address_;
+            minstd::string_view zone_;
+        };
+
+        minstd::optional<Host> ParseHost(minstd::string_view text)
+        {
+            const size_t percent = text.find('%');
+            const ip_address::parse_result address = ip_address::from_string(text.substr(0, percent));
+
+            if (!address)
+            {
+                return minstd::nullopt;
+            }
+
+            if (percent == minstd::string_view::npos)
+            {
+                return Host{.address_ = *address, .zone_ = {}};
+            }
+
+            const minstd::string_view zone = text.substr(percent + 1);
+
+            if (!FindNetworkInterface(zone))
+            {
+                return minstd::nullopt;
+            }
+
+            return Host{.address_ = *address, .zone_ = zone};
         }
 
         bool ParseSeconds(const char *text, uint32_t &seconds)
@@ -473,30 +783,31 @@ namespace cli::commands
         void Blast(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+            const minstd::optional<Host> host = ParseHost(minstd::string_view(parser.NextToken()));
             uint32_t seconds;
 
-            if (!parsed || !ParseSeconds(parser.NextToken(), seconds))
+            if (!host || !ParseSeconds(parser.NextToken(), seconds))
             {
-                context << "Usage: net blast ADDRESS [SECONDS]\n";
+                context << "Usage: net blast ADDRESS[%INTERFACE] [SECONDS]\n";
                 return;
             }
 
-            const ipv4_address destination = *parsed;
+            const ip_address destination = host->address_;
+            const size_t length = destination.is_ipv6() ? BLAST_PAYLOAD_IPV6 : BLAST_PAYLOAD;
 
-            context << minstd::format(buffer, "{}: {} s of {}-byte UDP datagrams to port {}\n", destination.to_string(), seconds,
-                                      BLAST_PAYLOAD, DISCARD_PORT.value());
+            context << minstd::format(buffer, "{}: {} s of {}-byte UDP datagrams to port {}\n", destination.to_string(), seconds, length,
+                                      DISCARD_PORT.value());
 
-            const UdpBlastResult result = UdpBlast(destination, DISCARD_PORT, BLAST_PAYLOAD, milliseconds(seconds * 1000ULL));
+            const UdpBlastResult result = UdpBlast(destination, DISCARD_PORT, length, milliseconds(seconds * 1000ULL), host->zone_);
 
             if (result.state_ != UdpResultCode::SUCCESS)
             {
                 context << minstd::format(buffer, "{}: {}\n", destination.to_string(),
-                                          (result.state_ == UdpResultCode::NO_ROUTE) ? "no route, or no ARP reply" : ToString(result.state_));
+                                          (result.state_ == UdpResultCode::NO_ROUTE) ? "no route, or the next hop didn't resolve" : ToString(result.state_));
                 return;
             }
 
-            const uint64_t rate = CentiMbps(result.datagrams_ * BLAST_PAYLOAD, result.elapsed_us_);
+            const uint64_t rate = CentiMbps(result.datagrams_ * length, result.elapsed_us_);
 
             context << minstd::format(buffer, "{} datagrams in {} ms: {}.{:02} Mbit/s of UDP payload; the ring was full {} time(s)\n",
                                       result.datagrams_, result.elapsed_us_ / 1000, rate / 100, rate % 100, result.full_waits_);
@@ -524,18 +835,20 @@ namespace cli::commands
             return minimaltcpip::tcp_port(static_cast<uint16_t>(value));
         }
 
-        //  Sends TEXT, finishes, and shows what came back before the peer finished too.
+        //  Sends TEXT, finishes, and shows what came back before the peer finished too.  A name's addresses are tried in
+        //      turn.
 
         void Tcp(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+            const minstd::string_view target(parser.NextToken());
+            const minstd::optional<Host> host = ParseHost(target);
             const minstd::optional<minimaltcpip::tcp_port> port = ParsePort(minstd::string_view(parser.NextToken()));
             const minstd::string_view text(parser.NextToken());
 
-            if (!parsed || !port || text.empty())
+            if ((!host && !dns_name::parse(target)) || !port || text.empty())
             {
-                context << "Usage: net tcp ADDRESS PORT TEXT\n";
+                context << "Usage: net tcp ADDRESS[%INTERFACE]|NAME PORT TEXT\n";
                 return;
             }
 
@@ -546,11 +859,13 @@ namespace cli::commands
                 request.append(static_cast<uint8_t>(text[i]));
             }
 
-            const TcpReplyResult reply = TcpExchange({.ip_address_ = *parsed, .port_ = *port}, request.view(), TCP_EXCHANGE_TIMEOUT, __os_dynamic_heap_resource);
+            const TcpReplyResult reply = host ? TcpExchange({.ip_address_ = host->address_, .port_ = *port}, request.view(), TCP_EXCHANGE_TIMEOUT,
+                                                            __os_dynamic_heap_resource, host->zone_)
+                                              : TcpExchange(target, *port, request.view(), TCP_EXCHANGE_TIMEOUT, __os_dynamic_heap_resource);
 
             if (!reply)
             {
-                context << minstd::format(buffer, "{}:{}: {}\n", parsed->to_string(), port->value(), ToString(reply.result_code()));
+                context << minstd::format(buffer, "{} port {}: {}\n", target, port->value(), ToString(reply.result_code()));
                 return;
             }
 
@@ -564,37 +879,38 @@ namespace cli::commands
                 shown.push_back(((byte >= ' ') && (byte < 0x7F)) ? static_cast<char>(byte) : '.');
             }
 
-            context << minstd::format(buffer, "{}:{}: {} bytes sent, {} back: {}\n", parsed->to_string(), port->value(), request.length(),
+            context << minstd::format(buffer, "{} port {}: {} bytes sent, {} back: {}\n", target, port->value(), request.length(),
                                       received.length(), shown);
         }
 
         void TcpBlastCommand(CommandParser &parser, CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const ipv4_address::parse_result parsed = ipv4_address::from_string(minstd::string_view(parser.NextToken()));
+            const minstd::optional<Host> host = ParseHost(minstd::string_view(parser.NextToken()));
             const minstd::optional<minimaltcpip::tcp_port> port = ParsePort(minstd::string_view(parser.NextToken()));
             uint32_t seconds;
 
-            if (!parsed || !port || !ParseSeconds(parser.NextToken(), seconds))
+            if (!host || !port || !ParseSeconds(parser.NextToken(), seconds))
             {
-                context << "Usage: net tcpblast ADDRESS PORT [SECONDS]\n";
+                context << "Usage: net tcpblast ADDRESS[%INTERFACE] PORT [SECONDS]\n";
                 return;
             }
 
-            context << minstd::format(buffer, "{}:{}: {} s of TCP\n", parsed->to_string(), port->value(), seconds);
+            const ip_address::string_type address = host->address_.to_string();
 
-            const TcpTransferResult result = TcpBlast({.ip_address_ = *parsed, .port_ = *port}, milliseconds(seconds * 1000ULL));
+            context << minstd::format(buffer, "{} port {}: {} s of TCP\n", address, port->value(), seconds);
+
+            const TcpTransferResult result = TcpBlast({.ip_address_ = host->address_, .port_ = *port}, milliseconds(seconds * 1000ULL), host->zone_);
 
             if (result.connections_ == 0)
             {
-                context << minstd::format(buffer, "{}:{}: {}\n", parsed->to_string(), port->value(), ToString(result.state_));
+                context << minstd::format(buffer, "{} port {}: {}\n", address, port->value(), ToString(result.state_));
                 return;
             }
 
             if (result.state_ != TcpResultCode::SUCCESS)
             {
-                context << minstd::format(buffer, "{}:{}: {}, after {} bytes\n", parsed->to_string(), port->value(), ToString(result.state_),
-                                          result.bytes_);
+                context << minstd::format(buffer, "{} port {}: {}, after {} bytes\n", address, port->value(), ToString(result.state_), result.bytes_);
                 return;
             }
 
@@ -691,6 +1007,10 @@ namespace cli::commands
         {
             Down(parser, context);
         }
+        else if (Matches(token, "ipv6"))
+        {
+            Ipv6(parser, context);
+        }
         else if (Matches(token, "trace"))
         {
             Trace(parser, context);
@@ -717,52 +1037,51 @@ namespace cli::commands
         }
         else
         {
-            context << "Usage: net [up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]] | dhcp INTERFACE | down INTERFACE | trace INTERFACE [show] |\n"
-                       "            blast ADDRESS [SECONDS] | rate INTERFACE [SECONDS] | tcp ADDRESS PORT TEXT |\n"
-                       "            tcpblast ADDRESS PORT [SECONDS] | tcpsink PORT [SECONDS]]\n";
+            context << "Usage: net [up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]] | dhcp INTERFACE | down INTERFACE |\n"
+                       "            ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS] | ipv6 INTERFACE off | trace INTERFACE [show] |\n"
+                       "            blast HOST [SECONDS] | rate INTERFACE [SECONDS] | tcp HOST|NAME PORT TEXT |\n"
+                       "            tcpblast HOST PORT [SECONDS] | tcpsink PORT [SECONDS]]\n"
+                       "  HOST is ADDRESS[%INTERFACE]: a link-local IPv6 address names its interface when several have IPv6\n";
         }
     }
 
     void CLIPingCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-        ipv4_address destination;
         uint32_t count = DEFAULT_PING_COUNT;
 
         const char *target = parser.NextToken();
         const char *count_text = parser.NextToken();
-        const ipv4_address::parse_result literal = ipv4_address::from_string(minstd::string_view(target));
+        minstd::optional<Host> host = ParseHost(minstd::string_view(target));
 
         if ((target == nullptr) || ((count_text != nullptr) && !ParseCount(count_text, count)) ||
-            (!literal && !dns_name::parse(minstd::string_view(target))))
+            (!host && !dns_name::parse(minstd::string_view(target))))
         {
-            context << "Usage: ping ADDRESS|NAME [COUNT]\n";
+            context << "Usage: ping ADDRESS[%INTERFACE]|NAME [COUNT]\n";
             return;
         }
 
-        if (literal)
-        {
-            destination = *literal;
-        }
-        else
+        if (!host)
         {
             const ResolveResult resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
 
-            if (!resolved || !resolved->address_)
+            if (!resolved || resolved->addresses_.empty())
             {
                 context << minstd::format(buffer, "ping: {}: {}\n", target, ToString(resolved));
                 return;
             }
 
-            destination = *resolved->address_;
-            context << minstd::format(buffer, "{} is {}\n", target, destination.to_string());
+            host = Host{.address_ = resolved->addresses_.front(), .zone_ = {}};
+            context << minstd::format(buffer, "{} is {}\n", target, host->address_.to_string());
         }
+
+        const ip_address destination = host->address_;
 
         uint32_t received = 0;
 
         for (uint32_t sequence = 1; sequence <= count; sequence++)
         {
-            const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+            const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT, host->zone_);
 
             if (result && (result->state_ == network_stack::echo_state::REPLIED))
             {
@@ -803,9 +1122,16 @@ namespace cli::commands
 
         const ResolveResult result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-        if (result && result->address_)
+        if (result && !result->addresses_.empty())
         {
-            context << minstd::format(buffer, "{}: {}{}\n", name, result->address_->to_string(), result->cached_ ? " (cached)" : "");
+            context << minstd::format(buffer, "{}: {}", name, result->addresses_.front().to_string());
+
+            for (size_t i = 1; i < result->addresses_.size(); i++)
+            {
+                context << minstd::format(buffer, ", {}", result->addresses_[i].to_string());
+            }
+
+            context << (result->cached_ ? " (cached)\n" : "\n");
         }
         else
         {

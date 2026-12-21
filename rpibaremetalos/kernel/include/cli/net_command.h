@@ -11,7 +11,9 @@ namespace cli::commands
     //  net                                             interfaces, leases, neighbours and counters
     //  net up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]]
     //  net dhcp INTERFACE
-    //  net down INTERFACE                              releases a DHCP lease
+    //  net down INTERFACE                              releases a DHCP lease, and turns IPv6 off
+    //  net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS]
+    //  net ipv6 INTERFACE off
 
     class CLINetCommand : public CLICommandExecutor
     {
@@ -27,7 +29,7 @@ namespace cli::commands
                           CLISessionContext &context) const override;
     };
 
-    //  ping ADDRESS|NAME [COUNT]
+    //  ping ADDRESS[%INTERFACE]|NAME [COUNT]
 
     class CLIPingCommand : public CLICommandExecutor
     {
