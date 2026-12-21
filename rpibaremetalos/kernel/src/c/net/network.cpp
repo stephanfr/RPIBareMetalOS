@@ -20,6 +20,7 @@
 #include "task/wait_queue.h"
 
 #include <array>
+#include <chacha20.h>
 
 namespace
 {
@@ -28,7 +29,10 @@ namespace
     using minimaltcpip::byte_buffer;
     using minimaltcpip::byte_view;
     using minimaltcpip::control_block_id;
-    using minimaltcpip::ipv4_address;
+    using minimaltcpip::interface_group;
+    using minimaltcpip::ip_address;
+    using minimaltcpip::ipv6_settings;
+    using minimaltcpip::neighbour_cache;
     using minimaltcpip::network_interface;
     using minimaltcpip::network_stack;
     using minimaltcpip::stack_key;
@@ -48,6 +52,7 @@ namespace
     using Counter = network_stack::counter;
     using InterfaceCode = network_stack::interface_result_code;
     using ConfigureCode = network_stack::configure_result_code;
+    using StartIpv6Code = network_stack::start_ipv6_result_code;
 
     //  The stack's platform: the scheduler's mutex, wait queues and I/O doorbell, and the physical timer.
 
@@ -124,15 +129,15 @@ namespace
     }
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_RECEIVED>
-        ip_received("net", "ip_received", "IPv4 datagrams received by the stack",
+        ip_received("net", "ip_received", "IP datagrams received by the stack",
                     []() { return static_cast<int64_t>(stack->count(Counter::IP_RECEIVED)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_SENT>
-        ip_sent("net", "ip_sent", "IPv4 datagrams the stack handed to an interface",
+        ip_sent("net", "ip_sent", "IP datagrams the stack handed to an interface",
                 []() { return static_cast<int64_t>(stack->count(Counter::IP_SENT)); });
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_IP_DROPPED>
-        ip_dropped("net", "ip_dropped", "IPv4 datagrams dropped: malformed, fragments, not for us, or an unknown protocol", Dropped);
+        ip_dropped("net", "ip_dropped", "IP datagrams dropped: malformed, fragments, not for us, or an unknown protocol", Dropped);
 
     system_stats::KernelProbeStatistic<KernelStatisticId::NET_ARP_REQUESTS_SENT>
         arp_requests_sent("net", "arp_requests_sent", "ARP requests sent, retries included",
@@ -192,6 +197,8 @@ namespace
             return UdpResultCode::TOO_LONG;
         case network_stack::send_udp_result_code::NOT_SENT:
             return UdpResultCode::NOT_SENT;
+        case network_stack::send_udp_result_code::AMBIGUOUS_LINK:
+            return UdpResultCode::AMBIGUOUS_LINK;
         default:
             return UdpResultCode::NO_ROUTE;
         }
@@ -260,6 +267,41 @@ namespace
         }
 
         return NetworkResult::NOT_CONFIGURED;
+    }
+
+    NetworkResult FromStartIpv6Code(StartIpv6Code code)
+    {
+        switch (code)
+        {
+        case StartIpv6Code::SUCCESS:
+            return NetworkResult::SUCCESS;
+        case StartIpv6Code::BAD_PREFIX:
+            return NetworkResult::BAD_PREFIX;
+        case StartIpv6Code::BAD_ADDRESS:
+            return NetworkResult::BAD_ADDRESS;
+        case StartIpv6Code::BAD_GATEWAY:
+            return NetworkResult::BAD_GATEWAY;
+        case StartIpv6Code::BAD_DNS_SERVER:
+            return NetworkResult::BAD_DNS_SERVER;
+        case StartIpv6Code::MTU_TOO_SMALL:
+            return NetworkResult::MTU_TOO_SMALL;
+        case StartIpv6Code::DETACHED:
+            break;
+        }
+
+        return NetworkResult::NOT_CONFIGURED;
+    }
+
+    //  IPv6 is started whether IPv4 is releasing or not.
+
+    bool Releasing(const minstd::status_result<StartIpv6Code> &)
+    {
+        return false;
+    }
+
+    NetworkResult FromResult(const minstd::status_result<StartIpv6Code> &result)
+    {
+        return result ? NetworkResult::SUCCESS : FromStartIpv6Code(result.result_code());
     }
 
     bool Releasing(const minstd::status_result<ConfigureCode> &result)
@@ -362,6 +404,69 @@ namespace
         }
 
         return NetworkResult::NOT_CONFIGURED;
+    }
+
+    using GroupResult = minstd::value_result<NetworkResult, interface_group>;
+
+    //  Every interface for no zone, else the one it names if it is configured.
+
+    GroupResult Interfaces(minstd::string_view zone)
+    {
+        if (zone.empty())
+        {
+            return stack->interfaces();
+        }
+
+        const InterfaceIndexResult index = FindInterfaceIndex(zone);
+
+        if (!index)
+        {
+            return minstd::unexpected(index.result_code());
+        }
+
+        LockGuard locked(attachments_lock);
+
+        if (!attachments[*index])
+        {
+            return minstd::unexpected(NetworkResult::NOT_CONFIGURED);
+        }
+
+        const network_stack::group_result group = stack->group({*attachments[*index]});
+
+        if (!group)
+        {
+            return minstd::unexpected(NetworkResult::NOT_CONFIGURED);
+        }
+
+        return *group;
+    }
+
+    //  The interface's MAC hashed with the board's serial number as the key: as hidden as the serial number, which
+    //      nothing sends.
+
+    stack_key::bytes_type IdentifierSecret(const network_interface &nic)
+    {
+        const uint64_t serial = GetPlatformInfo().GetBoardSerialNumber();
+        const minimaltcpip::mac_address mac = nic.address();
+        minstd::array<uint8_t, 32> key = {};
+        minimaltcpip::chacha20_data data;
+
+        for (size_t i = 0; i < sizeof(serial); i++)
+        {
+            key[i] = static_cast<uint8_t>(serial >> (8 * i));
+        }
+
+        data.append(mac.bytes());
+
+        const minimaltcpip::chacha20_output hash = minimaltcpip::chacha20_block(key, data);
+        stack_key::bytes_type secret;
+
+        for (size_t i = 0; i < secret.size(); i++)
+        {
+            secret[i] = hash[i];
+        }
+
+        return secret;
     }
 } // namespace
 
@@ -545,19 +650,89 @@ NeighboursResult GetNeighbours(minstd::string_view name)
                                            return in_use; });
 }
 
+NetworkResult StartIpv6(minstd::string_view name, const ipv6_settings &settings)
+{
+    const NetworkInterfaceResult nic = FindNetworkInterface(name);
+
+    if (!nic)
+    {
+        return nic.result_code();
+    }
+
+    ipv6_settings with_secret = settings;
+
+    if (!with_secret.identifier_secret_)
+    {
+        with_secret.identifier_secret_ = IdentifierSecret(*nic);
+    }
+
+    return Configure(name, [&](attached_interface &attached)
+                     { return attached.start_ipv6(with_secret); });
+}
+
+NetworkResult StopIpv6(minstd::string_view name)
+{
+    const InterfaceIndexResult index = FindInterfaceIndex(name);
+
+    if (!index)
+    {
+        return index.result_code();
+    }
+
+    LockGuard locked(attachments_lock);
+
+    if (!attachments[*index])
+    {
+        return NetworkResult::NOT_CONFIGURED;
+    }
+
+    return FromResult(attachments[*index]->stop_ipv6());
+}
+
+Ipv6StatusResult GetIpv6Status(minstd::string_view name)
+{
+    return ReadAttached<Ipv6StatusResult>(name, [](const attached_interface &bound)
+                                          { return bound.ipv6(); });
+}
+
+Ipv6NeighboursResult GetIpv6Neighbours(minstd::string_view name)
+{
+    return ReadAttached<Ipv6NeighboursResult>(name, [](const attached_interface &bound) -> minstd::value_result<InterfaceCode, Ipv6Neighbours>
+                                              {
+                                                  const attached_interface::ipv6_neighbours_result cache = bound.ipv6_neighbours();
+
+                                                  if (!cache)
+                                                  {
+                                                      return minstd::unexpected(cache.result_code());
+                                                  }
+
+                                                  Ipv6Neighbours in_use;
+
+                                                  cache->for_each([&](const neighbour_cache::entry &entry)
+                                                                  { in_use.entries_[in_use.count_++] = entry; });
+
+                                                  return in_use; });
+}
+
 uint64_t GetNetworkCounter(network_stack::counter counter)
 {
     return stack->count(counter);
 }
 
-PingResult Ping(ipv4_address destination, const network_stack::echo_request &request, milliseconds timeout)
+PingResult Ping(const ip_address &destination, const network_stack::echo_request &request, milliseconds timeout, minstd::string_view zone)
 {
     const uint64_t start_us = NowUs();
+    const GroupResult group = Interfaces(zone);
+
+    if (!group)
+    {
+        return minstd::unexpected(network_stack::start_echo_result_code::NO_ROUTE);
+    }
 
     //  The stack times the echo out itself, when it is polled; this deadline only covers a poll that comes late.
 
     const minimaltcpip::stack_time deadline = StackNow() + timeout;
-    network_stack::start_echo_result started = stack->interfaces().start_echo(destination, request, timeout);
+    network_stack::start_echo_result started = group->start_echo(destination, request, timeout);
 
     if (!started)
     {
@@ -603,10 +778,17 @@ ResolveResult Resolve(minstd::string_view name, milliseconds timeout)
     return status;
 }
 
-UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port, byte_view request, milliseconds timeout)
+UdpReplyResult UdpExchange(const ip_address &destination, minimaltcpip::udp_port port, byte_view request, milliseconds timeout, minstd::string_view zone)
 {
     const minimaltcpip::stack_time deadline = StackNow() + timeout;
-    network_stack::open_udp_result opened = stack->interfaces().open_udp(minimaltcpip::udp_port());
+    const GroupResult group = Interfaces(zone);
+
+    if (!group)
+    {
+        return minstd::unexpected(UdpResultCode::NO_ROUTE);
+    }
+
+    network_stack::open_udp_result opened = group->open_udp(minimaltcpip::udp_port());
 
     if (!opened)
     {
@@ -648,7 +830,7 @@ UdpReplyResult UdpExchange(ipv4_address destination, minimaltcpip::udp_port port
     return result;
 }
 
-UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, size_t length, milliseconds duration)
+UdpBlastResult UdpBlast(const ip_address &destination, minimaltcpip::udp_port port, size_t length, milliseconds duration, minstd::string_view zone)
 {
     UdpBlastResult result = {UdpResultCode::NO_ROUTE, 0, 0, 0};
     UdpPayload payload;
@@ -657,17 +839,25 @@ UdpBlastResult UdpBlast(ipv4_address destination, minimaltcpip::udp_port port, s
 
     //  A datagram for a next hop still resolving would be held, then dropped once the few held datagrams fill.
 
-    const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500));
+    const PingResult resolved = Ping(destination, {.sequence_ = 0, .payload_length_ = 0}, network_stack::HOLD_TIME + milliseconds(500), zone);
     const bool unreachable = resolved ? ((resolved->state_ == network_stack::echo_state::UNRESOLVED) || (resolved->state_ == network_stack::echo_state::NOT_SENT))
                                       : ((resolved.result_code() == network_stack::start_echo_result_code::NO_ROUTE) ||
                                          (resolved.result_code() == network_stack::start_echo_result_code::NOT_SENT));
 
-    if (unreachable)
+    const GroupResult group = Interfaces(zone);
+
+    if (unreachable || !group)
     {
         return result;
     }
 
-    network_stack::open_udp_result opened = stack->interfaces().open_udp(minimaltcpip::udp_port());
+    if (!resolved && (resolved.result_code() == network_stack::start_echo_result_code::AMBIGUOUS_LINK))
+    {
+        result.state_ = UdpResultCode::AMBIGUOUS_LINK;
+        return result;
+    }
+
+    network_stack::open_udp_result opened = group->open_udp(minimaltcpip::udp_port());
 
     if (!opened)
     {
@@ -776,6 +966,8 @@ namespace
             return TcpResultCode::BAD_DESTINATION;
         case network_stack::connect_tcp_result_code::NO_FREE_CONNECTION:
             return TcpResultCode::NO_CONNECTION;
+        case network_stack::connect_tcp_result_code::AMBIGUOUS_LINK:
+            return TcpResultCode::AMBIGUOUS_LINK;
         default:
             return TcpResultCode::NO_ROUTE;
         }
@@ -795,10 +987,17 @@ namespace
     }
 } // namespace
 
-TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, milliseconds timeout)
+TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, milliseconds timeout, minstd::string_view zone)
 {
     const minimaltcpip::stack_time deadline = Deadline(timeout);
-    network_stack::connect_tcp_result started = stack->interfaces().connect_tcp(remote, {});
+    const GroupResult group = Interfaces(zone);
+
+    if (!group)
+    {
+        return minstd::unexpected(TcpResultCode::NO_ROUTE);
+    }
+
+    network_stack::connect_tcp_result started = group->connect_tcp(remote, {});
 
     if (!started)
     {
@@ -823,6 +1022,31 @@ TcpStream::ConnectResult TcpStream::Connect(const tcp_endpoint &remote, millisec
     }
 
     return minstd::move(stream);
+}
+
+TcpStream::ConnectResult TcpStream::Connect(minstd::string_view name, tcp_port port, milliseconds timeout)
+{
+    const minimaltcpip::stack_time deadline = Deadline(timeout);
+    const ResolveResult resolved = Resolve(name, timeout);
+
+    if (!resolved || resolved->addresses_.empty())
+    {
+        return minstd::unexpected(TcpResultCode::NOT_RESOLVED);
+    }
+
+    const size_t last = resolved->addresses_.size() - 1;
+
+    for (size_t i = 0; i < last; i++)
+    {
+        ConnectResult connected = Connect({.ip_address_ = resolved->addresses_[i], .port_ = port}, Remaining(deadline) / (last + 1 - i));
+
+        if (connected)
+        {
+            return connected;
+        }
+    }
+
+    return Connect({.ip_address_ = resolved->addresses_[last], .port_ = port}, Remaining(deadline));
 }
 
 TcpStream::~TcpStream()
@@ -931,75 +1155,93 @@ tcp_status TcpStream::Status() const
     return connection_.status();
 }
 
-TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout, minstd::pmr::memory_resource &resource)
+namespace
 {
-    void *const memory = resource.allocate(sizeof(TcpReply), alignof(TcpReply));
+    //  Sends on a stream 'connect' makes, finishes, and reads until the peer finishes too.
 
-    if (memory == nullptr)
+    template <typename Connect>
+    TcpReplyResult Exchange(Connect &&connect, byte_view request, milliseconds timeout, minstd::pmr::memory_resource &resource)
     {
-        return minstd::unexpected(TcpResultCode::NO_MEMORY);
-    }
+        void *const memory = resource.allocate(sizeof(TcpReply), alignof(TcpReply));
 
-    minstd::unique_ptr<TcpReply> reply(new (memory) TcpReply(), resource);
-
-    const minimaltcpip::stack_time deadline = Deadline(timeout);
-    TcpStream::ConnectResult stream = TcpStream::Connect(remote, timeout);
-
-    if (!stream)
-    {
-        return minstd::unexpected(stream.result_code());
-    }
-
-    const TcpStream::SendResult sent = stream->Send(request, Remaining(deadline));
-
-    if (!sent)
-    {
-        return minstd::unexpected(sent.result_code());
-    }
-
-    if (*sent < request.length())
-    {
-        return minstd::unexpected(TcpResultCode::TIMED_OUT);
-    }
-
-    const TcpResultCode shut = stream->Shutdown();
-
-    if (shut != TcpResultCode::SUCCESS)
-    {
-        return minstd::unexpected(shut);
-    }
-
-    for (;;)
-    {
-        const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline));
-
-        if (!received)
+        if (memory == nullptr)
         {
-            if (received.result_code() != TcpResultCode::ENDED)
-            {
-                return minstd::unexpected(received.result_code());
-            }
-
-            break;
+            return minstd::unexpected(TcpResultCode::NO_MEMORY);
         }
 
-        reply->append(*received);
+        minstd::unique_ptr<TcpReply> reply(new (memory) TcpReply(), resource);
+
+        const minimaltcpip::stack_time deadline = Deadline(timeout);
+        TcpStream::ConnectResult stream = connect(timeout);
+
+        if (!stream)
+        {
+            return minstd::unexpected(stream.result_code());
+        }
+
+        const TcpStream::SendResult sent = stream->Send(request, Remaining(deadline));
+
+        if (!sent)
+        {
+            return minstd::unexpected(sent.result_code());
+        }
+
+        if (*sent < request.length())
+        {
+            return minstd::unexpected(TcpResultCode::TIMED_OUT);
+        }
+
+        const TcpResultCode shut = stream->Shutdown();
+
+        if (shut != TcpResultCode::SUCCESS)
+        {
+            return minstd::unexpected(shut);
+        }
+
+        for (;;)
+        {
+            const TcpStream::ReceiveResult received = stream->Receive(Remaining(deadline));
+
+            if (!received)
+            {
+                if (received.result_code() != TcpResultCode::ENDED)
+                {
+                    return minstd::unexpected(received.result_code());
+                }
+
+                break;
+            }
+
+            reply->append(*received);
+        }
+
+        const TcpResultCode closed = stream->AwaitClose(Remaining(deadline));
+
+        if (closed != TcpResultCode::SUCCESS)
+        {
+            return minstd::unexpected(closed);
+        }
+
+        return minstd::move(reply);
     }
+} // namespace
 
-    const TcpResultCode closed = stream->AwaitClose(Remaining(deadline));
-
-    if (closed != TcpResultCode::SUCCESS)
-    {
-        return minstd::unexpected(closed);
-    }
-
-    return minstd::move(reply);
+TcpReplyResult TcpExchange(const tcp_endpoint &remote, byte_view request, milliseconds timeout, minstd::pmr::memory_resource &resource, minstd::string_view zone)
+{
+    return Exchange([&](milliseconds within)
+                    { return TcpStream::Connect(remote, within, zone); }, request, timeout, resource);
 }
 
-TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration)
+TcpReplyResult TcpExchange(minstd::string_view name, tcp_port port, byte_view request, milliseconds timeout, minstd::pmr::memory_resource &resource)
+{
+    return Exchange([&](milliseconds within)
+                    { return TcpStream::Connect(name, port, within); }, request, timeout, resource);
+}
+
+TcpTransferResult TcpBlast(const tcp_endpoint &remote, milliseconds duration, minstd::string_view zone)
 {
     TcpTransferResult result = {TcpResultCode::SUCCESS, 0, 0, 0};
-    TcpStream::ConnectResult stream = TcpStream::Connect(remote, BLAST_CONNECT_TIMEOUT);
+    TcpStream::ConnectResult stream = TcpStream::Connect(remote, BLAST_CONNECT_TIMEOUT, zone);
 
     if (!stream)
     {
@@ -1145,6 +1387,10 @@ minstd::string_view ToString(TcpResultCode result)
         return "closed";
     case TcpResultCode::NO_MEMORY:
         return "no memory";
+    case TcpResultCode::AMBIGUOUS_LINK:
+        return "link-local: name the interface, ADDRESS%INTERFACE";
+    case TcpResultCode::NOT_RESOLVED:
+        return "no address for the name";
     }
 
     return "unknown";
@@ -1170,6 +1416,8 @@ minstd::string_view ToString(UdpResultCode result)
         return "unreachable";
     case UdpResultCode::NOT_SENT:
         return "refused by the interface";
+    case UdpResultCode::AMBIGUOUS_LINK:
+        return "link-local: name the interface, ADDRESS%INTERFACE";
     }
 
     return "unknown";
@@ -1214,6 +1462,8 @@ minstd::string_view ToString(NetworkResult result)
         return "no address in use";
     case NetworkResult::NOT_DHCP:
         return "not DHCP";
+    case NetworkResult::MTU_TOO_SMALL:
+        return "MTU below IPv6's 1280";
     }
 
     return "unknown";

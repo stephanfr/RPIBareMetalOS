@@ -312,7 +312,7 @@ void RingNetworkInterface::Trace(bool outbound, const ethernet_frame &frame)
 
     const ethernet_header::parse_result header = ethernet_header::parse(frame);
 
-    if (!header || ((header->ethertype() != ethernet_header::ETHERTYPE_ARP) &&
+    if (!header || ((header->ethertype() != ethernet_header::ETHERTYPE_ARP) && (header->ethertype() != ethernet_header::ETHERTYPE_IPV6) &&
                     ((header->ethertype() != ethernet_header::ETHERTYPE_IPV4) || is_group_address(header->destination()))))
     {
         return;

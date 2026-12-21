@@ -4,7 +4,8 @@
 
 //  The test NIC: serves the test-nic channel's packet rings (packet_ring.h) with no device behind them.  It echoes the
 //      kernel's test frames, plays the host 10.0.2.2 for its IPv4 stack -- with a DHCP server, a DNS server, a UDP
-//      echo, and TCP echo and discard services -- and on request generates frames, pings the kernel, sends it malformed frames or breaks the ring
+//      echo, and TCP echo and discard services -- and the same host and the link's router for its IPv6 stack, with a
+//      DHCPv6 server.  On request it generates frames, pings the kernel, sends it malformed frames or breaks the ring
 //      protocol, so `test net` can check the kernel's side of the rings and its stack, its recovery from a driver
 //      killed mid-burst, and its handling of a hostile one.
 
@@ -16,6 +17,7 @@
 #define ETHERNET_HEADER     14
 #define ETHERTYPE_IPV4      0x0800
 #define ETHERTYPE_ARP       0x0806
+#define ETHERTYPE_IPV6      0x86DD
 #define ARP_SIZE            28
 #define IP_HEADER           20
 #define ICMP_HEADER         8
@@ -65,6 +67,62 @@
 #define TCP_RESEND_US       200000
 #define TCP_MAX_RESENDS     50
 
+#define IPV6_HEADER         40
+#define IPV6_ADDRESS        16
+#define IPV6_HOP_BY_HOP     0
+#define IP_PROTOCOL_ICMPV6  58
+#define ICMPV6_UNREACHABLE  1
+#define ICMPV6_CODE_ADDRESS 3
+#define ICMPV6_ECHO_REQUEST 128
+#define ICMPV6_ECHO_REPLY   129
+#define ICMPV6_MLD_REPORT   131
+#define ICMPV6_MLD_DONE     132
+#define ICMPV6_MLD2_REPORT  143
+#define ICMPV6_ROUTER_SOLICITATION      133
+#define ICMPV6_ROUTER_ADVERTISEMENT     134
+#define ICMPV6_NEIGHBOUR_SOLICITATION   135
+#define ICMPV6_NEIGHBOUR_ADVERTISEMENT  136
+#define ND_HOP_LIMIT        255
+#define ND_OPTION_SOURCE    1
+#define ND_OPTION_TARGET    2
+#define ND_OPTION_PREFIX    3
+#define ND_OPTION_DNS       25      /* RFC 8106 */
+#define ROUTER_LIFETIME     1800
+#define PREFIX_VALID        86400
+#define PREFIX_PREFERRED    14400
+
+#define DHCPV6_CLIENT_PORT  546
+#define DHCPV6_SERVER_PORT  547
+#define DHCPV6_SOLICIT      1
+#define DHCPV6_ADVERTISE    2
+#define DHCPV6_REQUEST      3
+#define DHCPV6_CONFIRM      4
+#define DHCPV6_RENEW        5
+#define DHCPV6_REBIND       6
+#define DHCPV6_REPLY        7
+#define DHCPV6_RELEASE      8
+#define DHCPV6_DECLINE      9
+#define DHCPV6_INFORMATION_REQUEST 11
+#define DHCPV6_CLIENT_ID    1
+#define DHCPV6_SERVER_ID    2
+#define DHCPV6_IA_NA        3
+#define DHCPV6_IA_ADDRESS   5
+#define DHCPV6_PREFERENCE   7
+#define DHCPV6_STATUS       13
+#define DHCPV6_DNS_SERVERS  23
+#define DHCPV6_MAX_DUID     130
+#define DHCPV6_MAX_MESSAGE  512
+
+//  Where the peer sends: the kernel's MAC, the family, and the two addresses, an IPv4 one in the first four bytes.
+
+typedef struct IpPath
+{
+    uint8_t mac[PACKET_RING_MAC_LENGTH];
+    uint32_t ipv6;
+    uint8_t ours[IPV6_ADDRESS];
+    uint8_t kernels[IPV6_ADDRESS];
+} IpPath;
+
 typedef enum TcpState
 {
     TCP_FREE = 0,
@@ -75,8 +133,7 @@ typedef enum TcpState
 
 typedef struct TcpEnds
 {
-    uint8_t mac[PACKET_RING_MAC_LENGTH];        /* the kernel's */
-    uint32_t address;
+    IpPath path;
     uint32_t port;
     uint32_t service;                           /* ours */
 } TcpEnds;
@@ -135,6 +192,12 @@ typedef struct TestNic
     uint32_t tcp_drop_remaining;
     uint32_t tcp_initial_sequence;
     uint64_t tcp_zero_window_until;             /* 0 when the window isn't held closed */
+    uint32_t tcp6_refuse_remaining;
+    uint32_t advertise_flags;
+    uint32_t ping6_pending;
+    uint32_t ping6_count;
+    uint8_t ping6_target[IPV6_ADDRESS];
+    uint32_t lease6_seconds;
     TcpPeer tcp[TEST_NIC_TCP_CONNECTIONS];
     TestNicReply counters;
 } TestNic;
@@ -145,6 +208,10 @@ static const uint8_t NIC_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 
 static const uint8_t PEER_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 0x00, 0x02};
 static const uint8_t ROUTER_MAC[PACKET_RING_MAC_LENGTH] = {0x02, 0x54, 0x4E, 0x00, 0x00, 0x03};
 static const uint8_t BROADCAST_MAC[PACKET_RING_MAC_LENGTH] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+static const uint8_t ALL_NODES[IPV6_ADDRESS] = {0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+static const uint8_t UNSPECIFIED[IPV6_ADDRESS] = {0};
+static const uint8_t SERVER_DUID[10] = {0x00, 0x03, 0x00, 0x01, 0x02, 0x54, 0x4E, 0x00, 0x00, 0x02};  /* DUID-LL of PEER_MAC */
 
 static void Copy(uint8_t *to, const volatile uint8_t *from, uint32_t length)
 {
@@ -184,6 +251,82 @@ static void Store32(uint8_t *at, uint32_t value)
     at[1] = (uint8_t)(value >> 16);
     at[2] = (uint8_t)(value >> 8);
     at[3] = (uint8_t)value;
+}
+
+static void Store64(uint8_t *at, uint64_t value)
+{
+    Store32(at, (uint32_t)(value >> 32));
+    Store32(at + 4, (uint32_t)value);
+}
+
+static int Same(const uint8_t *first, const uint8_t *second, uint32_t length)
+{
+    for (uint32_t i = 0; i < length; i++)
+    {
+        if (first[i] != second[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static void Ipv6Address(uint8_t *at, uint64_t prefix, uint64_t identifier)
+{
+    Store64(at, prefix);
+    Store64(at + 8, identifier);
+}
+
+static int InPrefix(const uint8_t *address, uint64_t prefix)
+{
+    uint8_t bytes[8];
+
+    Store64(bytes, prefix);
+
+    return Same(address, bytes, sizeof(bytes));
+}
+
+static int IsLinkLocal(const uint8_t *address)
+{
+    return (address[0] == 0xFE) && ((address[1] & 0xC0) == 0x80);
+}
+
+static int IsPeerIpv6(const uint8_t *address)
+{
+    uint8_t peer[IPV6_ADDRESS];
+
+    Ipv6Address(peer, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+
+    if (Same(address, peer, IPV6_ADDRESS))
+    {
+        return 1;
+    }
+
+    Ipv6Address(peer, 0xFE80000000000000ULL, TEST_NIC_IPV6_PEER_LINK_LOCAL);
+
+    return Same(address, peer, IPV6_ADDRESS);
+}
+
+//  The peer's address to send to 'destination' from: link-local to link-local, else its global one.
+
+static void PeerSource(uint8_t *at, const uint8_t *destination)
+{
+    if (IsLinkLocal(destination) || (destination[0] == 0xFF))
+    {
+        Ipv6Address(at, 0xFE80000000000000ULL, TEST_NIC_IPV6_PEER_LINK_LOCAL);
+    }
+    else
+    {
+        Ipv6Address(at, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+    }
+}
+
+static void MulticastMac(uint8_t *mac, const uint8_t *address)
+{
+    mac[0] = 0x33;
+    mac[1] = 0x33;
+    Copy(mac + 2, address + 12, 4);
 }
 
 static uint32_t Sum(uint32_t sum, const uint8_t *data, uint32_t length)
@@ -233,6 +376,48 @@ static uint32_t TransportChecksum(uint32_t protocol, uint32_t source, uint32_t d
     Store16(pseudo + 10, length);
 
     return Fold(Sum(Sum(0, pseudo, sizeof(pseudo)), transport, length));
+}
+
+static uint32_t Ipv6Checksum(const uint8_t *source, const uint8_t *destination, uint32_t protocol, const uint8_t *data, uint32_t length)
+{
+    uint8_t pseudo[8];
+
+    Store32(pseudo, length);
+    Store32(pseudo + 4, protocol);
+
+    return Fold(Sum(Sum(Sum(Sum(0, source, IPV6_ADDRESS), destination, IPV6_ADDRESS), pseudo, sizeof(pseudo)), data, length));
+}
+
+static void Ipv4Path(IpPath *path, const uint8_t *mac, uint32_t kernel)
+{
+    Zero((uint8_t *)path, sizeof(*path));
+    Copy(path->mac, mac, PACKET_RING_MAC_LENGTH);
+    Store32(path->ours, TEST_NIC_PEER_ADDRESS);
+    Store32(path->kernels, kernel);
+}
+
+static void Ipv6Path(IpPath *path, const uint8_t *mac, const uint8_t *ours, const uint8_t *kernels)
+{
+    Copy(path->mac, mac, PACKET_RING_MAC_LENGTH);
+    path->ipv6 = 1;
+    Copy(path->ours, ours, IPV6_ADDRESS);
+    Copy(path->kernels, kernels, IPV6_ADDRESS);
+}
+
+static int SamePath(const IpPath *first, const IpPath *second)
+{
+    return (first->ipv6 == second->ipv6) && Same(first->kernels, second->kernels, IPV6_ADDRESS) && Same(first->ours, second->ours, IPV6_ADDRESS);
+}
+
+static uint32_t IpHeaderLength(const IpPath *path)
+{
+    return path->ipv6 ? IPV6_HEADER : IP_HEADER;
+}
+
+static uint32_t PathChecksum(const IpPath *path, uint32_t protocol, const uint8_t *data, uint32_t length)
+{
+    return path->ipv6 ? Ipv6Checksum(path->ours, path->kernels, protocol, data, length)
+                      : TransportChecksum(protocol, Load32(path->ours), Load32(path->kernels), data, length);
 }
 
 static uint64_t NowUs(void)
@@ -321,6 +506,43 @@ static void IPHeader(TestNic *nic, uint8_t *ip, uint32_t protocol, uint32_t sour
     Store32(ip + 12, source);
     Store32(ip + 16, destination);
     Store16(ip + 10, Checksum(ip, IP_HEADER));
+}
+
+static void Ipv6Header(uint8_t *ip, uint32_t next_header, uint32_t hop_limit, const uint8_t *source, const uint8_t *destination, uint32_t payload_length)
+{
+    Store32(ip, 0x60000000U);
+    Store16(ip + 4, payload_length);
+    ip[6] = (uint8_t)next_header;
+    ip[7] = (uint8_t)hop_limit;
+    Copy(ip + 8, source, IPV6_ADDRESS);
+    Copy(ip + 24, destination, IPV6_ADDRESS);
+}
+
+//  The Ethernet and IP headers before the 'payload_length' bytes already at frame + ETHERNET_HEADER +
+//      IpHeaderLength(path): the frame's length, padded to 60.
+
+static uint32_t PathFrame(TestNic *nic, uint8_t *frame, const IpPath *path, uint32_t protocol, uint32_t payload_length)
+{
+    uint32_t length = ETHERNET_HEADER + IpHeaderLength(path) + payload_length;
+
+    EthernetHeader(frame, path->mac, PEER_MAC, path->ipv6 ? ETHERTYPE_IPV6 : ETHERTYPE_IPV4);
+
+    if (path->ipv6)
+    {
+        Ipv6Header(frame + ETHERNET_HEADER, protocol, 64, path->ours, path->kernels, payload_length);
+    }
+    else
+    {
+        IPHeader(nic, frame + ETHERNET_HEADER, protocol, Load32(path->ours), Load32(path->kernels), payload_length);
+    }
+
+    if (length < 60)
+    {
+        Zero(frame + length, 60 - length);
+        length = 60;
+    }
+
+    return length;
 }
 
 static uint32_t ArpFrame(uint8_t *frame, uint32_t operation, const uint8_t *destination, const uint8_t *target_mac, uint32_t target)
@@ -543,34 +765,33 @@ static void DeliverFragment(TestNic *nic, const uint8_t *whole, uint32_t offset,
     PublishReceived(nic);
 }
 
-//  A datagram from the peer to the kernel at 'destination_mac'.
+//  A datagram from the peer to the kernel.  FRAGMENT splits only IPv4's.
 
-static void SendUdp(TestNic *nic, const uint8_t *destination_mac, uint32_t destination, uint32_t source_port, uint32_t destination_port,
-                    const uint8_t *payload, uint32_t payload_length)
+static void SendUdp(TestNic *nic, const IpPath *path, uint32_t source_port, uint32_t destination_port, const uint8_t *payload,
+                    uint32_t payload_length)
 {
     uint8_t frame[PACKET_RING_MAX_FRAME];
-    uint8_t *udp = frame + ETHERNET_HEADER + IP_HEADER;
+    uint8_t *udp = frame + ETHERNET_HEADER + IpHeaderLength(path);
     const uint32_t udp_length = UDP_HEADER + payload_length;
-    uint32_t length = ETHERNET_HEADER + IP_HEADER + udp_length;
 
-    if (length > PACKET_RING_MAX_FRAME)
+    if (ETHERNET_HEADER + IpHeaderLength(path) + udp_length > PACKET_RING_MAX_FRAME)
     {
         return;
     }
 
-    EthernetHeader(frame, destination_mac, PEER_MAC, ETHERTYPE_IPV4);
     Store16(udp, source_port);
     Store16(udp + 2, destination_port);
     Store16(udp + 4, udp_length);
     Store16(udp + 6, 0);
     Copy(udp + UDP_HEADER, payload, payload_length);
 
-    const uint32_t checksum = TransportChecksum(IP_PROTOCOL_UDP, TEST_NIC_PEER_ADDRESS, destination, udp, udp_length);
+    const uint32_t checksum = PathChecksum(path, IP_PROTOCOL_UDP, udp, udp_length);
 
     Store16(udp + 6, (checksum == 0) ? 0xFFFF : checksum);
-    IPHeader(nic, frame + ETHERNET_HEADER, IP_PROTOCOL_UDP, TEST_NIC_PEER_ADDRESS, destination, udp_length);
 
-    if ((nic->fragment_remaining > 0) && (udp_length > 16))
+    const uint32_t length = PathFrame(nic, frame, path, IP_PROTOCOL_UDP, udp_length);
+
+    if (!path->ipv6 && (nic->fragment_remaining > 0) && (udp_length > 16))
     {
         const uint32_t first = (udp_length / 2) & ~7U;
 
@@ -580,13 +801,16 @@ static void SendUdp(TestNic *nic, const uint8_t *destination_mac, uint32_t desti
         return;
     }
 
-    if (length < 60)
-    {
-        Zero(frame + length, 60 - length);
-        length = 60;
-    }
-
     Deliver(nic, frame, length);
+}
+
+static void SendUdp4(TestNic *nic, const uint8_t *destination_mac, uint32_t destination, uint32_t source_port, uint32_t destination_port,
+                     const uint8_t *payload, uint32_t payload_length)
+{
+    IpPath path;
+
+    Ipv4Path(&path, destination_mac, destination);
+    SendUdp(nic, &path, source_port, destination_port, payload, payload_length);
 }
 
 static uint32_t PutOption(uint8_t *at, uint32_t code, uint32_t value, uint32_t length)
@@ -730,8 +954,8 @@ static void Dhcp(TestNic *nic, const uint8_t *frame, const uint8_t *message, uin
 
     const int broadcast = (reply_type == DHCP_NAK) || (client_address == 0) || ((Load16(message + 10) & DHCP_FLAG_BROADCAST) != 0);
 
-    SendUdp(nic, broadcast ? BROADCAST_MAC : message + 28, broadcast ? BROADCAST_ADDRESS : client_address, DHCP_SERVER_PORT,
-            DHCP_CLIENT_PORT, reply, sizeof(reply));
+    SendUdp4(nic, broadcast ? BROADCAST_MAC : message + 28, broadcast ? BROADCAST_ADDRESS : client_address, DHCP_SERVER_PORT,
+             DHCP_CLIENT_PORT, reply, sizeof(reply));
 }
 
 static uint8_t Lower(uint8_t c)
@@ -784,9 +1008,9 @@ static int IsOurName(const uint8_t *name, uint32_t available, uint32_t *length)
     }
 }
 
-//  An A record for TEST_NIC_DNS_NAME; a name error for anything else.
+//  An A or AAAA record for TEST_NIC_DNS_NAME, none for another type of it, and a name error for anything else.
 
-static void Dns(TestNic *nic, const uint8_t *frame, uint32_t source, uint32_t port, const uint8_t *query, uint32_t length)
+static void Dns(TestNic *nic, const IpPath *path, uint32_t port, const uint8_t *query, uint32_t length)
 {
     uint8_t response[DNS_MAX_MESSAGE];
     uint32_t name_length = 0;
@@ -806,11 +1030,12 @@ static void Dns(TestNic *nic, const uint8_t *frame, uint32_t source, uint32_t po
         return;
     }
 
-    const int answer = ours && (Load16(query + DNS_HEADER + name_length) == 1) && (Load16(query + DNS_HEADER + name_length + 2) == 1);
+    const uint32_t type = Load16(query + DNS_HEADER + name_length);
+    const int answer = ours && ((type == 1) || (type == 28)) && (Load16(query + DNS_HEADER + name_length + 2) == 1);
     uint32_t size = question;
 
     Copy(response, query, question);
-    Store16(response + 2, 0x8180 | (answer ? 0 : 3));   /* response, recursion desired and available; name error */
+    Store16(response + 2, 0x8180 | (ours ? 0 : 3));     /* response, recursion desired and available; name error */
     Store16(response + 6, answer ? 1 : 0);
     Store16(response + 8, 0);
     Store16(response + 10, 0);
@@ -820,15 +1045,25 @@ static void Dns(TestNic *nic, const uint8_t *frame, uint32_t source, uint32_t po
         uint8_t *record = response + question;
 
         Store16(record, 0xC000 | DNS_HEADER);           /* the question's name */
-        Store16(record + 2, 1);
+        Store16(record + 2, type);
         Store16(record + 4, 1);
         Store32(record + 6, TEST_NIC_DNS_TTL);
-        Store16(record + 10, 4);
-        Store32(record + 12, TEST_NIC_PEER_ADDRESS);
-        size += 16;
+
+        if (type == 1)
+        {
+            Store16(record + 10, 4);
+            Store32(record + 12, TEST_NIC_PEER_ADDRESS);
+            size += 16;
+        }
+        else
+        {
+            Store16(record + 10, IPV6_ADDRESS);
+            Ipv6Address(record + 12, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+            size += 12 + IPV6_ADDRESS;
+        }
     }
 
-    SendUdp(nic, frame + PACKET_RING_MAC_LENGTH, source, DNS_PORT, port, response, size);
+    SendUdp(nic, path, DNS_PORT, port, response, size);
     nic->counters.dns_answered++;
 }
 
@@ -886,11 +1121,14 @@ static void HandleUdp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     }
     else if ((destination == TEST_NIC_PEER_ADDRESS) && (destination_port == DNS_PORT))
     {
-        Dns(nic, frame, source, source_port, payload, payload_length);
+        IpPath path;
+
+        Ipv4Path(&path, frame + PACKET_RING_MAC_LENGTH, source);
+        Dns(nic, &path, source_port, payload, payload_length);
     }
     else if ((destination == TEST_NIC_PEER_ADDRESS) && (destination_port == TEST_NIC_ECHO_PORT))
     {
-        SendUdp(nic, frame + PACKET_RING_MAC_LENGTH, source, TEST_NIC_ECHO_PORT, source_port, payload, payload_length);
+        SendUdp4(nic, frame + PACKET_RING_MAC_LENGTH, source, TEST_NIC_ECHO_PORT, source_port, payload, payload_length);
         nic->counters.udp_echoed++;
     }
     else
@@ -910,12 +1148,10 @@ static int SequenceBefore(uint32_t first, uint32_t second)
 static void SendTcp(TestNic *nic, const TcpEnds *ends, const TcpSegment *segment)
 {
     uint8_t frame[PACKET_RING_MAX_FRAME];
-    uint8_t *tcp = frame + ETHERNET_HEADER + IP_HEADER;
+    uint8_t *tcp = frame + ETHERNET_HEADER + IpHeaderLength(&ends->path);
     const uint32_t header = TCP_HEADER + (((segment->flags & TCP_SYN) != 0) ? 4 : 0);
     const uint32_t tcp_length = header + segment->length;
-    uint32_t length = ETHERNET_HEADER + IP_HEADER + tcp_length;
 
-    EthernetHeader(frame, ends->mac, PEER_MAC, ETHERTYPE_IPV4);
     Store16(tcp, ends->service);
     Store16(tcp + 2, ends->port);
     Store32(tcp + 4, segment->sequence);
@@ -929,20 +1165,12 @@ static void SendTcp(TestNic *nic, const TcpEnds *ends, const TcpSegment *segment
     {
         tcp[TCP_HEADER] = 2;
         tcp[TCP_HEADER + 1] = 4;
-        Store16(tcp + TCP_HEADER + 2, TCP_MSS);
+        Store16(tcp + TCP_HEADER + 2, TCP_MSS + IP_HEADER - IpHeaderLength(&ends->path));
     }
 
     Copy(tcp + header, segment->payload, segment->length);
-    Store16(tcp + 16, TransportChecksum(IP_PROTOCOL_TCP, TEST_NIC_PEER_ADDRESS, ends->address, tcp, tcp_length));
-    IPHeader(nic, frame + ETHERNET_HEADER, IP_PROTOCOL_TCP, TEST_NIC_PEER_ADDRESS, ends->address, tcp_length);
-
-    if (length < 60)
-    {
-        Zero(frame + length, 60 - length);
-        length = 60;
-    }
-
-    Deliver(nic, frame, length);
+    Store16(tcp + 16, PathChecksum(&ends->path, IP_PROTOCOL_TCP, tcp, tcp_length));
+    Deliver(nic, frame, PathFrame(nic, frame, &ends->path, IP_PROTOCOL_TCP, tcp_length));
 }
 
 static uint32_t TcpWindow(const TestNic *nic, const TcpPeer *peer)
@@ -1094,7 +1322,7 @@ static TcpPeer *FindPeer(TestNic *nic, const TcpEnds *ends)
     {
         TcpPeer *peer = &nic->tcp[i];
 
-        if ((peer->state != TCP_FREE) && (peer->ends.address == ends->address) && (peer->ends.port == ends->port) &&
+        if ((peer->state != TCP_FREE) && SamePath(&peer->ends.path, &ends->path) && (peer->ends.port == ends->port) &&
             (peer->ends.service == ends->service))
         {
             return peer;
@@ -1172,6 +1400,7 @@ static void TcpAcknowledged(TestNic *nic, TcpPeer *peer, uint32_t acknowledgment
         peer->state = TCP_ESTABLISHED;
         peer->snd_una = acknowledgment;
         nic->counters.tcp_accepted++;
+        nic->counters.tcp6_accepted += peer->ends.path.ipv6;
     }
     else if (acknowledgment - peer->snd_una > peer->length)
     {
@@ -1270,18 +1499,10 @@ static void TcpReceive(TestNic *nic, TcpPeer *peer, uint32_t sequence, uint32_t 
     }
 }
 
-static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32_t source, uint32_t destination)
+//  A segment that came on 'path', its checksum right.
+
+static void HandleTcpSegment(TestNic *nic, const IpPath *path, const uint8_t *tcp, uint32_t tcp_length)
 {
-    const uint8_t *tcp = frame + ETHERNET_HEADER + IP_HEADER;
-    const uint32_t tcp_length = total - IP_HEADER;
-
-    if ((destination != TEST_NIC_PEER_ADDRESS) || (tcp_length < TCP_HEADER) ||
-        (TransportChecksum(IP_PROTOCOL_TCP, source, destination, tcp, tcp_length) != 0))
-    {
-        nic->counters.frames_ignored++;
-        return;
-    }
-
     const uint32_t header = (uint32_t)(tcp[12] >> 4) * 4;
 
     if ((header < TCP_HEADER) || (header > tcp_length))
@@ -1292,8 +1513,7 @@ static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
 
     TcpEnds ends;
 
-    Copy(ends.mac, frame + PACKET_RING_MAC_LENGTH, PACKET_RING_MAC_LENGTH);
-    ends.address = source;
+    ends.path = *path;
     ends.port = Load16(tcp);
     ends.service = Load16(tcp + 2);
 
@@ -1314,7 +1534,15 @@ static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
 
     if (peer == 0)
     {
-        if (((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) && ((ends.service == TEST_NIC_TCP_ECHO_PORT) || (ends.service == TEST_NIC_TCP_DISCARD_PORT)))
+        const int served = ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) &&
+                           ((ends.service == TEST_NIC_TCP_ECHO_PORT) || (ends.service == TEST_NIC_TCP_DISCARD_PORT));
+
+        if (served && path->ipv6 && (nic->tcp6_refuse_remaining > 0))
+        {
+            nic->tcp6_refuse_remaining--;
+            TcpRefuse(nic, &ends, sequence, acknowledgment, flags, tcp_length - header);
+        }
+        else if (served)
         {
             TcpAccept(nic, &ends, sequence, window, tcp, header);
         }
@@ -1346,6 +1574,23 @@ static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     {
         TcpReceive(nic, peer, sequence, flags, tcp + header, tcp_length - header);
     }
+}
+
+static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32_t source, uint32_t destination)
+{
+    const uint8_t *tcp = frame + ETHERNET_HEADER + IP_HEADER;
+    const uint32_t tcp_length = total - IP_HEADER;
+    IpPath path;
+
+    if ((destination != TEST_NIC_PEER_ADDRESS) || (tcp_length < TCP_HEADER) ||
+        (TransportChecksum(IP_PROTOCOL_TCP, source, destination, tcp, tcp_length) != 0))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    Ipv4Path(&path, frame + PACKET_RING_MAC_LENGTH, source);
+    HandleTcpSegment(nic, &path, tcp, tcp_length);
 }
 
 //  Resets each connection, at the sequence number the kernel expects next if everything it was sent arrived.
@@ -1477,6 +1722,465 @@ static void HandleIPv4(TestNic *nic, const uint8_t *frame, uint32_t length)
     }
 }
 
+//  IPv6.  ICMPv6 from the peer: the message is already at frame + ETHERNET_HEADER + IPV6_HEADER, its checksum not yet
+//      filled in.
+
+static void SendIcmpv6(TestNic *nic, uint8_t *frame, const uint8_t *mac, const uint8_t *source, const uint8_t *destination, uint32_t hop_limit,
+                       uint32_t icmp_length)
+{
+    uint8_t *icmp = frame + ETHERNET_HEADER + IPV6_HEADER;
+
+    Store16(icmp + 2, 0);
+    Store16(icmp + 2, Ipv6Checksum(source, destination, IP_PROTOCOL_ICMPV6, icmp, icmp_length));
+    EthernetHeader(frame, mac, PEER_MAC, ETHERTYPE_IPV6);
+    Ipv6Header(frame + ETHERNET_HEADER, IP_PROTOCOL_ICMPV6, hop_limit, source, destination, icmp_length);
+    Deliver(nic, frame, ETHERNET_HEADER + IPV6_HEADER + icmp_length);
+}
+
+//  To every node: the prefix, with A unless NO_SLAAC, the peer as DNS server, and the M and O flags asked for.
+
+static void SendAdvertisement(TestNic *nic)
+{
+    uint8_t frame[160];
+    uint8_t *icmp = frame + ETHERNET_HEADER + IPV6_HEADER;
+    uint8_t *option = icmp + 16;
+    uint8_t source[IPV6_ADDRESS];
+    uint8_t mac[PACKET_RING_MAC_LENGTH];
+
+    Zero(icmp, 80);
+    icmp[0] = ICMPV6_ROUTER_ADVERTISEMENT;
+    icmp[4] = 64;
+    icmp[5] = (uint8_t)((((nic->advertise_flags & TEST_NIC_ADVERTISE_MANAGED) != 0) ? 0x80 : 0) |
+                        (((nic->advertise_flags & TEST_NIC_ADVERTISE_OTHER) != 0) ? 0x40 : 0));
+    Store16(icmp + 6, ROUTER_LIFETIME);
+
+    option[0] = ND_OPTION_SOURCE;
+    option[1] = 1;
+    Copy(option + 2, PEER_MAC, PACKET_RING_MAC_LENGTH);
+    option += 8;
+
+    option[0] = ND_OPTION_PREFIX;
+    option[1] = 4;
+    option[2] = 64;
+    option[3] = (uint8_t)(0x80 | (((nic->advertise_flags & TEST_NIC_ADVERTISE_NO_SLAAC) != 0) ? 0 : 0x40));
+    Store32(option + 4, PREFIX_VALID);
+    Store32(option + 8, PREFIX_PREFERRED);
+    Store64(option + 16, TEST_NIC_IPV6_PREFIX);
+    option += 32;
+
+    option[0] = ND_OPTION_DNS;
+    option[1] = 3;
+    Store32(option + 4, ROUTER_LIFETIME);
+    Ipv6Address(option + 8, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+
+    PeerSource(source, ALL_NODES);
+    MulticastMac(mac, ALL_NODES);
+    SendIcmpv6(nic, frame, mac, source, ALL_NODES, ND_HOP_LIMIT, 80);
+    nic->counters.router_advertisements++;
+}
+
+//  For a solicitation of the peer's 'target': to its sender, or to every node for one checking its own address.
+
+static void SendNeighbourAdvertisement(TestNic *nic, const uint8_t *mac, const uint8_t *destination, const uint8_t *target)
+{
+    uint8_t frame[128];
+    uint8_t *icmp = frame + ETHERNET_HEADER + IPV6_HEADER;
+    uint8_t all_nodes_mac[PACKET_RING_MAC_LENGTH];
+    const int checking = Same(destination, UNSPECIFIED, IPV6_ADDRESS);
+
+    Zero(icmp, 32);
+    icmp[0] = ICMPV6_NEIGHBOUR_ADVERTISEMENT;
+    icmp[4] = checking ? 0xA0 : 0xE0;           /* router, solicited unless it was a check, override */
+    Copy(icmp + 8, target, IPV6_ADDRESS);
+    icmp[24] = ND_OPTION_TARGET;
+    icmp[25] = 1;
+    Copy(icmp + 26, PEER_MAC, PACKET_RING_MAC_LENGTH);
+
+    MulticastMac(all_nodes_mac, ALL_NODES);
+    SendIcmpv6(nic, frame, checking ? all_nodes_mac : mac, target, checking ? ALL_NODES : destination, ND_HOP_LIMIT, 32);
+    nic->counters.neighbour_advertisements++;
+}
+
+static void SendNeighbourSolicitation(TestNic *nic, const uint8_t *target)
+{
+    uint8_t frame[128];
+    uint8_t *icmp = frame + ETHERNET_HEADER + IPV6_HEADER;
+    uint8_t group[IPV6_ADDRESS] = {0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xFF, 0, 0, 0};
+    uint8_t source[IPV6_ADDRESS];
+    uint8_t mac[PACKET_RING_MAC_LENGTH];
+
+    Copy(group + 13, target + 13, 3);
+    Zero(icmp, 32);
+    icmp[0] = ICMPV6_NEIGHBOUR_SOLICITATION;
+    Copy(icmp + 8, target, IPV6_ADDRESS);
+    icmp[24] = ND_OPTION_SOURCE;
+    icmp[25] = 1;
+    Copy(icmp + 26, PEER_MAC, PACKET_RING_MAC_LENGTH);
+
+    PeerSource(source, target);
+    MulticastMac(mac, group);
+    SendIcmpv6(nic, frame, mac, source, group, ND_HOP_LIMIT, 32);
+}
+
+static void SendPings6(TestNic *nic)
+{
+    uint8_t frame[160];
+    uint8_t *icmp = frame + ETHERNET_HEADER + IPV6_HEADER;
+    uint8_t source[IPV6_ADDRESS];
+
+    PeerSource(source, nic->ping6_target);
+
+    for (uint32_t sequence = 1; sequence <= nic->ping6_count; sequence++)
+    {
+        icmp[0] = ICMPV6_ECHO_REQUEST;
+        icmp[1] = 0;
+        Store16(icmp + 4, TEST_NIC_PING_IDENTIFIER);
+        Store16(icmp + 6, sequence);
+
+        for (uint32_t i = 0; i < PING_PAYLOAD; i++)
+        {
+            icmp[ICMP_HEADER + i] = (uint8_t)(0x40 + i);
+        }
+
+        SendIcmpv6(nic, frame, NIC_MAC, source, nic->ping6_target, 64, ICMP_HEADER + PING_PAYLOAD);
+    }
+
+    nic->ping6_pending = 0;
+}
+
+//  An echo request the kernel sent: answered as the host it was for, or with address unreachable from the router.
+
+static void AnswerEcho6(TestNic *nic, const uint8_t *frame, const uint8_t *source, const uint8_t *destination, const uint8_t *request,
+                        uint32_t length)
+{
+    uint8_t answer[PACKET_RING_MAX_FRAME];
+    uint8_t *icmp = answer + ETHERNET_HEADER + IPV6_HEADER;
+    uint8_t from[IPV6_ADDRESS];
+
+    if (InPrefix(destination, TEST_NIC_IPV6_UNREACHABLE_PREFIX))
+    {
+        const uint32_t quoted = IPV6_HEADER + length;
+
+        Zero(icmp, ICMP_HEADER);
+        icmp[0] = ICMPV6_UNREACHABLE;
+        icmp[1] = ICMPV6_CODE_ADDRESS;
+        Copy(icmp + ICMP_HEADER, frame + ETHERNET_HEADER, quoted);
+        PeerSource(from, source);
+        SendIcmpv6(nic, answer, frame + PACKET_RING_MAC_LENGTH, from, source, 64, ICMP_HEADER + quoted);
+        nic->counters.echoes6_answered++;
+        return;
+    }
+
+    if (!IsPeerIpv6(destination) && (IsLinkLocal(destination) || InPrefix(destination, TEST_NIC_IPV6_PREFIX)))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    Copy(icmp, request, length);
+    icmp[0] = ICMPV6_ECHO_REPLY;
+    SendIcmpv6(nic, answer, frame + PACKET_RING_MAC_LENGTH, destination, source, 64, length);
+    nic->counters.echoes6_answered++;
+}
+
+static void HandleIcmpv6(TestNic *nic, const uint8_t *frame, const uint8_t *source, const uint8_t *destination, uint32_t hop_limit,
+                         const uint8_t *icmp, uint32_t length)
+{
+    if ((length < ICMP_HEADER) || (Ipv6Checksum(source, destination, IP_PROTOCOL_ICMPV6, icmp, length) != 0))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    const int discovery = (hop_limit == ND_HOP_LIMIT) && (icmp[1] == 0);
+
+    if (icmp[0] == ICMPV6_ECHO_REQUEST)
+    {
+        AnswerEcho6(nic, frame, source, destination, icmp, length);
+    }
+    else if ((icmp[0] == ICMPV6_ECHO_REPLY) && (Load16(icmp + 4) == TEST_NIC_PING_IDENTIFIER) && Same(source, nic->ping6_target, IPV6_ADDRESS))
+    {
+        nic->counters.ping6_replies++;
+    }
+    else if ((icmp[0] == ICMPV6_ROUTER_SOLICITATION) && discovery)
+    {
+        nic->counters.router_solicitations++;
+        SendAdvertisement(nic);
+    }
+    else if ((icmp[0] == ICMPV6_NEIGHBOUR_SOLICITATION) && discovery && (length >= 24) && IsPeerIpv6(icmp + 8))
+    {
+        SendNeighbourAdvertisement(nic, frame + PACKET_RING_MAC_LENGTH, source, icmp + 8);
+    }
+    else if ((icmp[0] == ICMPV6_NEIGHBOUR_ADVERTISEMENT) && discovery && (length >= 24) && nic->ping6_pending &&
+             Same(icmp + 8, nic->ping6_target, IPV6_ADDRESS))
+    {
+        SendPings6(nic);
+    }
+    else if ((icmp[0] == ICMPV6_MLD2_REPORT) || (icmp[0] == ICMPV6_MLD_REPORT) || (icmp[0] == ICMPV6_MLD_DONE))
+    {
+        nic->counters.mld_reports++;
+    }
+    else
+    {
+        nic->counters.frames_ignored++;
+    }
+}
+
+static uint32_t PutOption6(uint8_t *at, uint32_t code, const uint8_t *data, uint32_t length)
+{
+    Store16(at, code);
+    Store16(at + 2, length);
+    Copy(at + 4, data, length);
+
+    return 4 + length;
+}
+
+//  The one lease: ADVERTISE for a SOLICIT, a REPLY with it to REQUEST, RENEW and REBIND, and a plain REPLY to the rest.
+
+static void Dhcpv6(TestNic *nic, const IpPath *path, const uint8_t *message, uint32_t length)
+{
+    const uint8_t *client = 0;
+    uint32_t client_length = 0;
+    const uint8_t *server = 0;
+    uint32_t server_length = 0;
+    uint32_t iaid = 0;
+    int asks_address = 0;
+
+    for (uint32_t at = 4; at + 4 <= length;)
+    {
+        const uint32_t code = Load16(message + at);
+        const uint32_t option_length = Load16(message + at + 2);
+
+        if (at + 4 + option_length > length)
+        {
+            nic->counters.frames_ignored++;
+            return;
+        }
+
+        if (code == DHCPV6_CLIENT_ID)
+        {
+            client = message + at + 4;
+            client_length = option_length;
+        }
+        else if (code == DHCPV6_SERVER_ID)
+        {
+            server = message + at + 4;
+            server_length = option_length;
+        }
+        else if ((code == DHCPV6_IA_NA) && (option_length >= 12))
+        {
+            iaid = Load32(message + at + 4);
+            asks_address = 1;
+        }
+
+        at += 4 + option_length;
+    }
+
+    if ((length < 4) || (client == 0) || (client_length > DHCPV6_MAX_DUID) ||
+        ((server != 0) && ((server_length != sizeof(SERVER_DUID)) || !Same(server, SERVER_DUID, sizeof(SERVER_DUID)))))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    const uint32_t type = message[0];
+    int lease = 0;
+    int status = 0;
+
+    switch (type)
+    {
+    case DHCPV6_SOLICIT:
+    case DHCPV6_REQUEST:
+        lease = asks_address;
+        break;
+
+    case DHCPV6_RENEW:
+    case DHCPV6_REBIND:
+        lease = asks_address;
+        nic->counters.dhcpv6_renewals++;
+        break;
+
+    case DHCPV6_RELEASE:
+        nic->counters.dhcpv6_releases++;
+        status = 1;
+        break;
+
+    case DHCPV6_CONFIRM:
+    case DHCPV6_DECLINE:
+        status = 1;
+        break;
+
+    case DHCPV6_INFORMATION_REQUEST:
+        nic->counters.dhcpv6_informations++;
+        break;
+
+    default:
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    uint8_t reply[DHCPV6_MAX_MESSAGE];
+    uint8_t field[40];
+    uint32_t at = 4;
+
+    reply[0] = (type == DHCPV6_SOLICIT) ? DHCPV6_ADVERTISE : DHCPV6_REPLY;
+    Copy(reply + 1, message + 1, 3);
+    at += PutOption6(reply + at, DHCPV6_CLIENT_ID, client, client_length);
+    at += PutOption6(reply + at, DHCPV6_SERVER_ID, SERVER_DUID, sizeof(SERVER_DUID));
+
+    if (lease)
+    {
+        Store32(field, iaid);
+        Store32(field + 4, nic->lease6_seconds / 2);
+        Store32(field + 8, nic->lease6_seconds / 5 * 4);
+        Store16(field + 12, DHCPV6_IA_ADDRESS);
+        Store16(field + 14, 24);
+        Ipv6Address(field + 16, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_LEASE);
+        Store32(field + 32, nic->lease6_seconds);
+        Store32(field + 36, nic->lease6_seconds);
+        at += PutOption6(reply + at, DHCPV6_IA_NA, field, 40);
+    }
+
+    if (type == DHCPV6_SOLICIT)
+    {
+        field[0] = 255;
+        at += PutOption6(reply + at, DHCPV6_PREFERENCE, field, 1);
+    }
+
+    if (status)
+    {
+        Store16(field, 0);
+        at += PutOption6(reply + at, DHCPV6_STATUS, field, 2);
+    }
+    else
+    {
+        Ipv6Address(field, TEST_NIC_IPV6_PREFIX, TEST_NIC_IPV6_PEER);
+        at += PutOption6(reply + at, DHCPV6_DNS_SERVERS, field, IPV6_ADDRESS);
+    }
+
+    SendUdp(nic, path, DHCPV6_SERVER_PORT, DHCPV6_CLIENT_PORT, reply, at);
+
+    if (type == DHCPV6_SOLICIT)
+    {
+        nic->counters.dhcpv6_advertises++;
+    }
+    else
+    {
+        nic->counters.dhcpv6_replies++;
+    }
+}
+
+static void HandleUdp6(TestNic *nic, const uint8_t *frame, const uint8_t *source, const uint8_t *destination, const uint8_t *udp,
+                       uint32_t length)
+{
+    const uint32_t udp_length = (length >= UDP_HEADER) ? Load16(udp + 4) : 0;
+
+    if ((udp_length < UDP_HEADER) || (udp_length > length) || (Ipv6Checksum(source, destination, IP_PROTOCOL_UDP, udp, udp_length) != 0))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    const uint32_t source_port = Load16(udp);
+    const uint32_t destination_port = Load16(udp + 2);
+    const uint8_t *payload = udp + UDP_HEADER;
+    const uint32_t payload_length = udp_length - UDP_HEADER;
+    uint8_t ours[IPV6_ADDRESS];
+    IpPath path;
+
+    PeerSource(ours, source);
+    Ipv6Path(&path, frame + PACKET_RING_MAC_LENGTH, IsPeerIpv6(destination) ? destination : ours, source);
+
+    if ((destination_port == DHCPV6_SERVER_PORT) && (source_port == DHCPV6_CLIENT_PORT))
+    {
+        Dhcpv6(nic, &path, payload, payload_length);
+    }
+    else if (IsPeerIpv6(destination) && (destination_port == DNS_PORT))
+    {
+        Dns(nic, &path, source_port, payload, payload_length);
+    }
+    else if (IsPeerIpv6(destination) && (destination_port == TEST_NIC_ECHO_PORT))
+    {
+        SendUdp(nic, &path, TEST_NIC_ECHO_PORT, source_port, payload, payload_length);
+        nic->counters.udp6_echoed++;
+    }
+    else
+    {
+        nic->counters.frames_ignored++;
+    }
+}
+
+static void HandleTcp6(TestNic *nic, const uint8_t *frame, const uint8_t *source, const uint8_t *destination, const uint8_t *tcp,
+                       uint32_t length)
+{
+    IpPath path;
+
+    if (!IsPeerIpv6(destination) || (length < TCP_HEADER) || (Ipv6Checksum(source, destination, IP_PROTOCOL_TCP, tcp, length) != 0))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    Ipv6Path(&path, frame + PACKET_RING_MAC_LENGTH, destination, source);
+    HandleTcpSegment(nic, &path, tcp, length);
+}
+
+//  One hop-by-hop header is skipped, as MLD's reports carry one.
+
+static void HandleIPv6(TestNic *nic, const uint8_t *frame, uint32_t length)
+{
+    const uint8_t *ip = frame + ETHERNET_HEADER;
+
+    if ((length < ETHERNET_HEADER + IPV6_HEADER) || ((ip[0] >> 4) != 6) || (Load16(ip + 4) > length - ETHERNET_HEADER - IPV6_HEADER))
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    const uint8_t *source = ip + 8;
+    const uint8_t *destination = ip + 24;
+    uint32_t next_header = ip[6];
+    uint32_t offset = IPV6_HEADER;
+    uint32_t end = IPV6_HEADER + Load16(ip + 4);
+
+    if (next_header == IPV6_HOP_BY_HOP)
+    {
+        if (offset + 8 > end)
+        {
+            nic->counters.frames_ignored++;
+            return;
+        }
+
+        next_header = ip[offset];
+        offset += 8 * (ip[offset + 1] + 1);
+    }
+
+    if (offset > end)
+    {
+        nic->counters.frames_ignored++;
+        return;
+    }
+
+    switch (next_header)
+    {
+    case IP_PROTOCOL_ICMPV6:
+        HandleIcmpv6(nic, frame, source, destination, ip[7], ip + offset, end - offset);
+        break;
+
+    case IP_PROTOCOL_UDP:
+        HandleUdp6(nic, frame, source, destination, ip + offset, end - offset);
+        break;
+
+    case IP_PROTOCOL_TCP:
+        HandleTcp6(nic, frame, source, destination, ip + offset, end - offset);
+        break;
+
+    default:
+        nic->counters.frames_ignored++;
+        break;
+    }
+}
+
 static void Echo(TestNic *nic, const uint8_t *frame, uint32_t length)
 {
     if (!ReceiveRingHasRoom(nic))
@@ -1529,6 +2233,10 @@ static void HandleTransmitted(TestNic *nic)
 
             case ETHERTYPE_IPV4:
                 HandleIPv4(nic, frame, length);
+                break;
+
+            case ETHERTYPE_IPV6:
+                HandleIPv6(nic, frame, length);
                 break;
 
             default:
@@ -1758,11 +2466,43 @@ static void Serve(TestNic *nic)
         TcpResetAll(nic);
         break;
 
+    case TEST_NIC_REQUEST_ADVERTISE:
+        nic->advertise_flags = request.count;
+        SendAdvertisement(nic);
+        break;
+
+    case TEST_NIC_REQUEST_PING6:
+        if ((request.count == 0) || (request.count > TEST_NIC_MAX_PINGS))
+        {
+            result = -1;
+            break;
+        }
+
+        Copy(nic->ping6_target, request.address6, IPV6_ADDRESS);
+        nic->ping6_count = request.count;
+        nic->ping6_pending = 1;
+        SendNeighbourSolicitation(nic, nic->ping6_target);
+        break;
+
+    case TEST_NIC_REQUEST_SET_LEASE6:
+        if (request.count == 0)
+        {
+            result = -1;
+            break;
+        }
+
+        nic->lease6_seconds = request.count;
+        break;
+
+    case TEST_NIC_REQUEST_TCP6_REFUSE:
+        nic->tcp6_refuse_remaining = request.count;
+        break;
+
     case TEST_NIC_REQUEST_SEND_UDP:
     {
         const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 
-        SendUdp(nic, NIC_MAC, request.address, TEST_NIC_ECHO_PORT, request.length, payload, sizeof(payload));
+        SendUdp4(nic, NIC_MAC, request.address, TEST_NIC_ECHO_PORT, request.length, payload, sizeof(payload));
         break;
     }
 
@@ -1797,6 +2537,7 @@ int main(unsigned long arg)
 
     nic.page = (uint8_t *)page;
     nic.lease_seconds = TEST_NIC_DEFAULT_LEASE;
+    nic.lease6_seconds = TEST_NIC_DEFAULT_LEASE6;
     nic.data = nic.page + CHANNEL_DATA_OFFSET;
     nic.tx_tail = __atomic_load_n(Index(&nic, PACKET_RING_TX_TAIL_OFFSET), __ATOMIC_ACQUIRE);
     nic.rx_head = __atomic_load_n(Index(&nic, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE);

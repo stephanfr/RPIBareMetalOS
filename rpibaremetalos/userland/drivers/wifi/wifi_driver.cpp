@@ -444,6 +444,11 @@ static int32_t Configure(const WiFiStartRequest *request)
 
     SetUint32("bus:txglom", 0);
 
+    //  Every multicast frame: IPv6 neighbour discovery joins groups the firmware has no list of.  Failure costs only
+    //      IPv6, so it is ignored.
+
+    SetUint32("allmulti", 1);
+
     if (request->mac_valid && (BusSetVariable(&wifi.bus, "cur_etheraddr", request->mac, PACKET_RING_MAC_LENGTH, 0, CONTROL_TIMEOUT_MS) != BUS_OK))
     {
         return Fail(WIFI_CONTROL_FAILED, WIFI_STEP_MAC);
