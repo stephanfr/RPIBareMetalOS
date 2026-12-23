@@ -137,6 +137,10 @@ uint32_t HypervisorPassThrough(HypervisorFrame *frame, uint64_t esr, uint64_t ip
 
 uint64_t HypervisorDeviceTransfer(HypervisorFrame *frame);
 
+//  USB_WINDOW (hypervisor_config.h): the physical RAM the USB controller may DMA to.
+
+uint64_t HypervisorUsbWindow(HypervisorFrame *frame);
+
 //  Live install: HCR_EL2, and VTCR_EL2 and VTTBR_EL2 when this core had stage-2 on, from the state.
 
 void HypervisorStage2Reapply(volatile HypervisorState *state, uint32_t core);

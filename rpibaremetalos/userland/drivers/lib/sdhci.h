@@ -13,12 +13,15 @@
 //
 //      SdhciHost *host = SdhciHost::Create(SD_CARD_ARGUMENT_CONTROLLER(arg), device, registers, clock_hz);
 //
+//  The SD card driver sees it through the SdHost interface (sd_host.h); the WiFi driver uses SdhciHost directly.
+//
 //  Waits poll, briefly at full speed and then sleeping between polls: a block is usually ready within the spin, and
 //      the sleeps keep a slow card from holding the core.
 
 #include <stdint.h>
 
 #include "sd_card.h"
+#include "sd_host.h"
 #include "sdhci_clock.h"
 
 #define SDHCI_BLOCK_SIZE_COUNT          0x04
@@ -93,35 +96,13 @@
 #define SDHCI_FAILED                    -1
 #define SDHCI_ERROR_WITH_FLAGS          -2
 
-//  A data command's transfer: 'blocks' of 'block_size' bytes, a multiple of 4, at 'buffer'.
-
-struct SdhciData
-{
-    uint32_t *buffer;
-    uint32_t block_size;
-    uint32_t blocks;
-};
-
-//  Stops a data command that failed part way, after the host has reset its lines.
-
-class SdhciTransferAborter
-{
-public:
-    virtual void AbortTransfer(uint32_t command) = 0;
-
-protected:
-    ~SdhciTransferAborter() = default;
-};
-
-class SdhciHost
+class SdhciHost : public SdHost
 {
 public:
     //  The host for a SD_CARD_CONTROLLER_*, built once, or null for a controller this library doesn't know.  Reads the
     //      counter frequency, and the specification version for the divider.
 
     static SdhciHost *Create(uint32_t controller, uint32_t device, uint64_t registers, uint32_t host_clock_hz);
-
-    static void SleepMs(uint32_t milliseconds);
 
     uint32_t Read(uint32_t offset) const;
     void Write(uint32_t offset, uint32_t value) const;
@@ -131,58 +112,55 @@ public:
     bool WaitFor(uint32_t offset, uint32_t mask, bool set, uint32_t timeout_ms) const;
 
     bool ResetLines(uint32_t lines) const;
-    void ResetCommandAndDataLines() const;
 
-    //  A command and its response; with 'data', its data by PIO.  A data command that fails is aborted.
+    //  SdHost
 
-    int IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms);
-    int IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms, const SdhciData &data);
+    int IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms) override;
+    int IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms, const SdhciData &data) override;
 
-    //  A command timeout is what a card that doesn't know the command gives: reset the command line and carry on.
-
-    int RecoverFromCommandTimeout() const;
-
-    //  The software reset, bus power, the setup clock and interrupts as status only; SDHCI_OK when the clock is stable.
-
-    int Reset() const;
-
-    int SwitchClockRate(uint32_t target_hz) const;
-
-    //  The host's half of high speed, once the card has switched: high-speed timing, then the clock up to 50 MHz.
-
-    int UseHighSpeed() const;
-
-    //  The clock SwitchClockRate() gives for 'target_hz'.
-
-    uint32_t ClockHz(uint32_t target_hz) const;
-
-    //  Connects the controller to the board's SD card slot, before Reset().  Most controllers already are.
-
-    virtual void UseSdCardSlot() const
-    {
-    }
-
-    void SetTransferAborter(SdhciTransferAborter *aborter)
-    {
-        aborter_ = aborter;
-    }
-
-    uint32_t Response(uint32_t index) const
+    uint32_t Response(uint32_t index) const override
     {
         return response_[index];
     }
 
-    uint32_t ErrorFlags() const
+    uint32_t ErrorFlags() const override
     {
         return error_flags_;
     }
 
-    uint32_t TransferAborts() const
+    void ResetCommandAndDataLines() const override;
+
+    int RecoverFromCommandTimeout() const override;
+
+    int Reset() const override;
+
+    int SwitchClockRate(uint32_t target_hz) const override;
+
+    int UseHighSpeed() const override;
+
+    uint32_t ClockHz(uint32_t target_hz) const override;
+
+    void UseSdCardSlot() const override
+    {
+    }
+
+    void UseFourDataLines() const override;
+    void MaskCardInterrupt() const override;
+    void ClearInterruptFlags() const override;
+
+    char *DescribeRegisters(char *next) const override;
+
+    void SetTransferAborter(SdhciTransferAborter *aborter) override
+    {
+        aborter_ = aborter;
+    }
+
+    uint32_t TransferAborts() const override
     {
         return transfer_aborts_;
     }
 
-    void ClearTransferAborts()
+    void ClearTransferAborts() override
     {
         transfer_aborts_ = 0;
     }

@@ -173,3 +173,155 @@ uint32_t HypervisorSdhciFilter(uint32_t board, uint64_t offset, const Hypervisor
 
     return cleared ? HYP_SDHCI_PASS_DMA_CLEARED : HYP_SDHCI_PASS;
 }
+
+#define DWC2_REGISTERS_SIZE 0x1000
+#define DWC2_DEVICE_MODE_FIRST 0x800
+#define DWC2_DEVICE_MODE_LAST 0xE00
+#define DWC2_GUSBCFG 0x00C
+#define DWC2_GUSBCFG_FORCEDEVMODE (1u << 30)
+#define DWC2_GRSTCTL 0x010
+#define DWC2_GRSTCTL_CSFTRST (1u << 0)
+#define DWC2_GRSTCTL_HSFTRST (1u << 1)
+#define DWC2_HCFG 0x400
+#define DWC2_HCFG_DESCDMA (1u << 23)
+#define DWC2_HFLBADDR 0x41C
+#define DWC2_CHANNEL_FIRST 0x500
+#define DWC2_CHANNEL_STRIDE 0x20
+#define DWC2_CHANNEL_COUNT 8
+#define DWC2_HCCHAR 0x00
+#define DWC2_HCSPLT 0x04
+#define DWC2_HCTSIZ 0x10
+#define DWC2_HCDMA 0x14
+#define DWC2_HCDMAB 0x1C
+#define DWC2_HCCHAR_MPS_MASK 0x7FFu
+#define DWC2_HCCHAR_CHDIS (1u << 30)
+#define DWC2_HCCHAR_CHENA (1u << 31)
+#define DWC2_HCSPLT_SPLTENA (1u << 31)
+#define DWC2_HCTSIZ_XFERSIZE_MASK 0x7FFFFu
+#define DWC2_HCTSIZ_PKTCNT_SHIFT 19
+#define DWC2_HCTSIZ_PKTCNT_MASK 0x3FFu
+#define DWC2_BUS_ALIAS_MASK 0x3FFFFFFFu
+
+static uint32_t DmaAddressAllowed(uint64_t window_base, uint64_t window_size, uint64_t address)
+{
+    if ((window_size <= 2 * HYPERVISOR_USB_MAX_TRANSFER) || ((address >> 32) != 0) ||
+        ((address & 0xC0000000u) != HYPERVISOR_USB_BUS_ALIAS) || ((address % 4) != 0))
+    {
+        return 0;
+    }
+
+    const uint64_t physical = address & DWC2_BUS_ALIAS_MASK;
+
+    return (physical >= window_base) && (physical - window_base <= window_size - 2 * HYPERVISOR_USB_MAX_TRANSFER);
+}
+
+static uint32_t TransferSizeAllowed(uint64_t window_size, uint64_t hctsiz)
+{
+    return (window_size > 2 * HYPERVISOR_USB_MAX_TRANSFER) &&
+           ((hctsiz & DWC2_HCTSIZ_XFERSIZE_MASK) <= HYPERVISOR_USB_MAX_TRANSFER) &&
+           (((hctsiz >> DWC2_HCTSIZ_PKTCNT_SHIFT) & DWC2_HCTSIZ_PKTCNT_MASK) <=
+            HYPERVISOR_USB_MAX_TRANSFER / HYPERVISOR_USB_MAX_PACKET);
+}
+
+uint32_t HypervisorUsbFilter(uint64_t window_base, uint64_t window_size, uint64_t offset,
+                             const HypervisorMmioAccess *access, uint64_t *value,
+                             const HypervisorUsbChannelLive *live)
+{
+    if ((access->size != 4) || ((offset % 4) != 0) || (offset >= DWC2_REGISTERS_SIZE))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if ((offset >= DWC2_DEVICE_MODE_FIRST) && (offset < DWC2_DEVICE_MODE_LAST))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if (!access->write)
+    {
+        return HYP_USB_PASS;
+    }
+
+    if ((offset == DWC2_GUSBCFG) && ((*value & DWC2_GUSBCFG_FORCEDEVMODE) != 0))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if ((offset == DWC2_GRSTCTL) && ((*value & (DWC2_GRSTCTL_CSFTRST | DWC2_GRSTCTL_HSFTRST)) != 0))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if ((offset == DWC2_HCFG) && ((*value & DWC2_HCFG_DESCDMA) != 0))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if (offset == DWC2_HFLBADDR)
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    if ((offset >= DWC2_CHANNEL_FIRST) && (offset < DWC2_CHANNEL_FIRST + DWC2_CHANNEL_STRIDE * DWC2_CHANNEL_COUNT))
+    {
+        const uint64_t channel_register = (offset - DWC2_CHANNEL_FIRST) % DWC2_CHANNEL_STRIDE;
+
+        switch (channel_register)
+        {
+        case DWC2_HCSPLT:
+            return ((*value & DWC2_HCSPLT_SPLTENA) != 0) ? HYP_USB_REFUSE : HYP_USB_PASS;
+
+        case DWC2_HCDMAB:
+            return HYP_USB_REFUSE;
+
+        case DWC2_HCDMA:
+            if ((live->hcchar & DWC2_HCCHAR_CHENA) != 0)
+            {
+                return HYP_USB_REFUSE;
+            }
+
+            return DmaAddressAllowed(window_base, window_size, *value) ? HYP_USB_PASS : HYP_USB_REFUSE;
+
+        case DWC2_HCTSIZ:
+            if ((live->hcchar & DWC2_HCCHAR_CHENA) != 0)
+            {
+                return HYP_USB_REFUSE;
+            }
+
+            return TransferSizeAllowed(window_size, *value) ? HYP_USB_PASS : HYP_USB_REFUSE;
+
+        case DWC2_HCCHAR:
+            if ((*value & DWC2_HCCHAR_MPS_MASK) > HYPERVISOR_USB_MAX_PACKET)
+            {
+                return HYP_USB_REFUSE;
+            }
+
+            if ((*value & DWC2_HCCHAR_CHDIS) != 0)
+            {
+                return ((live->hcchar & DWC2_HCCHAR_CHENA) != 0) ? HYP_USB_PASS : HYP_USB_IGNORE;
+            }
+
+            if ((*value & DWC2_HCCHAR_CHENA) != 0)
+            {
+                return (DmaAddressAllowed(window_base, window_size, live->hcdma) &&
+                        TransferSizeAllowed(window_size, live->hctsiz))
+                           ? HYP_USB_PASS
+                           : HYP_USB_REFUSE;
+            }
+
+            return HYP_USB_PASS;
+
+        default:
+            return HYP_USB_PASS;
+        }
+    }
+
+    //  Channels that don't exist (0x600-0x7FF) are refused.
+
+    if ((offset >= DWC2_CHANNEL_FIRST + DWC2_CHANNEL_STRIDE * DWC2_CHANNEL_COUNT) && (offset < DWC2_DEVICE_MODE_FIRST))
+    {
+        return HYP_USB_REFUSE;
+    }
+
+    return HYP_USB_PASS;
+}

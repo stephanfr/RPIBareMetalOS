@@ -21,3 +21,9 @@ kernel_address=0x80000
 
 core_freq_min=500
 hdmi_force_hotplug=1
+
+#  The Pi 3's SDHOST runs from SOC_CORE, which scales with load; fixed so the driver's dividers are stable.
+[pi3]
+core_freq=400
+core_freq_min=400
+[all]

@@ -50,3 +50,10 @@ __embedded_wifi_driver_start:
 __embedded_wifi_driver_end:
 
     .balign 4096
+    .globl  __embedded_usb_driver_start
+__embedded_usb_driver_start:
+    .incbin "build/user/usb_driver.bin"
+    .globl  __embedded_usb_driver_end
+__embedded_usb_driver_end:
+
+    .balign 4096

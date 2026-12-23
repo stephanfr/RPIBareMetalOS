@@ -89,6 +89,12 @@ public:
 
     static int64_t DeviceTransfer(uint64_t port, void *buffer, uint32_t words, bool to_device);
 
+    //  USB_WINDOW: the physical RAM the USB controller may DMA to, replacing any earlier window; size 0 clears it.
+    //      Returns an HVC result code: HVC_NOT_SUPPORTED before stage-2's tables are built or on a board without a
+    //      mediated USB controller, HVC_INVALID_PARAMETER for a base or size EL2 refuses.
+
+    static int64_t UsbWindow(uint64_t physical_base, uint64_t size);
+
     //  Stage-2 maps only the device pages the kernel uses.  For bringing up a board, Stage2Audit, before
     //      StartStage2, makes a blocked page pass through with a "HYP S2 AUDIT" line instead of faulting.  Lockdown,
     //      once, after the interrupt controllers are up, makes what routes the Pi 5's RP1 DMA and MSIs read-only:

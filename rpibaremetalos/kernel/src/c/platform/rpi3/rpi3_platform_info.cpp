@@ -30,7 +30,7 @@ SchedulerClockSource RPI3PlatformInfo::GetSchedulerClockSource() const
 
 EMMCControllerType RPI3PlatformInfo::GetEMMCControllerType() const
 {
-    return EMMCControllerType::BCM2837_ARASAN;
+    return EMMCControllerType::BCM2835_SDHOST;
 }
 
 uint8_t *RPI3PlatformInfo::GetARMLocalBase() const
@@ -50,7 +50,7 @@ uint8_t *RPI3PlatformInfo::GetMailboxRegisterBase() const
 
 uint8_t *RPI3PlatformInfo::GetEMMCBase() const
 {
-    return (uint8_t *)PhysicalToKernelVirtualAddress((uint64_t)BCM2837_EMMC_BASE);
+    return (uint8_t *)PhysicalToKernelVirtualAddress((uint64_t)BCM2837_SDHOST_BASE);
 }
 
 uint32_t RPI3PlatformInfo::GetGPUClockRate() const

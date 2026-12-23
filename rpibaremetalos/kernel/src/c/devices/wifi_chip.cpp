@@ -38,6 +38,12 @@ namespace
     constexpr uint32_t BCM2712_PULL_NONE = 0;
     constexpr uint32_t BCM2712_PULL_UP = 2;
 
+    constexpr uint8_t RPI3_FIRST_PIN = 34;     //  34 clock, 35 command, 36-39 data: ALT3, pull-ups but on the clock
+    constexpr uint8_t RPI3_LAST_PIN = 39;
+    constexpr uint32_t RPI3_WL_ON_PIN = 129;   //  the expander pin the firmware drives WL_ON through
+    constexpr uint32_t RPI3_PULL_NONE = 0;
+    constexpr uint32_t RPI3_PULL_UP = 2;
+
     constexpr uint32_t WL_ON_SETTLE_MS = 150;
     constexpr uint32_t WL_OFF_MS = 50;
     constexpr const char *RPI5_SDIO_NODE = "/axi/mmc@1100000";
@@ -73,6 +79,37 @@ namespace
         const uint32_t shift = (pin % 16) * 2;
 
         control = (control & ~(3U << shift)) | (pull << shift);
+    }
+
+    //  The BCM2837's pull-up/down sequence: GPPUD selects the pull, GPPUDCLK1 clocks it into the pins 32-53.
+
+    void SetBCM2837Pulls(uint64_t pin_mask_32_to_53, uint32_t pull)
+    {
+        GPIO gpio;
+
+        gpio[GPIORegister::GPPUD] = pull;
+        CPUTicksDelay(150);
+        gpio[GPIORegister::GPPUDCLK1] = static_cast<uint32_t>(pin_mask_32_to_53);
+        CPUTicksDelay(150);
+        gpio[GPIORegister::GPPUD] = 0;
+        gpio[GPIORegister::GPPUDCLK1] = 0;
+    }
+
+    void PrepareRPI3()
+    {
+        GPIO gpio;
+
+        for (uint8_t pin = RPI3_FIRST_PIN; pin <= RPI3_LAST_PIN; pin++)
+        {
+            gpio.SetPinFunction(pin, GPIOPinFunction::Alt3);
+        }
+
+        //  Pull-ups on the command and data lines, none on the clock, as on the Pi 4.
+
+        SetBCM2837Pulls(0x3EULL << (RPI3_FIRST_PIN + 1 - 32), RPI3_PULL_UP);
+        SetBCM2837Pulls(1ULL << (RPI3_FIRST_PIN - 32), RPI3_PULL_NONE);
+
+        pinout = "BCM2837: GPIO 34-39 ALT3, WL_ON expander pin 129";
     }
 
     void PrepareRPI4()
@@ -154,7 +191,9 @@ bool WiFiPresent()
 {
     const RPIBoardType board = GetPlatformInfo().GetBoardType();
 
-    return (GetPlatformInfo().GetHostType() != HostType::QEMU) && ((board == RPIBoardType::RPI4) || (board == RPIBoardType::RPI5));
+    return (GetPlatformInfo().GetHostType() != HostType::QEMU) &&
+           ((board == RPIBoardType::RPI4) || (board == RPIBoardType::RPI5) ||
+            ((board == RPIBoardType::RPI3) && GetPlatformInfo().IsRPI3BPlus()));
 }
 
 void PrepareWiFi()
@@ -164,7 +203,11 @@ void PrepareWiFi()
         return;
     }
 
-    if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI4)
+    if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI3)
+    {
+        PrepareRPI3();
+    }
+    else if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI4)
     {
         PrepareRPI4();
     }
@@ -209,6 +252,11 @@ unsigned long WiFiDriverArgument()
         return SD_CARD_ARGUMENT(SD_CARD_CONTROLLER_BCM2712, Rpi5SdioClockHz(), high_speed);
     }
 
+    if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI3)
+    {
+        return SD_CARD_ARGUMENT(SD_CARD_CONTROLLER_BCM2837, LegacyEmmcClockHz(), high_speed);
+    }
+
     //  The Pi 4's legacy controller gets bus power set, as the SD card's controllers there do.
 
     return SD_CARD_ARGUMENT(SD_CARD_CONTROLLER_BCM2711, LegacyEmmcClockHz(), high_speed);
@@ -218,14 +266,43 @@ void CycleWiFiPower()
 {
     using minstd::chrono::milliseconds;
 
-    if (!WiFiPresent() || (GetPlatformInfo().GetBoardType() != RPIBoardType::RPI5))
+    if (!WiFiPresent())
     {
         return;
     }
 
-    Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) & ~(1U << BCM2712_WL_ON_PIN);
+    if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5)
+    {
+        Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) & ~(1U << BCM2712_WL_ON_PIN);
+        task::Task::GetTask().SleepFor(milliseconds(WL_OFF_MS));
+        Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) | (1U << BCM2712_WL_ON_PIN);
+        task::Task::GetTask().SleepFor(milliseconds(WL_ON_SETTLE_MS));
+
+        return;
+    }
+
+    //  The Pi 3B+ and Pi 4's WL_ON is an expander pin the ARM side cannot reach; the firmware drives it.
+
+    GPUMailbox mailbox(GetPlatformInfo().GetMailboxRegisterBase());
+
+    SetGPIOStateTag off(RPI3_WL_ON_PIN, 0);
+    GPUMailboxPropertyMessage off_message(off);
+
+    if (!mailbox.sendMessage(off_message))
+    {
+        LogError("WiFi: WL_ON could not be turned off\n");
+    }
+
     task::Task::GetTask().SleepFor(milliseconds(WL_OFF_MS));
-    Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) | (1U << BCM2712_WL_ON_PIN);
+
+    SetGPIOStateTag on(RPI3_WL_ON_PIN, 1);
+    GPUMailboxPropertyMessage on_message(on);
+
+    if (!mailbox.sendMessage(on_message))
+    {
+        LogError("WiFi: WL_ON could not be turned on\n");
+    }
+
     task::Task::GetTask().SleepFor(milliseconds(WL_ON_SETTLE_MS));
 }
 

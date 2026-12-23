@@ -36,6 +36,8 @@ const char *ToString(Interrupts interrupt)
         return "UART0";
     case Interrupts::WIFI_SDIO:
         return "WIFI_SDIO";
+    case Interrupts::USB:
+        return "USB";
     default:
         return "NO_SUCH_INTERRUPT";
     }

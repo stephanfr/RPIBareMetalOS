@@ -202,7 +202,7 @@ DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/l
 #  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/, linked into the kernel rather than
 #      put on the SD card.
 
-USER_DRIVERS := hw_rng console sd_card test_nic wifi
+USER_DRIVERS := hw_rng console sd_card test_nic wifi usb
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \

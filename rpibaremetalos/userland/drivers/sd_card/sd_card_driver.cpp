@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  The SD card driver: serves the sd-card channel (sd_card.h) with the board's SDHCI controller, by PIO (sdhci.h).
+//  The SD card driver: serves the sd-card channel (sd_card.h) with the board's SD controller, by PIO (sd_host.h).
 //
 //  It brings the card up before it opens the channel, so the kernel's calls wait until the card is ready.  A driver
 //      killed mid-transfer leaves the card in its data state; its successor resets the controller and the card.
 
 #include "sd_card.h"
+#include "sd_host.h"
 #include "sdhci.h"
 #include "system_calls.h"
 
@@ -69,7 +70,7 @@ namespace
         typedef uint32_t SwitchStatus[SWITCH_STATUS_SIZE / 4];
 
     public:
-        SdCard(SdhciHost &host, bool high_speed_allowed)
+        SdCard(SdHost &host, bool high_speed_allowed)
             : host_(host),
               high_speed_allowed_(high_speed_allowed)
         {
@@ -111,7 +112,7 @@ namespace
         }
 
     private:
-        SdhciHost &host_;
+        SdHost &host_;
 
         bool sdhc_ = false;
         uint32_t relative_card_address_ = 0;
@@ -238,7 +239,7 @@ namespace
                 return OK;
             }
 
-            SdhciHost::SleepMs(500);
+            SdHost::SleepMs(500);
         }
 
         return FAILED;
@@ -288,14 +289,14 @@ namespace
             return OK;
         }
 
-        host_.Write(SDHCI_INT_MASK, host_.Read(SDHCI_INT_MASK) & ~INT_CARD);
+        host_.MaskCardInterrupt();
 
         if (AppCommand(CMD_APP_SET_BUS_WIDTH, BUS_WIDTH_FOUR) != OK)
         {
             return FAILED;
         }
 
-        host_.Write(SDHCI_CONTROL0, host_.Read(SDHCI_CONTROL0) | CONTROL0_FOUR_DATA_LINES);
+        host_.UseFourDataLines();
 
         return OK;
     }
@@ -363,8 +364,8 @@ namespace
         next = AppendHex(next, status_r1, 8);
         next = AppendText(next, ", now function ");
         next = AppendHex(next, current, 2);
-        next = AppendText(next, ", control2 ");
-        next = AppendHex(next, host_.Read(SDHCI_CONTROL2), 8);
+        next = AppendText(next, ", ");
+        next = host_.DescribeRegisters(next);
         *next++ = '\n';
         *next = 0;
 
@@ -474,7 +475,7 @@ namespace
             return FAILED;
         }
 
-        SdhciHost::SleepMs(203);
+        SdHost::SleepMs(203);
 
         relative_card_address_ = 0;
 
@@ -492,7 +493,7 @@ namespace
             return FAILED;
         }
 
-        host_.Write(SDHCI_INT_FLAGS, INT_ALL);
+        host_.ClearInterruptFlags();
 
         return OK;
     }
@@ -508,7 +509,7 @@ namespace
                 return OK;
             }
 
-            SdhciHost::SleepMs(100);
+            SdHost::SleepMs(100);
         }
 
         return FAILED;
@@ -614,13 +615,17 @@ extern "C" int main(unsigned long arg)
         return 1;
     }
 
-    SdhciHost *host = SdhciHost::Create(SD_CARD_ARGUMENT_CONTROLLER(arg), device, registers, SD_CARD_ARGUMENT_CLOCK_HZ(arg));
+    SdHost *host = SdHost::Create(SD_CARD_ARGUMENT_CONTROLLER(arg), device, registers, SD_CARD_ARGUMENT_CLOCK_HZ(arg));
 
     if (host == nullptr)
     {
         sc_Write("sd-card driver: an unknown SD controller\n");
         return 1;
     }
+
+    sc_Write((SD_CARD_ARGUMENT_CONTROLLER(arg) == SD_CARD_CONTROLLER_BCM2835_SDHOST)
+                 ? "sd-card driver: the card is on SDHOST\n"
+                 : "sd-card driver: the card is on SDHCI\n");
 
     static SdCard card(*host, SD_CARD_ARGUMENT_HIGH_SPEED(arg));
 

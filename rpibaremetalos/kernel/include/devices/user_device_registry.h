@@ -19,6 +19,7 @@ typedef enum class UserDeviceId : uint32_t
     CONSOLE_UART,
     SD_CARD,
     WIFI_SDIO,
+    USB,
 
     COUNT
 } UserDeviceId;

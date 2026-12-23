@@ -30,6 +30,9 @@ static uint32_t LayoutSize(uint32_t layout_version)
     case 2:
         return (uint32_t)HYPERVISOR_STATE_LAYOUT_2_SIZE;
 
+    case 3:
+        return (uint32_t)HYPERVISOR_STATE_LAYOUT_3_SIZE;
+
     default:
         return (uint32_t)sizeof(HypervisorState);
     }

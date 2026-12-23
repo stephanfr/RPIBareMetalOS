@@ -45,6 +45,11 @@ void InitializeChannels();
 
 task::Channel &GetChannel(ChannelId id);
 
+//  The physical address of the channel's data area, or 0 if it has none.  The USB channel's is the controller's DMA
+//      window.
+
+uint64_t ChannelDataPhysical(ChannelId id);
+
 //  At boot, before the channel's driver starts.  A channel without one refuses posts.
 
 void SetChannelListener(ChannelId id, task::ChannelListener *listener);

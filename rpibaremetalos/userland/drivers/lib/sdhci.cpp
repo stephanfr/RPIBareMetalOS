@@ -54,7 +54,7 @@ void SdhciHost::Write(uint32_t offset, uint32_t value) const
     DeviceWrite32(registers_ + offset, value);
 }
 
-void SdhciHost::SleepMs(uint32_t milliseconds)
+void SdHost::SleepMs(uint32_t milliseconds)
 {
     sc_Sleep(static_cast<uint64_t>(milliseconds) * 1000);
 }
@@ -213,6 +213,120 @@ int SdhciHost::IssueCommand(uint32_t command, uint32_t argument, uint32_t timeou
     return Issue(command, argument, timeout_ms, &data);
 }
 
+int SdhciHost::RecoverFromCommandTimeout() const
+{
+    if (!ResetLines(CONTROL1_RESET_COMMAND))
+    {
+        return SDHCI_FAILED;
+    }
+
+    Write(SDHCI_INT_FLAGS, INT_COMMAND_TIMEOUT);
+
+    return SDHCI_OK;
+}
+
+int SdhciHost::Reset() const
+{
+    SoftwareReset();
+
+    if (!WaitFor(SDHCI_CONTROL1, CONTROL1_RESET_ALL, false, 2000))
+    {
+        return SDHCI_FAILED;
+    }
+
+    ApplyBusPower();
+
+    //  A card starts again at default speed, whatever the last driver left.
+
+    Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) & ~CONTROL0_HIGH_SPEED);
+
+    if (SetupClock() != SDHCI_OK)
+    {
+        return SDHCI_FAILED;
+    }
+
+    Write(SDHCI_INT_ENABLE, 0);
+    Write(SDHCI_INT_FLAGS, INT_ALL);
+    Write(SDHCI_INT_MASK, INT_ALL);
+
+    return SDHCI_OK;
+}
+
+int SdhciHost::SwitchClockRate(uint32_t target_hz) const
+{
+    const uint32_t divider = clock_.DividerField(target_hz);
+
+    if (!WaitFor(SDHCI_STATUS, STATUS_COMMAND_INHIBIT | STATUS_DATA_INHIBIT, false, 1000))
+    {
+        return SDHCI_FAILED;
+    }
+
+    const uint32_t stopped = Read(SDHCI_CONTROL1) & ~CONTROL1_CLOCK_ENABLE;
+
+    Write(SDHCI_CONTROL1, stopped);
+    SleepMs(5);
+
+    const uint32_t switched = (stopped & 0xFFFF003F) | divider;
+
+    Write(SDHCI_CONTROL1, switched);
+
+    if (!WaitFor(SDHCI_CONTROL1, CONTROL1_CLOCK_STABLE, true, 2000))
+    {
+        return SDHCI_FAILED;
+    }
+
+    Write(SDHCI_CONTROL1, switched | CONTROL1_CLOCK_ENABLE);
+    SleepMs(20);
+
+    return SDHCI_OK;
+}
+
+uint32_t SdhciHost::ClockHz(uint32_t target_hz) const
+{
+    return clock_.Hz(target_hz);
+}
+
+int SdhciHost::UseHighSpeed() const
+{
+    Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) | CONTROL0_HIGH_SPEED);
+
+    return SwitchClockRate(SDHCI_CLOCK_HIGH_SPEED_HZ);
+}
+
+void SdhciHost::UseFourDataLines() const
+{
+    Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) | CONTROL0_FOUR_DATA_LINES);
+}
+
+void SdhciHost::MaskCardInterrupt() const
+{
+    Write(SDHCI_INT_MASK, Read(SDHCI_INT_MASK) & ~INT_CARD);
+}
+
+void SdhciHost::ClearInterruptFlags() const
+{
+    Write(SDHCI_INT_FLAGS, INT_ALL);
+}
+
+char *SdhciHost::DescribeRegisters(char *next) const
+{
+    static const char hex[] = "0123456789abcdef";
+
+    for (const char *label = "control2 "; *label != 0; label++)
+    {
+        *next++ = *label;
+    }
+
+    const uint32_t control2 = Read(SDHCI_CONTROL2);
+
+    for (int shift = 28; shift >= 0; shift -= 4)
+    {
+        *next++ = hex[(control2 >> shift) & 0xF];
+    }
+
+    return next;
+}
+
 int SdhciHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, const SdhciData *data)
 {
     const bool has_data = (command & CMD_DATA) != 0;
@@ -308,18 +422,6 @@ int SdhciHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, c
     return SDHCI_OK;
 }
 
-int SdhciHost::RecoverFromCommandTimeout() const
-{
-    if (!ResetLines(CONTROL1_RESET_COMMAND))
-    {
-        return SDHCI_FAILED;
-    }
-
-    Write(SDHCI_INT_FLAGS, INT_COMMAND_TIMEOUT);
-
-    return SDHCI_OK;
-}
-
 int SdhciHost::SetupClock() const
 {
     Write(SDHCI_CONTROL2, 0);
@@ -347,40 +449,6 @@ int SdhciHost::SetupClock() const
     return SDHCI_OK;
 }
 
-int SdhciHost::SwitchClockRate(uint32_t target_hz) const
-{
-    const uint32_t divider = clock_.DividerField(target_hz);
-
-    if (!WaitFor(SDHCI_STATUS, STATUS_COMMAND_INHIBIT | STATUS_DATA_INHIBIT, false, 1000))
-    {
-        return SDHCI_FAILED;
-    }
-
-    const uint32_t stopped = Read(SDHCI_CONTROL1) & ~CONTROL1_CLOCK_ENABLE;
-
-    Write(SDHCI_CONTROL1, stopped);
-    SleepMs(5);
-
-    const uint32_t switched = (stopped & 0xFFFF003F) | divider;
-
-    Write(SDHCI_CONTROL1, switched);
-
-    if (!WaitFor(SDHCI_CONTROL1, CONTROL1_CLOCK_STABLE, true, 2000))
-    {
-        return SDHCI_FAILED;
-    }
-
-    Write(SDHCI_CONTROL1, switched | CONTROL1_CLOCK_ENABLE);
-    SleepMs(20);
-
-    return SDHCI_OK;
-}
-
-uint32_t SdhciHost::ClockHz(uint32_t target_hz) const
-{
-    return clock_.Hz(target_hz);
-}
-
 void SdhciHost::SoftwareReset() const
 {
     Write(SDHCI_CONTROL1, CONTROL1_RESET_HOST);
@@ -392,38 +460,4 @@ void SdhciHost::ApplyBusPower() const
 {
     Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) | CONTROL0_BUS_POWER_3V3);
     SleepMs(3);
-}
-
-int SdhciHost::UseHighSpeed() const
-{
-    Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) | CONTROL0_HIGH_SPEED);
-
-    return SwitchClockRate(SDHCI_CLOCK_HIGH_SPEED_HZ);
-}
-
-int SdhciHost::Reset() const
-{
-    SoftwareReset();
-
-    if (!WaitFor(SDHCI_CONTROL1, CONTROL1_RESET_ALL, false, 2000))
-    {
-        return SDHCI_FAILED;
-    }
-
-    ApplyBusPower();
-
-    //  A card starts again at default speed, whatever the last driver left.
-
-    Write(SDHCI_CONTROL0, Read(SDHCI_CONTROL0) & ~CONTROL0_HIGH_SPEED);
-
-    if (SetupClock() != SDHCI_OK)
-    {
-        return SDHCI_FAILED;
-    }
-
-    Write(SDHCI_INT_ENABLE, 0);
-    Write(SDHCI_INT_FLAGS, INT_ALL);
-    Write(SDHCI_INT_MASK, INT_ALL);
-
-    return SDHCI_OK;
 }

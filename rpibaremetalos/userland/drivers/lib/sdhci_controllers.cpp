@@ -4,8 +4,13 @@
 
 //  The controllers that differ from standard SDHCI 3.0, and SdhciHost::Create(), which picks one by the controller the
 //      kernel names.  A new controller is a subclass here and a case in Create(); nothing else asks which it is.
+//
+//  SdHost::Create() is the SD card driver's entry: SDHCI controllers go to SdhciHost::Create(), and a controller
+//      that is not SDHCI (the Pi 3's SDHOST) has its own host class.
 
+#include "sd_host.h"
 #include "sdhci.h"
+#include "sdhost_host.h"
 
 #include "system_calls.h"
 
@@ -89,5 +94,20 @@ SdhciHost *SdhciHost::Create(uint32_t controller, uint32_t device, uint64_t regi
 
     default:
         return nullptr;
+    }
+}
+
+SdHost *SdHost::Create(uint32_t controller, uint32_t device, uint64_t registers, uint32_t host_clock_hz)
+{
+    switch (controller)
+    {
+    case SD_CARD_CONTROLLER_BCM2835_SDHOST:
+    {
+        static SdhostHost host(device, registers, host_clock_hz);
+        return &host;
+    }
+
+    default:
+        return SdhciHost::Create(controller, device, registers, host_clock_hz);
     }
 }

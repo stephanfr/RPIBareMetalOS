@@ -96,7 +96,9 @@ void BCM2837ExceptionManager::HandleInterrupt()
 
         dispatch_if_pending(pending_1, BCM2837Interrupts::SYSTEM_TIMER_1, Interrupts::SYSTEM_TIMER_1);
         dispatch_if_pending(pending_1, BCM2837Interrupts::SYSTEM_TIMER_3, Interrupts::SYSTEM_TIMER_3);
+        dispatch_if_pending(pending_1, BCM2837Interrupts::USB, Interrupts::USB);
         dispatch_if_pending(pending_2, BCM2837Interrupts::UART0, Interrupts::UART0);
+        dispatch_if_pending(pending_2, BCM2837Interrupts::WIFI_SDIO, Interrupts::WIFI_SDIO);
 
         if (!dispatched_any)
         {

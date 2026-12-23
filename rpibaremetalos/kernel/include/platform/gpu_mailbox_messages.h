@@ -365,6 +365,49 @@ public:
 };
 
 //
+//  Set GPIO State Tag
+//
+//  Sets one GPIO pin through the firmware, which owns the pin mux and the expander pins the ARM side cannot
+//      reach directly -- the WiFi chip's WL_ON on the Pi 3B+ and Pi 4 is one of those.
+
+typedef struct SetGPIOStateTagRequest
+{
+    uint32_t pin_;
+    uint32_t state_;
+} SetGPIOStateTagRequest;
+
+typedef struct SetGPIOStateTagResponse
+{
+    uint32_t pin_;
+    uint32_t state_;
+} SetGPIOStateTagResponse;
+
+class SetGPIOStateTag : public GPUMailboxPropertyMessageTagBase<SetGPIOStateTagRequest, SetGPIOStateTagResponse, MailboxTags::SET_GPIO_STATE>
+{
+public:
+    SetGPIOStateTag(uint32_t pin, uint32_t state)
+    {
+        payload_.value_buffer_.request_.pin_ = pin;
+        payload_.value_buffer_.request_.state_ = state;
+    }
+
+    const char *Name() const override
+    {
+        return "SetGPIOStateTag";
+    }
+
+    uint32_t GetPin() const
+    {
+        return GetResponse().pin_;
+    }
+
+    uint32_t GetState() const
+    {
+        return GetResponse().state_;
+    }
+};
+
+//
 //  Notify Reboot Tag
 //
 //  Tells the VideoCore firmware the ARM side is about to reset or power off, so it can quiesce

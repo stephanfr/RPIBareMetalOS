@@ -20,13 +20,14 @@
 #include "cli/rename_command.h"
 #include "cli/show_command.h"
 #include "cli/test_command.h"
+#include "cli/usb_command.h"
 #include "cli/wifi_command.h"
 
 namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<14>
+    class CLIRoot : public CLIParentCommand<15>
     {
     public:
         static const CLIRoot instance;
@@ -45,7 +46,8 @@ namespace cli
                                     commands::CLINetCommand::instance,
                                     commands::CLIPingCommand::instance,
                                     commands::CLINslookupCommand::instance,
-                                    commands::CLIWiFiCommand::instance})
+                                    commands::CLIWiFiCommand::instance,
+                                    commands::CLIUsbCommand::instance})
         {
         }
 

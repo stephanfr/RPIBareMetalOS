@@ -13,6 +13,8 @@
 #include "devices/console_proxy.h"
 #include "devices/emmc.h"
 #include "devices/physical_timer.h"
+#include "devices/usb_chip.h"
+#include "devices/usb_proxy.h"
 #include "devices/user_devices.h"
 #include "devices/video/console_video_framebuffer.h"
 #include "devices/rng_entity.h"
@@ -4255,6 +4257,19 @@ namespace cli::commands
         constexpr uint32_t TRANSFER_GUARD_WORDS = 16;
         constexpr uint32_t TIMED_TRANSFERS = 100;
 
+        //  The board's mediated SDHCI, for the checks that assume SDHCI's register layout: the Pi 3's card is on
+        //      SDHOST (allowed, its own layout), so its mediated SDHCI is the Arasan the WiFi driver will use.
+
+        uint64_t MediatedSdhciBase()
+        {
+            if (GetPlatformInfo().GetEMMCControllerType() == EMMCControllerType::BCM2835_SDHOST)
+            {
+                return 0x3F300000;
+            }
+
+            return KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+        }
+
         uint32_t CheckDeviceTransfer(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
@@ -4291,7 +4306,7 @@ namespace cli::commands
 
             failures += CheckResult(context, "words wrong or written past the count", 0, wrong) ? 0 : 1;
 
-            const uint64_t sd_controller = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+            const uint64_t sd_controller = MediatedSdhciBase();
             uint8_t *bytes = reinterpret_cast<uint8_t *>(words);
 
             failures += CheckResult(context, "no words", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(port, words, 0, false)) ? 0 : 1;
@@ -4364,7 +4379,7 @@ namespace cli::commands
 
             uint32_t failures = 0;
 
-            const uint64_t controller = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+            const uint64_t controller = MediatedSdhciBase();
 
             if (!ReadFaults(controller + SDHCI_REGISTERS_SIZE))
             {
@@ -5494,17 +5509,169 @@ namespace cli::commands
 
             return failures;
         }
+
+        //  The address of the first mass-storage device among 'devices', or 0.
+
+        uint32_t UsbStorageAddress(const UsbDeviceRecord *devices, int count)
+        {
+            for (int i = 0; (i < count) && (i < static_cast<int>(USB_MAX_DEVICES)); i++)
+            {
+                if ((devices[i].device_class == 0x08) && (devices[i].device_subclass == 0x06) && (devices[i].device_protocol == 0x50))
+                {
+                    return devices[i].address;
+                }
+            }
+
+            return 0;
+        }
+
+        //  The usb driver killed: its successor power-cycles the controller, enumerates the bus again and lists the
+        //      devices its predecessor listed.  With a mass-storage device attached the kill comes 50 ms into
+        //      back-to-back reads: the read it lands in fails (or the next, which finds no driver or no device yet),
+        //      and once the bus is back a read returns what the device held before.
+
+        uint32_t CheckUsb(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            constexpr uint32_t READ_BLOCKS = 32;
+            constexpr uint32_t READ_BYTES = READ_BLOCKS * 512;
+            constexpr uint32_t MAX_READS = 500;
+
+            if (!UsbPresent())
+            {
+                context << "  usb: no USB controller here\n";
+                return 0;
+            }
+
+            const DriverStatus before = GetDriverStatus(DriverId::USB);
+
+            if (before.state != DriverState::RUNNING)
+            {
+                context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(before.state));
+                return 1;
+            }
+
+            UsbDeviceRecord devices[USB_MAX_DEVICES];
+            const int listed = UsbList(devices, USB_MAX_DEVICES);
+
+            if (listed < 0)
+            {
+                context << minstd::format(buffer, "  FAIL: the usb driver did not list its devices ({})\n", listed);
+                return 1;
+            }
+
+            const uint32_t storage = UsbStorageAddress(devices, listed);
+            auto reference = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
+            auto data = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
+            uint32_t failures = 0;
+            bool killed_read_failed = false;
+
+            if (storage == 0)
+            {
+                RestartDriver(DriverId::USB);
+            }
+            else
+            {
+                const UsbBlockCall first = UsbReadBlocks(storage, 0, READ_BLOCKS, reference->data(), READ_BYTES);
+
+                if ((first.channel_result_ != CHANNEL_SUCCESS) || (first.reply_.result != USB_SUCCESS) || (first.reply_.blocks != READ_BLOCKS))
+                {
+                    context << "  FAIL: the USB read before the kill failed\n";
+                    failures++;
+                }
+
+                static DelayedDriverRestart restart(DriverId::USB, minstd::chrono::milliseconds(50));
+
+                if (task::GetTaskManager().ForkKernelTask(&restart, "USB driver restart").Failed())
+                {
+                    context << "  FAIL: the task to kill the usb driver could not be forked\n";
+                    return failures + 1;
+                }
+
+                for (uint32_t read = 0; (read < MAX_READS) && !killed_read_failed; read++)
+                {
+                    const UsbBlockCall call = UsbReadBlocks(storage, 0, READ_BLOCKS, data->data(), READ_BYTES);
+
+                    killed_read_failed = (call.channel_result_ != CHANNEL_SUCCESS) || (call.reply_.result != USB_SUCCESS);
+                }
+            }
+
+            const uint32_t restarted = AwaitRestart(DriverId::USB, before.process_id);
+            int relisted = -1;
+
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && (restarted != 0) && (relisted != listed); poll++)
+            {
+                relisted = UsbList(devices, USB_MAX_DEVICES);
+
+                if (relisted != listed)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            if (storage != 0)
+            {
+                //  Reported after the manager's lines about the exit, so they don't interleave.
+
+                if (killed_read_failed)
+                {
+                    context << "  usb: a read failed when its driver was killed\n";
+                }
+                else
+                {
+                    context << "  FAIL: no USB read failed when its driver was killed\n";
+                    failures++;
+                }
+
+                //  Read into the buffer the failed read may have left part written.
+
+                const uint32_t again = UsbStorageAddress(devices, relisted);
+                const UsbBlockCall next = (again != 0) ? UsbReadBlocks(again, 0, READ_BLOCKS, data->data(), READ_BYTES) : UsbBlockCall{CHANNEL_NOT_FOUND, {}};
+
+                if ((next.channel_result_ != CHANNEL_SUCCESS) || (next.reply_.result != USB_SUCCESS) || (next.reply_.blocks != READ_BLOCKS) ||
+                    (memcmp(data->data(), reference->data(), READ_BYTES) != 0))
+                {
+                    context << minstd::format(buffer, "  FAIL: the USB read after the restart failed or differs ({}, {})\n", next.channel_result_,
+                                              next.reply_.result);
+                    failures++;
+                }
+                else
+                {
+                    context << "  usb: the next read returned what the device held\n";
+                }
+            }
+
+            const DriverStatus after = GetDriverStatus(DriverId::USB);
+
+            if ((restarted == 0) || (relisted != listed) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
+            {
+                context << minstd::format(buffer, "  FAIL: the killed usb driver: process {}, {} device(s) then {}, {} kill(s), {} start(s)\n",
+                                          restarted, listed, relisted, after.kills - before.kills, after.starts - before.starts);
+                return failures + 1;
+            }
+
+            context << minstd::format(buffer, "  usb: {} device(s) listed before and after its driver was killed\n", listed);
+
+            if (failures == 0)
+            {
+                context << "  usb OK\n";
+            }
+
+            return failures;
+        }
     } // namespace drivers_test
 
     void CLITestDriversCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console and sd-card drivers\n";
+        context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
                                   drivers_test::CheckDriverManager(context) + drivers_test::CheckRandomNumberGenerator(context) +
-                                  drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context);
+                                  drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
+                                  drivers_test::CheckUsb(context);
 
         if (failures == 0)
         {

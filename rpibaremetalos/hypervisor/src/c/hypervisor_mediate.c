@@ -64,6 +64,65 @@ static uint32_t FilterSdhci(volatile HypervisorState *state, uint64_t offset, ui
     }
 }
 
+static void ReportRefusedUsb(volatile HypervisorState *state, uint64_t ipa)
+{
+    if (state->uart_initialized)
+    {
+        HypUartPuts(state->board, "\nHYP USB: refused write to ");
+        HypUartPutHex(state->board, ipa);
+        HypUartPuts(state->board, "\n");
+    }
+}
+
+#define DWC2_CHANNEL_FIRST 0x500
+#define DWC2_CHANNEL_LAST 0x600
+#define DWC2_CHANNEL_STRIDE 0x20
+#define DWC2_HCCHAR 0x00
+#define DWC2_HCTSIZ 0x10
+#define DWC2_HCDMA 0x14
+
+static uint32_t FilterUsb(volatile HypervisorState *state, uint64_t offset, uint64_t ipa,
+                          const HypervisorMmioAccess *access, uint64_t *value)
+{
+    HypervisorUsbChannelLive live = {0, 0, 0};
+
+    if (access->write && (offset >= DWC2_CHANNEL_FIRST) && (offset < DWC2_CHANNEL_LAST))
+    {
+        const uint64_t channel_base = ipa - offset + DWC2_CHANNEL_FIRST +
+                                      ((offset - DWC2_CHANNEL_FIRST) / DWC2_CHANNEL_STRIDE) * DWC2_CHANNEL_STRIDE;
+        uint64_t hcchar = 0;
+        uint64_t hctsiz = 0;
+        uint64_t hcdma = 0;
+
+        if (HypDeviceLoad(channel_base + DWC2_HCCHAR, 4, &hcchar) || HypDeviceLoad(channel_base + DWC2_HCTSIZ, 4, &hctsiz) ||
+            HypDeviceLoad(channel_base + DWC2_HCDMA, 4, &hcdma))
+        {
+            return HYP_ACCESS_DEVICE_FAULT;
+        }
+
+        live.hcchar = (uint32_t)hcchar;
+        live.hctsiz = (uint32_t)hctsiz;
+        live.hcdma = (uint32_t)hcdma;
+    }
+
+    switch (HypervisorUsbFilter(state->usb_window_base, state->usb_window_size, offset, access, value, &live))
+    {
+    case HYP_USB_PASS:
+        return PassThrough(ipa, access, value);
+
+    case HYP_USB_IGNORE:
+        return HYP_ACCESS_DONE;
+
+    default:
+        if (access->write)
+        {
+            ReportRefusedUsb(state, ipa);
+        }
+
+        return HYP_ACCESS_REFUSED;
+    }
+}
+
 static uint32_t Filter(volatile HypervisorState *state, const HypervisorMediatedDevice *device, uint64_t ipa,
                        const HypervisorMmioAccess *access, uint64_t *value)
 {
@@ -89,6 +148,9 @@ static uint32_t Filter(volatile HypervisorState *state, const HypervisorMediated
 
     case HYPERVISOR_DEVICE_SDHCI:
         return FilterSdhci(state, ipa - device->base, ipa, access, value);
+
+    case HYPERVISOR_DEVICE_USB:
+        return FilterUsb(state, ipa - device->base, ipa, access, value);
 
     default:
         return HYP_ACCESS_REFUSED;
@@ -192,6 +254,28 @@ uint64_t HypervisorDeviceTransfer(HypervisorFrame *frame)
         {
             result = HVC_DEVICE_FAULT;
         }
+    }
+
+    DSB_SY();
+
+    frame->x[0] = (uint64_t)result;
+
+    return HYP_EXIT_ERET;
+}
+
+uint64_t HypervisorUsbWindow(HypervisorFrame *frame)
+{
+    volatile HypervisorState *state = HYP_STATE;
+    const uint64_t base = frame->x[1];
+    const uint64_t size = frame->x[2];
+
+    int64_t result = state->stage2_built ? HypervisorUsbWindowCheck(&state->stage2, state->board, base, size)
+                                         : HVC_NOT_SUPPORTED;
+
+    if (result == HVC_SUCCESS)
+    {
+        state->usb_window_base = (size == 0) ? 0 : base;
+        state->usb_window_size = size;
     }
 
     DSB_SY();

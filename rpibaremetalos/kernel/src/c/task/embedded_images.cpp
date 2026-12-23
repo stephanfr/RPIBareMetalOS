@@ -18,6 +18,8 @@ extern "C" const uint8_t __embedded_test_nic_driver_start[];
 extern "C" const uint8_t __embedded_test_nic_driver_end[];
 extern "C" const uint8_t __embedded_wifi_driver_start[];
 extern "C" const uint8_t __embedded_wifi_driver_end[];
+extern "C" const uint8_t __embedded_usb_driver_start[];
+extern "C" const uint8_t __embedded_usb_driver_end[];
 
 namespace
 {
@@ -40,6 +42,7 @@ namespace
         {"sd_card_driver.bin", __embedded_sd_card_driver_start, __embedded_sd_card_driver_end},
         {"test_nic_driver.bin", __embedded_test_nic_driver_start, __embedded_test_nic_driver_end},
         {"wifi_driver.bin", __embedded_wifi_driver_start, __embedded_wifi_driver_end},
+        {"usb_driver.bin", __embedded_usb_driver_start, __embedded_usb_driver_end},
     };
 } // namespace
 

@@ -10,7 +10,8 @@
 # Runs the suite twice for the requested machine -- the default (relaxed)
 # alignment policy with stage-2's device allow-list enforced and the SD card at
 # high speed, then strict_align=1 with the allow-list in audit mode and the SD
-# card at default speed (sd_speed=default) -- so regressions in either are caught.
+# card at default speed (sd_speed=default) -- so regressions in either are caught.  On raspi3b pass 1 attaches
+# a USB stick to the root port and pass 2 puts it behind a hub.
 # The kernel has a single memory model, so the command line does not name
 # one. Board selection in the OS is runtime (MIDR_EL1
 # PARTNUM), so the same kernel8.img and sd.img serve every machine.
@@ -57,6 +58,29 @@ ABI = hypervisor_abi()
 BOOT_READY_MARKER = 'Command Line Interface'
 TIMEOUT = 60  # seconds to wait for each response
 
+USB_STICK_DIRECT = 'usb: device 1 port 1 high-speed 46f4:0001 class 08/06/50'
+USB_HUB = 'usb: device 1 port 1 full-speed 0409:55aa class 09/00/00'          # QEMU's usb-hub: USB 1.1
+USB_STICK_BEHIND_HUB = 'usb: device 2 port 1.1 full-speed 46f4:0001 class 08/06/50'
+USB_BOOT_LINES = {'direct': ('usb: root port connected, high-speed', USB_STICK_DIRECT),
+                  'hub': ('usb: root port connected, full-speed', USB_HUB, USB_STICK_BEHIND_HUB)}
+USB_DEVICES = {'direct': 1, 'hub': 2}
+
+
+def contains_in_order(text: str, expected: str) -> bool:
+    """True if 'expected' appears in 'text' as a subsequence.
+
+    Two drivers starting at boot write to the console at once with no lock between them, so
+    their lines can interleave character by character.  Each line's own characters stay in
+    order, so a subsequence check still verifies the line was printed.
+    """
+    position = 0
+
+    for ch in text:
+        if position < len(expected) and ch == expected[position]:
+            position += 1
+
+    return position == len(expected)
+
 
 def is_interleaving_of_two(text: str, expected: str) -> bool:
     """True if text can be split into two copies of expected, characters in order.
@@ -101,11 +125,29 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         machine: str = 'raspi3b',
         memory: str = '',
         extra_cmdline: str = '',
-        dtb: str = '') -> int:
+        dtb: str = '',
+        usb: str = '') -> int:
     audit = 'stage2=audit' in extra_cmdline
     # QEMU loads the supervisor's ELF over the word the firmware would fill, so the address goes on the command line
     if dtb:
         extra_cmdline += f' devicetree={DTB_ADDRESS:#x}'
+
+    # A 16 MB zero-filled USB stick: 'direct' on the root port (port=1 is required: without it QEMU inserts a
+    # full-speed hub), 'hub' behind QEMU's full-speed usb-hub.  The image is temporary and removed after the run.
+    usb_image = None
+    usb_args = ''
+    if usb and machine == 'raspi3b':
+        import tempfile
+        handle, usb_image = tempfile.mkstemp(prefix='usbstick-', suffix='.img')
+        os.close(handle)
+        with open(usb_image, 'wb') as stick:
+            stick.truncate(16 * 1024 * 1024)
+        if usb == 'direct':
+            usb_args = f' -drive if=none,id=usbstick,format=raw,file={usb_image} -device usb-storage,drive=usbstick,port=1'
+        elif usb == 'hub':
+            usb_args = (f' -drive if=none,id=usbstick,format=raw,file={usb_image}'
+                        f' -device usb-hub,port=1 -device usb-storage,drive=usbstick,port=1.1')
+
     cmd = (
         f'{qemu} -M {machine}'
         f'{cpu_flags(machine)}'
@@ -115,6 +157,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         f' -device loader,file={hypervisor},addr=0x40000,force-raw=on'
         f'{f" -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on" if dtb else ""}'
         f' -drive file={sdimage},if=sd,format=raw'
+        f'{usb_args}'
         f' -serial stdio'
         f' -display none'
         f' -no-reboot'
@@ -146,6 +189,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         child.expect(BOOT_READY_MARKER, timeout=TIMEOUT)
         boot_output = child.before
         child.expect(PROMPT, timeout=TIMEOUT)  # consume the initial prompt
+        prompt_output = child.before
 
         # The hypervisor's banner is the first output, ahead of the kernel's
         hyp_banner = boot_output.find('HYP: hypervisor v0.')
@@ -160,6 +204,49 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('boot', boot_output, 'Hypervisor v0.', 'HYP console: hello from EL1', 'Stage-2 protection enabled',
               'HYP S2: VideoCore memory 0x',
               'Stage-2 lockdown done', *(['Stage-2 AUDIT mode'] if audit else []))
+
+        # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The core
+        # line can interleave with the sd-card driver's, which starts at the same time.
+        if machine == 'raspi3b':
+            if contains_in_order(boot_output, 'usb: DWC2 core 4f54294a, 8 host channels'):
+                print('\nPASS [boot]: found "usb: DWC2 core 4f54294a, 8 host channels"')
+            else:
+                print('\nFAIL [boot]: expected "usb: DWC2 core 4f54294a, 8 host channels" not found in output')
+                failures += 1
+            # The root port is polled every 100 ms, so its line can arrive before the CLI marker or just after the
+            # prompt.
+            seen = boot_output + prompt_output
+            if usb in USB_BOOT_LINES:
+                # The port reset, then each device enumerated: QEMU's usb-storage is 46f4:0001, a mass-storage BOT
+                # interface (class 08/06/50).  Behind the hub it is found by polling the hub's ports, every 250 ms.
+                for line in USB_BOOT_LINES[usb]:
+                    if line in seen:
+                        print(f'\nPASS [boot]: found "{line}"')
+                        continue
+                    try:
+                        child.expect_exact(line, timeout=10)
+                        seen += child.before + line
+                        print(f'\nPASS [boot]: found "{line}"')
+                    except pexpect.TIMEOUT:
+                        print(f'\nFAIL [boot]: expected "{line}" not found in output')
+                        failures += 1
+            else:
+                if 'usb: root port connected' in seen:
+                    print('\nFAIL [boot]: a device connected with no stick attached')
+                    failures += 1
+                else:
+                    try:
+                        child.expect('usb: root port connected', timeout=1)
+                        print('\nFAIL [boot]: a device connected with no stick attached')
+                        failures += 1
+                    except pexpect.TIMEOUT:
+                        print('\nPASS [boot]: no device on the root port')
+        else:
+            if 'usb: DWC2 core' in boot_output:
+                print('\nFAIL [boot]: a usb driver started on a board without a USB controller')
+                failures += 1
+            else:
+                print('\nPASS [boot]: no usb driver on this board')
 
         # The device tree: the board's, from the generic loader, or none at all
         if dtb:
@@ -232,14 +319,20 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
         # the sd-card driver is killed during a 1 MB read, which fails; the next read waits for its successor, and every
         # file read after this goes through it.
+        # On raspi3b the usb driver is killed too, 50 ms into back-to-back reads of the stick: a read fails, its
+        # successor enumerates the bus again and lists what it listed, and the next read returns what the stick held.
         output = send_command('test drivers', timeout=120)
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
               'channel calls OK', 'case 19: channel refused OK', 'driver manager OK',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
               'sd-card: a read failed when its driver was killed', 'sd-card OK',
-              *(['case 18: device interrupts OK', 'hw-rng OK'] if machine == 'raspi3b'
-                else ['hw-rng: no hardware RNG']))
+              *(['case 18: device interrupts OK', 'hw-rng OK', 'usb OK',
+                 f'usb: {USB_DEVICES.get(usb, 0)} device(s) listed before and after its driver was killed',
+                 *(['usb: a read failed when its driver was killed', 'usb: the next read returned what the device held']
+                   if usb else [])]
+                if machine == 'raspi3b'
+                else ['hw-rng: no hardware RNG', 'usb: no USB controller here']))
 
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
@@ -389,6 +482,40 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('test wifi', output, 'test wifi: no WiFi chip here')
         output = send_command('net dhcp wlan0')
         check('wifi', output, 'wlan0: no such interface')
+
+        # usb: the Pi 3's DWC2 driver serves the channel with no devices yet; the Pi 4 and Pi 5 have no controller.
+        output = send_command('usb list')
+        if machine == 'raspi3b' and usb == 'direct':
+            check('usb', output, USB_STICK_DIRECT)
+        elif machine == 'raspi3b' and usb == 'hub':
+            check('usb', output, USB_HUB, USB_STICK_BEHIND_HUB)
+        elif machine == 'raspi3b':
+            check('usb', output, 'usb: no devices')
+        else:
+            check('usb', output, 'usb: no USB controller here')
+
+        # usb mass storage: the 16 MB stick, written and read back -- 32 blocks is the most one call moves, 16 KB, and
+        # behind the full-speed hub it takes eight channel transfers each way.  The stick starts zeroed.
+        if machine == 'raspi3b' and usb:
+            output = send_command('usb capacity')
+            check('usb storage', output, 'usb: capacity 32768 blocks of 512 bytes (16 MB)')
+            output = send_command('usb read 100 32')
+            check('usb storage', output, 'usb: read 32 block(s) at lba 100, every byte 00')
+            output = send_command('usb write 100 32 a5')
+            check('usb storage', output, 'usb: wrote 32 block(s) at lba 100, every byte a5')
+            output = send_command('usb read 100 32')
+            check('usb storage', output, 'usb: read 32 block(s) at lba 100, every byte a5')
+            output = send_command('usb write 32767 1 5a')
+            check('usb storage', output, 'usb: wrote 1 block(s) at lba 32767, every byte 5a')
+            output = send_command('usb read 32767 1')
+            check('usb storage', output, 'usb: read 1 block(s) at lba 32767, every byte 5a')
+            output = send_command('usb read 99 2')
+            check('usb storage', output, 'usb: read 2 block(s) at lba 99, bytes differ: 00 at 0, a5 at 512')
+            output = send_command('usb read 32767 2')
+            check('usb storage', output, "usb: the blocks are past the device's end or more than one transfer holds")
+        elif machine != 'raspi3b':
+            output = send_command('usb capacity')
+            check('usb storage', output, 'usb: no USB controller here')
 
         # `net trace`: the interface's frames, captured from now; none while its link is down
         output = send_command('net trace')
@@ -572,12 +699,14 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it.  It started the console and sd-card drivers at boot and restarted each after test
-        # drivers killed it.  On raspi3b the same goes for the hw-rng driver.  test net started the test NIC driver and
-        # restarted it six times, each after a kill, then killed it again to stop it; three of those restarts were
-        # for protocol errors.
+        # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
+        # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
+        # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 7), (49, 'drivers.restarts', 5 + hw_rng + 6),
-                                        (50, 'tasks.kills', 4 + hw_rng + 7), (55, 'net.protocol_errors', 3)):
+        usb_driver = 1 if machine == 'raspi3b' else 0
+        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 7 + 2 * usb_driver),
+                                        (49, 'drivers.restarts', 5 + hw_rng + 6 + usb_driver),
+                                        (50, 'tasks.kills', 4 + hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -799,6 +928,12 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
     finally:
         child.terminate(force=True)
 
+    if usb_image is not None:
+        try:
+            os.unlink(usb_image)
+        except OSError:
+            pass
+
     print(f'\n{"PASSED" if failures == 0 else "FAILED"} — {failures} failure(s)')
     return 0 if failures == 0 else 1
 
@@ -820,14 +955,15 @@ def main() -> int:
 
     print(f'=== {args.machine} Pass 1: default alignment ===')
     result = run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
-                 machine=args.machine, memory=args.memory, dtb=args.dtb)
+                 machine=args.machine, memory=args.memory, dtb=args.dtb, usb='direct')
     if result != 0:
         return result
 
-    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed ===')
+    usb_topology = ', USB stick behind a hub' if args.machine == 'raspi3b' else ''
+    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed{usb_topology} ===')
     return run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
                machine=args.machine, memory=args.memory,
-               extra_cmdline=' strict_align=1 stage2=audit sd_speed=default')
+               extra_cmdline=' strict_align=1 stage2=audit sd_speed=default', usb='hub')
 
 if __name__ == '__main__':
     sys.exit(main())

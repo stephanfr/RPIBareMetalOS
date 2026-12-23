@@ -11,6 +11,7 @@
 #include "devices/physical_timer.h"
 #include "devices/rng_proxy.h"
 #include "devices/sd_card_proxy.h"
+#include "devices/usb_chip.h"
 #include "devices/user_device_registry.h"
 #include "devices/wifi_chip.h"
 #include "services/stats_db/kernel_statistic_ids.h"
@@ -63,6 +64,7 @@ namespace
         {"sd-card", "embedded:sd_card_driver.bin", SDCardDriverArgument, CapabilityFor(UserDeviceId::SD_CARD), CapabilityFor(ChannelId::SD_CARD), Always, nullptr},
         {"test-nic", "embedded:test_nic_driver.bin", nullptr, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_NIC), nullptr, nullptr},
         {"wifi", "embedded:wifi_driver.bin", WiFiDriverArgument, CapabilityFor(UserDeviceId::WIFI_SDIO), CapabilityFor(ChannelId::WIFI), nullptr, CycleWiFiPower},
+        {"usb", "embedded:usb_driver.bin", UsbDriverArgument, CapabilityFor(UserDeviceId::USB), CapabilityFor(ChannelId::USB), UsbPresent, CycleUsbPower},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
