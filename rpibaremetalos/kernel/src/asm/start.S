@@ -7,6 +7,8 @@
 #include "os_memory_config.h"
 #include "enable_disable_irqs.h"
 #include "hypervisor_config.h"
+#include "kernel_image_config.h"
+#include "signed_image.h"
 
 #define BIT(x) (1 << (x))
 
@@ -156,6 +158,16 @@ x28_firmwareDeviceTree .req x28
 .global _start
 
 _start:
+
+    b       boot_entry
+
+    .org    _start + KERNEL_HDR_IMAGE_VERSION
+    .word   KERNEL_IMAGE_VERSION
+    .org    _start + KERNEL_HDR_SIGNED
+    .fill   SIGNED_IMAGE_HEADER_SIZE, 1, 0                      //  crypto/tools/signing_tool.py fills this in
+    .org    _start + KERNEL_HDR_SIZE
+
+boot_entry:
 
     //  Before anything overwrites it.  The hypervisor install and every C function preserve x19-x29.
 

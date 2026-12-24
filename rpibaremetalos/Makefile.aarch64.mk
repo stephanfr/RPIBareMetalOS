@@ -344,9 +344,21 @@ HYPERVISOR_AUDIT_TEST_BIN := $(HYPERVISOR_ROOT)/image/audit/hypervisor.bin
 hypervisor-audit-test:
 	$(MAKE) -C $(HYPERVISOR_ROOT) BUILD_ROOT=build/audit IMAGE_DIR=image/audit HYP_ALLOW_STAGE2_AUDIT=1
 
+#  The supervisor starts only a signed kernel.  Its header is include/kernel_image_config.h's.
+
+UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
+
+#  Rewritten only when the key changes, so choosing another signs again.
+
+SIGNING_STAMP := $(BUILD_ROOT)/signing_key
+$(shell mkdir -p $(BUILD_ROOT); echo '$(SIGNING_KEY_ID) $(SIGNING_KEY)' | cmp -s - $(SIGNING_STAMP) || echo '$(SIGNING_KEY_ID) $(SIGNING_KEY)' > $(SIGNING_STAMP))
+
+$(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+
 $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
-	$(OBJCOPY) -O binary $(ELF) $(IMG)
+	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
+	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
 	/bin/cp redistrib/*.* image/.
 	/bin/cp $(SUPERVISOR_ELF) image/.

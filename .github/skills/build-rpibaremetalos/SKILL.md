@@ -163,8 +163,9 @@ the RPi:
 
 | File | Description |
 |------|-------------|
-| `kernel8.img` | The OS kernel binary (loaded by the GPU bootloader) |
-| `supervisor.bin` | ARM stub — runs before the kernel on all 4 cores |
+| `kernel8.img` | The OS kernel binary, signed (loaded by the GPU bootloader) |
+| `hypervisor.bin` | The EL2 hypervisor, signed |
+| `supervisor.bin` | ARM stub — runs first on all 4 cores, and starts the kernel only if both signatures are good |
 | `bcm2710-rpi-3-b-plus.dtb` | Device tree — RPi 3B+ |
 | `bcm2711-rpi-4-b.dtb` | Device tree — RPi 4B |
 | `config.txt` | GPU/bootloader configuration |
@@ -224,6 +225,7 @@ automatically via `postCreateCommand`.
 |---------|-------|-----|
 | `aarch64-none-elf-gcc: not found` | `TOOLS` points to wrong location | Set `TOOLS` or create `~/dev_tools` symlink (see Toolchain section) |
 | `cannot find -lminimalclib` | Dep libraries not built | Run dep build steps above |
+| Board shows no output; green LED blinks in groups of 2 or 3 | The ARM stub refused `hypervisor.bin` (2) or `kernel8.img` (3) | Copy `supervisor.bin`, `hypervisor.bin` and `kernel8.img` from the same build |
 | `supervisor.bin: No such file` | supervisor not present | File is pre-committed; run `git lfs pull` |
 | `sd.img: No such file` | LFS file missing | Run `git lfs pull` |
 | Linker errors about undefined refs | Stale dep `.a` files | Rebuild deps with `make aarch64` |

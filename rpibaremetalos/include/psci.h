@@ -24,8 +24,9 @@
 
 #define SUPERVISOR_SIP_VERSION  0xC2000000u     //  returns SUPERVISOR_VERSION
 #define SUPERVISOR_SIP_PM_BASE  0xC2000001u     //  returns the PM block base used for OFF/RESET, 0 if none
+#define SUPERVISOR_SIP_BOOT_CHECK_TICKS 0xC2000002u //  counter ticks spent checking image SIGNED_IMAGE_TYPE_* at boot
 
-#define SUPERVISOR_VERSION      3
+#define SUPERVISOR_VERSION      4
 
 #define PSCI_RET_SUCCESS              0
 #define PSCI_RET_NOT_SUPPORTED      (-1)

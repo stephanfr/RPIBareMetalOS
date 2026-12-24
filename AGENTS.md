@@ -156,7 +156,9 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
   device: the interfaces kernel code uses, the proxies that call an EL0 driver, and the drivers still in the kernel.
 - **`kernel/config/`** -- the limits the kernel builds its dependencies with (`minimaltcpip_config.h`).
 - **`hypervisor/`** -- EL2, built and updated separately (`hypervisor/AGENTS.md`).
-- **`supervisor/`** -- EL3, the armstub.
+- **`supervisor/`** -- EL3, the armstub.  It checks the signatures of `hypervisor.bin` and `kernel8.img` in memory and
+  starts neither if one is bad: the green LED then blinks 2 for the hypervisor or 3 for the kernel, with no console
+  output.  It trusts the keys it was built with, so copy all three files to a board together.
 - **`crypto/`** -- signature checking (SHA-512, Ed25519, the signed-image header) for EL1, EL2 and EL3, the tool that
   signs images, and the committed test key.  C that calls nothing and uses no FP/SIMD, compiled by each component.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),

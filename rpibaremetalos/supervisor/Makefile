@@ -44,17 +44,29 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) \
        $(patsubst $(SRC_ROOT)/c/%.c,$(BUILD_ROOT)/c/%.o,$(C_SRC)) \
        $(patsubst $(SHARED_SRC_ROOT)/%.S,$(BUILD_ROOT)/shared/%.o,$(SHARED_ASM_SRC))
 
+#  The boot check: a hypervisor or kernel that isn't signed by a key this build trusts doesn't start.
+CRYPTO_ROOT := ../crypto
+include $(CRYPTO_ROOT)/crypto.mk
+
+OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.c,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+
 #  Auto-generated header dependency files (one .d per .o), same mechanism as the kernel:
 #  -MMD emits them, the -include at the bottom pulls them back in so editing a header
 #  rebuilds every object that includes it.
 DEPS := $(OBJ:.o=.d)
 
-BUILD_DIRS := $(BUILD_ROOT)/asm $(BUILD_ROOT)/c $(BUILD_ROOT)/shared $(IMAGE_DIR)
+BUILD_DIRS := $(BUILD_ROOT)/asm $(BUILD_ROOT)/c $(BUILD_ROOT)/crypto $(BUILD_ROOT)/shared $(IMAGE_DIR)
+
+#  Rewritten only when the keys change, so choosing others recompiles.
+KEYS_STAMP := $(BUILD_ROOT)/signing_keys
+$(shell mkdir -p $(BUILD_ROOT); echo '$(RELEASE) $(SIGNING_KEYS)' | cmp -s - $(KEYS_STAMP) || echo '$(RELEASE) $(SIGNING_KEYS)' > $(KEYS_STAMP))
+
+SIGNING_KEYS_HEADER := $(BUILD_ROOT)/signing_keys.h
 
 #  supervisor/include first so the monitor's own headers win, then the kernel's include tree
 #  for what is genuinely shared (cpu_part_nums.h, processor_cores.h), then INCLUDE_DIRS for
 #  the toolchain headers that -nostdinc otherwise hides.
-STUB_INCLUDES := -Iinclude -I../include $(INCLUDE_DIRS)
+STUB_INCLUDES := -Iinclude -I../include -I$(CRYPTO_ROOT)/include -I$(BUILD_ROOT) $(INCLUDE_DIRS)
 
 LINKER_SCRIPT_TEMPLATE := supervisor.template.ld
 LINKER_SCRIPT          := $(BUILD_ROOT)/supervisor.ld
@@ -80,8 +92,15 @@ $(BUILD_ROOT)/asm/%.o: $(SRC_ROOT)/asm/%.S | $(BUILD_DIRS)
 $(BUILD_ROOT)/shared/%.o: $(SHARED_SRC_ROOT)/%.S | $(BUILD_DIRS)
 	$(CC) -x assembler-with-cpp $(STUB_INCLUDES) $(ASM_FLAGS) -MMD -MP -g3 -c $< -o $@
 
-$(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c | $(BUILD_DIRS)
-	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only -MMD -MP -g3 -Og -c $< -o $@	#  EL3 doesn't save the kernel's FP/SIMD registers
+$(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(KEYS_STAMP) $(foreach key,$(SIGNING_KEYS),$(lastword $(subst :, ,$(key)))) | $(BUILD_DIRS)
+	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
+	mv $@.partial $@
+
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.c $(CRYPTO_ROOT)/crypto.mk | $(BUILD_DIRS)
+	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only $(CRYPTO_C_FLAGS) -fstack-usage -MMD -MP -g3 -c $< -o $@
+
+$(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c $(SIGNING_KEYS_HEADER) | $(BUILD_DIRS)
+	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -Og -c $< -o $@	#  EL3 doesn't save the kernel's FP/SIMD registers
 
 $(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/supervisor_config.h | $(BUILD_DIRS)
 	$(CPREPROCESSOR) -P -Iinclude -I../include $< -o $@

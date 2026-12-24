@@ -9,6 +9,9 @@
 #include <fixed_string>
 #include <string.h>
 #include <string_view>
+#include "asm_utility.h"
+#include "psci.h"
+#include "signed_image.h"
 
 #include "net/network.h"
 #include "platform/address_space_layout.h"
@@ -108,6 +111,23 @@ extern "C" void kernel_main()
     const Hypervisor::VersionInfo hypervisor_version = Hypervisor::Version();
     printf("Hypervisor v%u.%u (ABI %u.%u)\n", hypervisor_version.major, hypervisor_version.minor,
            hypervisor_version.abi_major, hypervisor_version.abi_minor);
+
+    //  Any other EL3 checks nothing, and says so with a negative answer.
+
+    const int64_t hypervisor_check = PSCICall(SUPERVISOR_SIP_BOOT_CHECK_TICKS, SIGNED_IMAGE_TYPE_HYPERVISOR);
+    const int64_t kernel_check = PSCICall(SUPERVISOR_SIP_BOOT_CHECK_TICKS, SIGNED_IMAGE_TYPE_KERNEL);
+
+    if ((hypervisor_check > 0) && (kernel_check > 0))
+    {
+        const int64_t ticks_per_millisecond = GetCounterFrequency() / 1000;
+
+        printf("Signatures checked at EL3: hypervisor in %ld ms, kernel in %ld ms\n", hypervisor_check / ticks_per_millisecond,
+               kernel_check / ticks_per_millisecond);
+    }
+    else
+    {
+        printf("Signatures NOT checked at EL3: supervisor.bin is not this build's\n");
+    }
 
     const FirmwareDeviceTreeCapture &device_tree = GetFirmwareDeviceTreeCapture();
 

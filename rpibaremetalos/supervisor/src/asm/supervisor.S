@@ -4,6 +4,10 @@
 
 #include "supervisor_config.h"
 
+#include "kernel_image_config.h"
+
+#define SCTLR_EL3_I (1 << 12)
+
 .section ".text.boot", "ax", %progbits
 
 .globl _start
@@ -38,8 +42,24 @@ _start:
 	msr     SCR_EL3, x10
 	isb
 
-	//  Hand off to the kernel exactly as before.
-	ldr     w4, kernel_entry32
+	//  The instruction cache is on only for the check, which is slow enough without the data cache.
+	ic      iallu
+	dsb     nsh
+	mrs     x10, SCTLR_EL3
+	orr     x10, x10, #SCTLR_EL3_I
+	msr     SCTLR_EL3, x10
+	isb
+
+	mov     x0, x9
+	bl      MonitorBootCheck                // returns only if both images are good
+
+	mrs     x10, SCTLR_EL3
+	bic     x10, x10, #SCTLR_EL3_I
+	msr     SCTLR_EL3, x10
+	isb
+
+	//  To the address that was checked, whatever the firmware put in kernel_entry32.
+	mov     x4, #KERNEL_LOAD_ADDRESS
 	ldr     w0, dtb_ptr32
 
 	mov     x1, #0

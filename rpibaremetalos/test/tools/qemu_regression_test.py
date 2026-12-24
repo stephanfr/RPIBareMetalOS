@@ -39,6 +39,9 @@ from qemu_machines import cpu_flags
 
 PROMPT = '> '
 
+# Seconds a refused boot is watched for output.  A good one prints in well under one.
+REFUSAL_WAIT = 4
+
 # Where QEMU's generic loader puts the device tree: below both machines' VideoCore memory, clear of the kernel
 DTB_ADDRESS = 0x30000000
 
@@ -204,6 +207,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
             failures += 1
         else:
             print('\nPASS [boot]: hypervisor banner precedes the kernel banner')
+
+        check('boot', boot_output, 'Signatures checked at EL3: hypervisor in ')
 
         # The kernel's first calls into EL2: the version query and a console write through hvc
         check('boot', boot_output, 'Hypervisor v0.', 'HYP console: hello from EL1', 'Stage-2 protection enabled',
@@ -962,6 +967,77 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
     return 0 if failures == 0 else 1
 
 
+def core_addresses(monitor: str) -> list:
+    """Where each core is, asked of QEMU's monitor on a Unix socket."""
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(monitor)
+        connection.sendall(b'info registers -a\nquit\n')
+        answer = b''
+
+        try:
+            while chunk := connection.recv(65536):
+                answer += chunk
+        except (socket.timeout, ConnectionResetError):
+            pass
+
+    return [int(address, 16) for address in re.findall(rb'\bPC=([0-9a-f]+)', answer)]
+
+
+def boot_refusals(qemu: str, armstub: str, kernel: str, hypervisor: str, machine: str, memory: str) -> int:
+    """The supervisor starts nothing if either image isn't signed: no output, and every core still in its region."""
+    import tempfile
+
+    with open(kernel, 'rb') as image:
+        good_kernel = image.read()
+    with open(hypervisor, 'rb') as image:
+        good_hypervisor = image.read()
+
+    def flipped(image: bytes, offset: int) -> bytes:
+        return image[:offset] + bytes([image[offset] ^ 1]) + image[offset + 1:]
+
+    # The signed-image header is at 0x40 in both, and 0x80 bytes long
+    cases = (
+        ('kernel, last byte changed', flipped(good_kernel, len(good_kernel) - 1), good_hypervisor),
+        ('hypervisor, one byte changed', good_kernel, flipped(good_hypervisor, len(good_hypervisor) // 2)),
+        ('kernel, not signed', good_kernel[:0x40] + bytes(0x80) + good_kernel[0xC0:], good_hypervisor),
+        ('hypervisor in the place of the kernel', good_hypervisor, good_hypervisor),
+    )
+
+    failures = 0
+
+    for label, kernel_image, hypervisor_image in cases:
+        with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
+            paths = [os.path.join(directory, name) for name in ('kernel8.img', 'hypervisor.bin', 'monitor')]
+
+            for path, image in zip(paths, (kernel_image, hypervisor_image)):
+                with open(path, 'wb') as output:
+                    output.write(image)
+
+            child = pexpect.spawn(
+                f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+                f' -device loader,file={paths[0]},addr=0x80000,force-raw=on'
+                f' -device loader,file={paths[1]},addr=0x40000,force-raw=on'
+                f' -monitor unix:{paths[2]},server,nowait -serial stdio -display none -no-reboot',
+                encoding='utf-8', timeout=REFUSAL_WAIT)
+
+            try:
+                outcome = child.expect([r'\S', pexpect.EOF, pexpect.TIMEOUT])
+                cores = core_addresses(paths[2]) if outcome == 2 else []
+            finally:
+                child.terminate(force=True)
+
+        if (outcome == 2) and (len(cores) == 4) and all(address < 0x40000 for address in cores):
+            print(f'PASS [boot refused: {label}]')
+        else:
+            print(f'FAIL [boot refused: {label}]: outcome {outcome}, cores at {[hex(address) for address in cores]}')
+            failures += 1
+
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='RPIBareMetalOS QEMU regression test')
     parser.add_argument('--qemu',    required=True, help='Path to qemu-system-aarch64')
@@ -979,7 +1055,11 @@ def main() -> int:
                         help='Device tree loaded for pass 1; pass 2 always runs without one')
     args = parser.parse_args()
 
-    print(f'=== {args.machine} Pass 1: default alignment ===')
+    print(f'=== {args.machine}: images the supervisor must refuse ===')
+    if boot_refusals(args.qemu, args.armstub, args.kernel, args.hypervisor, args.machine, args.memory) != 0:
+        return 1
+
+    print(f'\n=== {args.machine} Pass 1: default alignment ===')
     result = run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
                  machine=args.machine, memory=args.memory, dtb=args.dtb, usb='direct')
     if result != 0:
