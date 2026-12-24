@@ -56,7 +56,7 @@ uint64_t HypervisorHandleSync(HypervisorFrame *frame)
     switch ((uint32_t)frame->x[0])
     {
     case HVC_FN_UPDATE_PREPARE:
-        return HypervisorUpdatePrepare(frame);
+        return HypervisorUpdatePrepare(frame, core);
 
     case HVC_FN_UPDATE_JOIN:
         return HypervisorUpdateJoin(frame, state->board, core);

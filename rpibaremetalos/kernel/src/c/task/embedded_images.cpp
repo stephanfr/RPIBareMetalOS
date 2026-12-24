@@ -20,6 +20,12 @@ extern "C" const uint8_t __embedded_wifi_driver_start[];
 extern "C" const uint8_t __embedded_wifi_driver_end[];
 extern "C" const uint8_t __embedded_usb_driver_start[];
 extern "C" const uint8_t __embedded_usb_driver_end[];
+extern "C" const uint8_t __embedded_update_test_valid_start[];
+extern "C" const uint8_t __embedded_update_test_valid_end[];
+extern "C" const uint8_t __embedded_update_test_old_start[];
+extern "C" const uint8_t __embedded_update_test_old_end[];
+extern "C" const uint8_t __embedded_update_test_kernel_start[];
+extern "C" const uint8_t __embedded_update_test_kernel_end[];
 
 namespace
 {
@@ -43,6 +49,9 @@ namespace
         {"test_nic_driver.bin", __embedded_test_nic_driver_start, __embedded_test_nic_driver_end},
         {"wifi_driver.bin", __embedded_wifi_driver_start, __embedded_wifi_driver_end},
         {"usb_driver.bin", __embedded_usb_driver_start, __embedded_usb_driver_end},
+        {"update_test_valid.bin", __embedded_update_test_valid_start, __embedded_update_test_valid_end},
+        {"update_test_old.bin", __embedded_update_test_old_start, __embedded_update_test_old_end},
+        {"update_test_kernel.bin", __embedded_update_test_kernel_start, __embedded_update_test_kernel_end},
     };
 } // namespace
 

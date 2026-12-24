@@ -63,6 +63,15 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   with each other: copy, then `dc civac` the range, then `ic iallu` or `ic ialluis`.
 - **A live install never re-initializes anything the kernel owns.**  `LIVE_PRIMARY` imports the state and prints
   one line; `LIVE_SECONDARY` sets the EL2 registers only.
+- **A live update takes only a signed image.**  `UPDATE_PREPARE` copies the image to staging, then checks that copy:
+  signed as a hypervisor, by a key in this build's `SIGNING_KEYS` (`crypto/crypto.mk`), at or above
+  `HYPERVISOR_MINIMUM_VERSION`, over exactly the bytes to install.  The key defaults to the public test key, and the
+  banner then says so.
+- **Nothing may write the staging slot but `UPDATE_PREPARE`**, and only one core at a time runs it or `UPDATE_COMMIT`
+  (`BeginUpdateCall`); a second gets `HVC_BUSY`.  COMMIT refuses a mask that leaves out a core with stage-2 on: that core
+  would run code being replaced.
+- **The signature check runs on the caller's 4 KB EL2 stack** and takes about half of it.  The build writes each
+  function's stack use to a `.su` file next to its object.
 - **Persistent data lives in `HypervisorState`** (`HYP_STATE`, outside the image), never in `.data`: a live update
   replaces the image.  There is no `.bss`; the linker script fails the build if anything lands there, because
   nothing zeroes it.

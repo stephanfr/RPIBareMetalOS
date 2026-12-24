@@ -22,10 +22,11 @@
 #define HYPERVISOR_TRAMPOLINE_SIZE 0x1000
 #define HYPERVISOR_STACK_SIZE 4096 //  per core
 
-//  Image header: the first 64 bytes of hypervisor.bin.  Field offsets are for start.S.
+//  Image header: the start of hypervisor.bin.  Field offsets are for start.S.  The signed-image header
+//      (crypto/include/signed_image.h) follows the fields at HYPERVISOR_HDR_SIGNED; its image version is the build version.
 
 #define HYPERVISOR_IMAGE_MAGIC 0x50594852 //  "RHYP"
-#define HYPERVISOR_HEADER_VERSION 1
+#define HYPERVISOR_HEADER_VERSION 2
 #define HYPERVISOR_HDR_MAGIC 0x00
 #define HYPERVISOR_HDR_HEADER_VERSION 0x04
 #define HYPERVISOR_HDR_ABI_MAJOR 0x08
@@ -36,7 +37,8 @@
 #define HYPERVISOR_HDR_BUILD_VERSION 0x18
 #define HYPERVISOR_HDR_STATE_LAYOUT_MIN 0x1C
 #define HYPERVISOR_HDR_STATE_LAYOUT_CURRENT 0x1E
-#define HYPERVISOR_HDR_SIZE 0x40
+#define HYPERVISOR_HDR_SIGNED 0x40
+#define HYPERVISOR_HDR_SIZE 0xC0
 
 //  The start.S <-> HypervisorInstall contract plus the HVC interface.  A MAJOR change breaks compatibility and the
 //      kernel refuses the image; a MINOR change only adds functions.
@@ -64,6 +66,12 @@
 #endif
 
 #define HYPERVISOR_BUILD_VERSION ((HYPERVISOR_VERSION_MAJOR << 16) | HYPERVISOR_VERSION_MINOR)
+
+//  A live update takes no version below this, however well signed.  Raising it retires the images before it.
+
+#ifndef HYPERVISOR_MINIMUM_VERSION
+#define HYPERVISOR_MINIMUM_VERSION 1
+#endif
 
 //  HVC function IDs: SMCCC fast call, SMC64, owner 6 (vendor hypervisor service), so they never collide with PSCI.
 
@@ -100,6 +108,8 @@
 #define HVC_TIMED_OUT (-5)
 #define HVC_BUSY (-6) //  MAILBOX_CALL: the message is still with the VideoCore; call again with HVC_MAILBOX_CONTINUE
 #define HVC_DEVICE_FAULT (-7) //  DEVICE_TRANSFER: the device faulted EL2's access; the words before it moved
+#define HVC_SIGNATURE_REJECTED (-8) //  UPDATE_PREPARE: no signature by a key this hypervisor trusts
+#define HVC_VERSION_TOO_OLD (-9) //  UPDATE_PREPARE: below the running hypervisor's HYPERVISOR_MINIMUM_VERSION
 
 #define HVC_CONSOLE_WRITE_MAX 48 //  bytes per call, carried in x2-x7
 #define HVC_CONSOLE_WRITE_WORDS 6
@@ -149,3 +159,7 @@
 //  How long UPDATE_COMMIT waits for every joining core before it aborts the update.
 
 #define HVC_UPDATE_JOIN_TIMEOUT_MS 500
+
+//  The images `test hypervisor` stages (hypervisor/test/update_test_image.S).
+
+#define HYPERVISOR_UPDATE_TEST_IMAGE_SIZE 256

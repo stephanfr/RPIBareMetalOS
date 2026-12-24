@@ -30,7 +30,7 @@
 
 //  Each returns the exit value; on HYP_EXIT_ERET the HVC's result is already in frame->x[0].
 
-uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame);
+uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame, uint32_t core);
 uint64_t HypervisorUpdateJoin(HypervisorFrame *frame, uint32_t board, uint32_t core);
 uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t core);
 

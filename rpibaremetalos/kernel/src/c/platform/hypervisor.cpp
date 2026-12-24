@@ -208,17 +208,20 @@ namespace
 
         const int64_t prepared = Hypervisor::UpdatePrepare(image.data(), size);
 
-        if (prepared == HVC_NOT_SUPPORTED)
+        switch (prepared)
         {
-            return HypervisorUpdateResult::UNSIGNED_REFUSED;
-        }
+        case HVC_SUCCESS:
+            return Hypervisor::CommitUpdate();
 
-        if (prepared != HVC_SUCCESS)
-        {
+        case HVC_SIGNATURE_REJECTED:
+            return HypervisorUpdateResult::SIGNATURE_REJECTED;
+
+        case HVC_VERSION_TOO_OLD:
+            return HypervisorUpdateResult::VERSION_TOO_OLD;
+
+        default:
             return HypervisorUpdateResult::IMAGE_REJECTED;
         }
-
-        return Hypervisor::CommitUpdate();
     }
 }
 
@@ -591,8 +594,10 @@ const char *Hypervisor::UpdateResultText(HypervisorUpdateResult result)
         return "file unreadable";
     case HypervisorUpdateResult::IMAGE_REJECTED:
         return "image rejected";
-    case HypervisorUpdateResult::UNSIGNED_REFUSED:
-        return "the running hypervisor takes signed images only";
+    case HypervisorUpdateResult::SIGNATURE_REJECTED:
+        return "not signed by a key the running hypervisor trusts";
+    case HypervisorUpdateResult::VERSION_TOO_OLD:
+        return "older than the running hypervisor accepts";
     case HypervisorUpdateResult::OUT_OF_MEMORY:
         return "out of memory";
     case HypervisorUpdateResult::FORK_FAILED:

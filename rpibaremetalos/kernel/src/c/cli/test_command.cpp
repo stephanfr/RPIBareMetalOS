@@ -19,7 +19,9 @@
 #include "devices/video/console_video_framebuffer.h"
 #include "devices/rng_entity.h"
 #include "services/driver_manager.h"
+#include "signed_image.h"
 #include "task/channels.h"
+#include "task/embedded_images.h"
 #include "uapi/hw_rng.h"
 #include "task/tasks.h"
 #include "task/runnable.h"
@@ -3488,9 +3490,7 @@ namespace cli::commands
             return false;
         }
 
-        //  An image EL2 accepts.  Its code never runs: every update staged from it is aborted.
-
-        constexpr size_t TEST_IMAGE_SIZE = 256;
+        constexpr size_t TEST_IMAGE_SIZE = HYPERVISOR_UPDATE_TEST_IMAGE_SIZE;
 
         void Put16(uint8_t *image, uint32_t offset, uint32_t value)
         {
@@ -3504,22 +3504,19 @@ namespace cli::commands
             Put16(image, offset + 2, value >> 16);
         }
 
-        void BuildTestImage(uint8_t *image)
-        {
-            for (size_t i = 0; i < TEST_IMAGE_SIZE; i++)
-            {
-                image[i] = 0;
-            }
+        //  A signed image the build made (hypervisor/test/update_test_image.S).  Its code never runs: every update staged from
+        //      it is aborted.
 
-            Put32(image, HYPERVISOR_HDR_MAGIC, HYPERVISOR_IMAGE_MAGIC);
-            Put16(image, HYPERVISOR_HDR_HEADER_VERSION, HYPERVISOR_HEADER_VERSION);
-            Put16(image, HYPERVISOR_HDR_ABI_MAJOR, HYPERVISOR_ABI_MAJOR);
-            Put16(image, HYPERVISOR_HDR_ABI_MINOR, HYPERVISOR_ABI_MINOR);
-            Put32(image, HYPERVISOR_HDR_ENTRY_OFFSET, HYPERVISOR_HDR_SIZE);
-            Put32(image, HYPERVISOR_HDR_IMAGE_SIZE, TEST_IMAGE_SIZE);
-            Put32(image, HYPERVISOR_HDR_MEMORY_SIZE, TEST_IMAGE_SIZE);
-            Put16(image, HYPERVISOR_HDR_STATE_LAYOUT_MIN, HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE);
-            Put16(image, HYPERVISOR_HDR_STATE_LAYOUT_CURRENT, HYPERVISOR_STATE_LAYOUT_VERSION);
+        void CopyTestImage(uint8_t *image, const char *name = "update_test_valid.bin")
+        {
+            EmbeddedImage embedded = {};
+
+            memset(image, 0, TEST_IMAGE_SIZE);
+
+            if (FindEmbeddedImage(name, embedded) && (embedded.size == TEST_IMAGE_SIZE))
+            {
+                memcpy(image, embedded.image, TEST_IMAGE_SIZE);
+            }
         }
 
         //  Each corruption must be caught by EL2's validation of its staged copy, and leave nothing staged.
@@ -3546,7 +3543,7 @@ namespace cli::commands
 
             for (const Corruption &corruption : corruptions)
             {
-                BuildTestImage(image);
+                CopyTestImage(image);
 
                 if (corruption.word)
                 {
@@ -3563,7 +3560,7 @@ namespace cli::commands
 
             const uint64_t physical = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(image));
 
-            BuildTestImage(image);
+            CopyTestImage(image);
 
             failures += CheckResult(context, "prepare of 0 bytes", HVC_INVALID_PARAMETER,
                                     Hypervisor::Call(HVC_FN_UPDATE_PREPARE, {physical, 0}).x0) ? 0 : 1;
@@ -3583,6 +3580,154 @@ namespace cli::commands
                                     Hypervisor::UpdateJoin()) ? 0 : 1;
 
             return failures;
+        }
+
+        //  Well-formed images that EL2 may not run.
+
+        uint32_t CheckSignatureRejections(CLISessionContext &context, uint8_t *image)
+        {
+            uint32_t failures = 0;
+
+            const auto staged_as = [&](const char *label, int64_t expected)
+            {
+                failures += CheckResult(context, label, expected, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
+                failures += CheckResult(context, "commit after a refused signature", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
+            };
+
+            CopyTestImage(image);
+            image[TEST_IMAGE_SIZE - 1] ^= 1;
+            staged_as("image changed after it was signed", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image);
+            image[HYPERVISOR_HDR_SIGNED + SIGNED_IMAGE_HDR_KEY_ID] ^= 0x80;
+            staged_as("image signed with an unknown key", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image);
+            memset(image + HYPERVISOR_HDR_SIGNED, 0, SIGNED_IMAGE_HEADER_SIZE);
+            staged_as("image without a signature", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image, "update_test_kernel.bin");
+            staged_as("image signed as a kernel", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image, "update_test_old.bin");
+            staged_as("image below the minimum version", HVC_VERSION_TOO_OLD);
+
+            return failures;
+        }
+
+        //  Stages a changed image over and over from another core.
+
+        class RivalStager : public Runnable
+        {
+        public:
+            explicit RivalStager(uint8_t *image)
+                : image_(image)
+            {
+            }
+
+            void Run() override
+            {
+                while (stop_.load() == 0)
+                {
+                    const int64_t result = Hypervisor::UpdatePrepare(image_, TEST_IMAGE_SIZE);
+
+                    refused_.fetch_add((result == HVC_SIGNATURE_REJECTED) ? 1 : 0);
+                    wrong_.fetch_add(((result != HVC_SIGNATURE_REJECTED) && (result != HVC_BUSY)) ? 1 : 0);
+                    task::Task::GetTask().Yield();
+                }
+            }
+
+            void Stop()
+            {
+                stop_.store(1);
+            }
+
+            uint32_t Refused() const
+            {
+                return refused_.load();
+            }
+
+            uint32_t Wrong() const
+            {
+                return wrong_.load();
+            }
+
+        private:
+            uint8_t *image_;
+            minstd::atomic<uint32_t> stop_{0};
+            minstd::atomic<uint32_t> refused_{0};
+            minstd::atomic<uint32_t> wrong_{0};
+        };
+
+        //  Two cores staging at once: neither may see, or have checked, a mix of the two images.
+
+        uint32_t CheckRivalPrepare(CLISessionContext &context, uint8_t *image)
+        {
+            constexpr uint32_t ROUNDS = 200;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t cores = GetPlatformInfo().GetNumberOfCores();
+
+            if (cores < 2)
+            {
+                return 0;
+            }
+
+            uint8_t *changed = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(TEST_IMAGE_SIZE, 64));
+
+            if (changed == nullptr)
+            {
+                context << "  FAIL: no memory for the rival's image\n";
+                return 1;
+            }
+
+            CopyTestImage(image);
+            CopyTestImage(changed);
+            changed[TEST_IMAGE_SIZE - 1] ^= 1;
+
+            RivalStager rival(changed);
+            uint32_t accepted = 0;
+            uint32_t busy = 0;
+            uint32_t wrong = 0;
+
+            auto fork = context.task_manager_.ForkKernelTask(
+                &rival, task::TaskDefinition{"HypRivalStager", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ull << ((GetCoreID() + 1) % cores))});
+
+            if (fork.Failed())
+            {
+                context << "  FAIL: could not start the rival stager\n";
+                __os_dynamic_heap_resource.deallocate(changed, TEST_IMAGE_SIZE, 64);
+                return 1;
+            }
+
+            for (uint32_t i = 0; i < ROUNDS; i++)
+            {
+                const int64_t result = Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE);
+
+                accepted += (result == HVC_SUCCESS) ? 1 : 0;
+                busy += (result == HVC_BUSY) ? 1 : 0;
+                wrong += ((result != HVC_SUCCESS) && (result != HVC_BUSY)) ? 1 : 0;
+                task::Task::GetTask().Yield();
+            }
+
+            rival.Stop();
+
+            if (auto task = context.task_manager_.FindTask(fork.Value()))
+            {
+                task->Join();
+            }
+
+            __os_dynamic_heap_resource.deallocate(changed, TEST_IMAGE_SIZE, 64);
+
+            context << minstd::format(buffer, "  two cores staging at once: {} accepted, {} busy, {} of the rival's refused\n", accepted, busy, rival.Refused());
+
+            if ((accepted == 0) || (rival.Refused() == 0) || (wrong != 0) || (rival.Wrong() != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: {} and {} unexpected results\n", wrong, rival.Wrong());
+                return 1;
+            }
+
+            return 0;
         }
 
         //  A core that never joins: COMMIT times out, every joiner returns ABORTED (CommitUpdate checks that they
@@ -3606,11 +3751,29 @@ namespace cli::commands
                 withheld = (core != self) ? core : withheld;
             }
 
-            BuildTestImage(image);
+            CopyTestImage(image);
 
             if (!CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)))
             {
                 return 1;
+            }
+
+            //  How long an update holds this core at EL2, interrupts masked, for the signature: hashing adds to it by size.
+
+            const auto prepare_start = PhysicalTimer::Now();
+
+            failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
+
+            const int64_t prepare_us = minstd::chrono::duration_cast<minstd::chrono::microseconds>(PhysicalTimer::Now() - prepare_start).count();
+
+            context << minstd::format(buffer, "  a signed image of {} bytes checked and staged in {} us\n", TEST_IMAGE_SIZE, prepare_us);
+
+            //  Leaving out a core that runs the kernel is refused at once.
+
+            if (cores > 1)
+            {
+                failures += CheckResult(context, "commit without every running core", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
+                failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
             }
 
             const auto start = PhysicalTimer::Now();
@@ -3837,6 +4000,8 @@ namespace cli::commands
             else
             {
                 failures += CheckUpdateRejections(context, image);
+                failures += CheckSignatureRejections(context, image);
+                failures += CheckRivalPrepare(context, image);
                 failures += CheckUpdateAbort(context, image);
             }
 

@@ -20,7 +20,8 @@ typedef enum class HypervisorUpdateResult : uint32_t
     FILE_NOT_FOUND,
     FILE_UNREADABLE,
     IMAGE_REJECTED, //  by the kernel's header check or by EL2; the old hypervisor still runs
-    UNSIGNED_REFUSED, //  stage-2 is on and the running hypervisor was built to take signed images only
+    SIGNATURE_REJECTED, //  not signed by a key the running hypervisor trusts
+    VERSION_TOO_OLD, //  signed, but below the running hypervisor's minimum version
     OUT_OF_MEMORY,
     FORK_FAILED,    //  a joining task couldn't be started; the update was aborted
     ABORTED,        //  a core didn't join in time; the old hypervisor still runs

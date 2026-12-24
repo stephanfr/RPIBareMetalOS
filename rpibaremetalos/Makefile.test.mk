@@ -108,7 +108,7 @@ $(foreach file,$(CRYPTO_SRC), $(eval $(call make-c-goal,$(patsubst $(CRYPTO_ROOT
 $(foreach file,$(CPP_TEST_SRC), $(eval $(call make-cpp-goal,$(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(file)),$(file))))
 
 
-#  signed_image_test.cpp checks an image the signing tool signs here.
+#  The tests check an image the signing tool signs here, and the hypervisor's own check trusts the test key.
 
 $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h: test/tools/make_signed_image_fixture.py $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
 	@mkdir -p $(@D)
@@ -118,7 +118,7 @@ $(SIGNING_FIXTURE_DIR)/signing_keys.h: $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
 	@mkdir -p $(@D)
 	python3 $(SIGNING_TOOL) keys --test-key $(TEST_SIGNING_KEY) 1:$(TEST_SIGNING_KEY) > $@
 
-$(TEST_BUILD_ROOT)/signed_image_test.o $(COVERAGE_BUILD_ROOT)/signed_image_test.o: $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
+$(foreach root,$(TEST_BUILD_ROOT) $(COVERAGE_BUILD_ROOT),$(addprefix $(root)/,signed_image_test.o hypervisor_image_test.o hypervisor/hypervisor_image.o)): $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
 
 #
 #	Test coverage target follows

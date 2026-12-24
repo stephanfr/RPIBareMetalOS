@@ -4,6 +4,9 @@
 
 #include "hypervisor_image.h"
 
+#include "signed_image.h"
+#include "signing_keys.h"
+
 //  Byte reads: the header fields are only naturally aligned, and the build forbids unaligned accesses.
 
 static uint32_t Read16(const volatile uint8_t *bytes)
@@ -66,9 +69,32 @@ int64_t HypervisorImageValidate(const volatile uint8_t *image, uint64_t size, ui
     return HVC_SUCCESS;
 }
 
-int64_t HypervisorUpdateMaskCheck(uint64_t mask, uint32_t caller_core)
+int64_t HypervisorImageAuthenticate(const uint8_t *image, uint32_t image_size)
 {
-    if ((caller_core >= MAX_CORES) || ((mask >> MAX_CORES) != 0) || ((mask & (1ull << caller_core)) != 0))
+    const SignedImagePolicy policy = {
+        .type = SIGNED_IMAGE_TYPE_HYPERVISOR,
+        .header_offset = HYPERVISOR_HDR_SIGNED,
+        .minimum_version = HYPERVISOR_MINIMUM_VERSION,
+        .key_count = SIGNING_KEY_COUNT,
+        .keys = SIGNING_KEYS,
+    };
+
+    SignedImageInfo info;
+
+    const SignedImageResult result = SignedImageVerify(image, image_size, &policy, &info);
+
+    if (result == SIGNED_IMAGE_TOO_OLD)
+    {
+        return HVC_VERSION_TOO_OLD;
+    }
+
+    return ((result == SIGNED_IMAGE_SUCCESS) && (info.length == image_size)) ? HVC_SUCCESS : HVC_SIGNATURE_REJECTED;
+}
+
+int64_t HypervisorUpdateMaskCheck(uint64_t mask, uint32_t caller_core, uint64_t running)
+{
+    if ((caller_core >= MAX_CORES) || ((mask >> MAX_CORES) != 0) || ((mask & (1ull << caller_core)) != 0) ||
+        ((running & ~(mask | (1ull << caller_core))) != 0))
     {
         return HVC_INVALID_PARAMETER;
     }

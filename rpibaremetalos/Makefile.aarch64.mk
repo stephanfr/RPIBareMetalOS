@@ -286,8 +286,9 @@ user: checkdirs $(USER_BIN) $(DRIVER_BINS)
 #      isn't in the assembler's dependency output, so the object names them here.
 
 EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)
+HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
-$(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES)
+$(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES) $(HYPERVISOR_TEST_IMAGES)
 
 SUPERVISOR_ROOT    := supervisor
 SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image/supervisor.elf
@@ -309,6 +310,7 @@ $(SUPERVISOR_ELF) $(SUPERVISOR_BIN): supervisor
 HYPERVISOR_ROOT := hypervisor
 HYPERVISOR_ELF  := $(HYPERVISOR_ROOT)/image/hypervisor.elf
 HYPERVISOR_BIN  := $(HYPERVISOR_ROOT)/image/hypervisor.bin
+HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image/hypervisor_unsigned.bin
 
 .PHONY: hypervisor
 hypervisor:
@@ -319,7 +321,7 @@ hypervisor:
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
 #      an incremental build leaves kernel8.img and sd.img stale.
 
-$(HYPERVISOR_ELF) $(HYPERVISOR_BIN): hypervisor
+$(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UNSIGNED_BIN) $(HYPERVISOR_TEST_IMAGES): hypervisor
 	@:
 
 #  A second build reporting v0.2, put on the SD image next to hypervisor.bin for the live-update regression test
@@ -342,7 +344,7 @@ HYPERVISOR_AUDIT_TEST_BIN := $(HYPERVISOR_ROOT)/image/audit/hypervisor.bin
 hypervisor-audit-test:
 	$(MAKE) -C $(HYPERVISOR_ROOT) BUILD_ROOT=build/audit IMAGE_DIR=image/audit HYP_ALLOW_STAGE2_AUDIT=1
 
-$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) \
+$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(IMG)
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
@@ -352,12 +354,14 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 	/bin/cp $(HYPERVISOR_ELF) image/.
 	/bin/cp $(HYPERVISOR_BIN) image/.
 	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) image/hypervisor_v0_2.bin
+	/bin/cp $(HYPERVISOR_UNSIGNED_BIN) image/.
 	/bin/cp resources/*.txt image/.
 	/bin/cp $(USER_BIN) image/hello.bin
 	/bin/cp resources/sd.img image/.
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(USER_BIN) ::/hello.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
+	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
 		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
 		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \

@@ -27,9 +27,15 @@ extern "C"
     int64_t HypervisorImageValidate(const volatile uint8_t *image, uint64_t size, uint32_t running_layout,
                                     uint32_t *image_size);
 
-    //  UPDATE_COMMIT's mask of joining cores: real cores only, and never the caller.
+    //  The signature of an image HypervisorImageValidate passed, over exactly the 'image_size' bytes to install, by a key
+    //      this hypervisor was built to trust.  The image must already be where VM 1 can't write it.
 
-    int64_t HypervisorUpdateMaskCheck(uint64_t mask, uint32_t caller_core);
+    int64_t HypervisorImageAuthenticate(const uint8_t *image, uint32_t image_size);
+
+    //  UPDATE_COMMIT's mask of joining cores: real cores only, never the caller, and every other core in 'running'.  A core
+    //      left out would run EL2 code, and could stage another image, while this one is being installed.
+
+    int64_t HypervisorUpdateMaskCheck(uint64_t mask, uint32_t caller_core, uint64_t running);
 
 #ifdef __cplusplus
 }

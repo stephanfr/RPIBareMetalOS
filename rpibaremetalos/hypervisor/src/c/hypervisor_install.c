@@ -8,6 +8,7 @@
 #include "hypervisor_uart.h"
 
 #include "cpu_part_nums.h"
+#include "signing_keys.h"
 
 #define CPTR_EL2_NO_TRAPS 0x33FF //  RES1 bits only: no FP/SIMD or other traps
 
@@ -32,6 +33,11 @@ static void PrintBanner(uint32_t board)
     HypUartPuts(board, ") resident at EL2, ");
     HypUartPuts(board, HypBoardName(board));
     HypUartPuts(board, "\n");
+
+#if SIGNING_KEYS_INCLUDE_TEST_KEY
+    HypUartPuts(board, "HYP: trusts the public TEST KEY: anyone can sign an update for this build\n");
+#endif
+
     HypUartDrain(board);
 }
 

@@ -207,7 +207,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
         # The kernel's first calls into EL2: the version query and a console write through hvc
         check('boot', boot_output, 'Hypervisor v0.', 'HYP console: hello from EL1', 'Stage-2 protection enabled',
-              'HYP S2: VideoCore memory 0x',
+              'HYP S2: VideoCore memory 0x', 'HYP: trusts the public TEST KEY',
               'Stage-2 lockdown done', 'Stage-2 AUDIT mode' if audit else 'Stage-2 audit mode refused: -1')
 
         # The console runs at the command line's speed, read back from the UART's divisors, whose rounding is under 1%.
@@ -567,6 +567,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('hypervisor update, missing file', output, 'Hypervisor update failed: file not found')
         output = send_command('hypervisor update /hello.bin')
         check('hypervisor update, not a hypervisor', output, 'Hypervisor update failed: image rejected')
+        output = send_command('hypervisor update /hypervisor_unsigned.bin')
+        check('hypervisor update, unsigned', output, 'Hypervisor update failed: not signed by a key the running hypervisor trusts')
         output = send_command('hypervisor version')
         check('hypervisor version after failed updates', output, f'Hypervisor v0.1 (ABI {ABI})')
 
