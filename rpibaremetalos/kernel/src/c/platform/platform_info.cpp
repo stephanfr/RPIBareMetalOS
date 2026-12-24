@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file.
 
 #include "os_config.h"
+#include "platform/board_revision.h"
 #include "platform/gpu_mailbox_messages.h"
 #include "platform/kernel_command_line.h"
 
@@ -95,6 +96,11 @@ bool PlatformInfo::GetPlatformDetails(uint8_t *mailbox_register_base)
                               getARMMemoryTag.ResponseWasProvided();
 
     return platform_details_valid_;
+}
+
+bool PlatformInfo::IsRPI3BPlus() const
+{
+    return IsRPI3() && IsRPI3BPlusRevision(board_revision_);
 }
 
 void PlatformInfo::DecodeBoardRevision(minstd::string &buffer) const

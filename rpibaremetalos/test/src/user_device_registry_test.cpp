@@ -59,7 +59,7 @@ namespace
 
     TEST(UserDeviceRegistryTests, EveryBoardHasItsSDControllerWithoutAnInterrupt)
     {
-        constexpr uint64_t CONTROLLERS[] = {0x3F300000, 0xFE340000, 0x1000FFF000};
+        constexpr uint64_t CONTROLLERS[] = {0x3F202000, 0xFE340000, 0x1000FFF000};
 
         for (uint32_t i = 0; i < 3; i++)
         {
@@ -73,19 +73,34 @@ namespace
         }
     }
 
-    TEST(UserDeviceRegistryTests, TheWiFiControllerTakesTheCardInterruptOnThePi4AndPi5Only)
+    TEST(UserDeviceRegistryTests, TheWiFiControllerTakesTheCardInterruptOnEveryBoard)
+    {
+        constexpr uint64_t CONTROLLERS[] = {0x3F300000, 0xFE300000, 0x1001100000};
+
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            UserDeviceDescriptor descriptor{};
+
+            CHECK_TRUE(FindUserDevice(BOARDS[i], DEVICE_NAME_WIFI_SDIO, descriptor));
+            CHECK_EQUAL(static_cast<int>(UserDeviceId::WIFI_SDIO), static_cast<int>(descriptor.id));
+            CHECK_EQUAL(CONTROLLERS[i], descriptor.registers_physical);
+            CHECK_EQUAL(0x1000ULL, descriptor.registers_size);
+            CHECK_EQUAL(static_cast<int>(Interrupts::WIFI_SDIO), static_cast<int>(descriptor.interrupt));
+        }
+    }
+
+    TEST(UserDeviceRegistryTests, OnlyThePi3HasAUsbController)
     {
         UserDeviceDescriptor descriptor{};
 
-        CHECK_FALSE(FindUserDevice(RPIBoardType::RPI3, DEVICE_NAME_WIFI_SDIO, descriptor));
+        CHECK_TRUE(FindUserDevice(RPIBoardType::RPI3, DEVICE_NAME_USB, descriptor));
+        CHECK_EQUAL(static_cast<int>(UserDeviceId::USB), static_cast<int>(descriptor.id));
+        CHECK_EQUAL(0x3F980000ULL, descriptor.registers_physical);
+        CHECK_EQUAL(0x1000ULL, descriptor.registers_size);
+        CHECK_EQUAL(static_cast<int>(Interrupts::USB), static_cast<int>(descriptor.interrupt));
 
-        CHECK_TRUE(FindUserDevice(RPIBoardType::RPI4, DEVICE_NAME_WIFI_SDIO, descriptor));
-        CHECK_EQUAL(0xFE300000ULL, descriptor.registers_physical);
-        CHECK_EQUAL(static_cast<int>(Interrupts::WIFI_SDIO), static_cast<int>(descriptor.interrupt));
-
-        CHECK_TRUE(FindUserDevice(RPIBoardType::RPI5, DEVICE_NAME_WIFI_SDIO, descriptor));
-        CHECK_EQUAL(0x1001100000ULL, descriptor.registers_physical);
-        CHECK_EQUAL(static_cast<int>(Interrupts::WIFI_SDIO), static_cast<int>(descriptor.interrupt));
+        CHECK_FALSE(FindUserDevice(RPIBoardType::RPI4, DEVICE_NAME_USB, descriptor));
+        CHECK_FALSE(FindUserDevice(RPIBoardType::RPI5, DEVICE_NAME_USB, descriptor));
     }
 
     TEST(UserDeviceRegistryTests, LookupByNameAndByIdAgree)

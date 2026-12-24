@@ -82,6 +82,9 @@ uint64_t HypervisorHandleSync(HypervisorFrame *frame)
     case HVC_FN_DEVICE_TRANSFER:
         return HypervisorDeviceTransfer(frame);
 
+    case HVC_FN_USB_WINDOW:
+        return HypervisorUsbWindow(frame);
+
     default:
         break;
     }

@@ -61,17 +61,22 @@
 
 #define DEVICE_NAME_CONSOLE_UART    "console-uart"
 
-//  The SD card's SDHCI controller: the Pi 3's Arasan, the Pi 4's EMMC2 (the legacy controller under QEMU, where the
-//      card is), the Pi 5's BCM2712.  EL2 traps its page and refuses DMA, so it is driven by PIO.  The kernel sets the
-//      Pi 3's and 4's pins at boot.
+//  The SD card's controller: the Pi 3's SDHOST (not an SDHCI), the Pi 4's EMMC2 (the legacy controller under QEMU,
+//      where the card is), the Pi 5's BCM2712.  EL2 traps the SDHCI pages and refuses their DMA, so they are driven
+//      by PIO; the Pi 3's SDHOST page is allowed, it not being a bus master.  The kernel sets the pins at boot.
 
 #define DEVICE_NAME_SD_CARD         "sd-card"
 
-//  The WiFi chip's SDIO controller: the Pi 4's legacy Arasan, the Pi 5's sdio2.  EL2 mediates it as it does the SD
-//      card's.  The kernel sets its pins and powers the chip at boot.  QEMU has no chip, and on its raspi4b this
-//      controller holds the SD card, so there it isn't found.
+//  The WiFi chip's SDIO controller: the Pi 3's Arasan, the Pi 4's legacy Arasan, the Pi 5's sdio2.  EL2 mediates it
+//      as it does the SD card's.  The kernel sets its pins and powers the chip at boot.  QEMU has no chip, and on its
+//      raspi4b this controller holds the SD card, so there it isn't found.
 
 #define DEVICE_NAME_WIFI_SDIO       "wifi-sdio"
+
+//  The Pi 3's DWC2 USB host controller, first page.  EL2 mediates it and checks every DMA address against the USB
+//      channel's data area.  The Pi 4 and Pi 5 have no entry: their USB hosts are out of scope.
+
+#define DEVICE_NAME_USB             "usb"
 
 //  Device registers take single 32-bit loads and stores, or a byte store where a register needs one.  A load or store pair, or one that writes back its base
 //      register, can't be emulated where EL2 traps the page, so these pin the instruction rather than leave it to the

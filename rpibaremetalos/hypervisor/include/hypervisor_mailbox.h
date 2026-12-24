@@ -18,6 +18,10 @@ extern "C"
 
     uint32_t HypervisorMailboxTagAllowed(uint32_t tag);
 
+    //  1 when a tag's value buffer is one EL2 sends: SET_GPIO_STATE only for WL_ON, SET_POWER_STATE only for USB.
+
+    uint32_t HypervisorMailboxTagPayloadAllowed(uint32_t tag, const volatile uint32_t *value, uint64_t value_words);
+
     //  HVC_SUCCESS when 'message', 'size' bytes long, is a well-formed property request: its size word matches
     //      'size', its code says request, each tag is allowed and fits, and an end tag follows the last.
 

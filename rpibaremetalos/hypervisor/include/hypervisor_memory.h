@@ -45,6 +45,7 @@ extern "C"
 #define HYPERVISOR_DEVICE_MMIO_TEST 1
 #define HYPERVISOR_DEVICE_MAILBOX_PAGE 2 //  the page holding the mailbox registers
 #define HYPERVISOR_DEVICE_SDHCI 3        //  an SD host controller, which could otherwise DMA anywhere
+#define HYPERVISOR_DEVICE_USB 4          //  the DWC2 USB core, a bus master
 
     typedef struct HypervisorMediatedDevice
     {
@@ -68,6 +69,11 @@ extern "C"
 
     int64_t HypervisorTransferCheck(const volatile Stage2Tables *tables, uint32_t board, uint64_t pool_base, uint64_t port,
                                     uint64_t buffer, uint64_t words, uint64_t direction, HypervisorMediatedDevice *device);
+
+    //  USB_WINDOW's arguments (hypervisor_config.h): the physical RAM the USB controller may DMA to.  HVC_NOT_SUPPORTED
+    //      on a board without a mediated USB controller; HVC_SUCCESS for size 0, which clears the window.
+
+    int64_t HypervisorUsbWindowCheck(const volatile Stage2Tables *tables, uint32_t board, uint64_t base, uint64_t size);
 
     //  The VideoCore firmware's memory, which VM 1 must not reach: the VideoCore can write anywhere, so a kernel able
     //      to rewrite its code could have it write EL2.  The framebuffer inside it stays mapped.  A size of 0 means

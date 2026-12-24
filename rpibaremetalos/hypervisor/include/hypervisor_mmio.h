@@ -65,6 +65,26 @@ extern "C"
 
     uint32_t HypervisorSdhciFilter(uint32_t board, uint64_t offset, const HypervisorMmioAccess *access, uint64_t *value);
 
+    //  The DWC2 USB core, a bus master.  VM 1 reaches its registers with aligned 32-bit accesses, and every DMA
+    //      address and transfer size it writes is checked against the one window the kernel declared: a channel's
+    //      DMA stays inside [window_base, window_base + window_size - 2 * HYPERVISOR_USB_MAX_TRANSFER).  Device mode,
+    //      descriptor DMA, the DWC2 soft resets and split transactions are refused.
+
+#define HYP_USB_REFUSE 0
+#define HYP_USB_PASS 1
+#define HYP_USB_IGNORE 2 //  a write, dropped (as HYP_SDHCI_IGNORE)
+
+    typedef struct HypervisorUsbChannelLive //  the channel's registers as the hardware holds them, read by the caller
+    {
+        uint32_t hcchar;
+        uint32_t hctsiz;
+        uint32_t hcdma;
+    } HypervisorUsbChannelLive;
+
+    uint32_t HypervisorUsbFilter(uint64_t window_base, uint64_t window_size, uint64_t offset,
+                                 const HypervisorMmioAccess *access, uint64_t *value,
+                                 const HypervisorUsbChannelLive *live);
+
 #ifdef __cplusplus
 }
 #endif

@@ -29,6 +29,7 @@ static const uint32_t ALLOWED_TAGS[] = {
     0x00028001, //  set power state
     0x00030002, //  get clock rate
     0x00038002, //  set clock rate
+    0x00038041, //  set GPIO state: pin 129 (WL_ON) only
     0x00030048, //  notify reboot
     0x00040003, //  get physical width and height
     0x00040008, //  get pitch
@@ -47,6 +48,23 @@ uint32_t HypervisorMailboxTagAllowed(uint32_t tag)
     }
 
     return 0;
+}
+
+//  1 when a tag's value buffer is one EL2 sends: SET_GPIO_STATE only for WL_ON, SET_POWER_STATE only for USB.
+
+uint32_t HypervisorMailboxTagPayloadAllowed(uint32_t tag, const volatile uint32_t *value, uint64_t value_words)
+{
+    switch (tag)
+    {
+    case 0x00038041: //  set GPIO state: the WiFi chip's expander pin, WL_ON
+        return ((value_words == 2) && (value[0] == 129)) ? 1 : 0;
+
+    case 0x00028001: //  set power state: the USB host controller only, never the SD card or the UART
+        return ((value_words == 2) && (value[0] == 0x03)) ? 1 : 0;
+
+    default:
+        return 1;
+    }
 }
 
 int64_t HypervisorMailboxCheck(const volatile uint32_t *message, uint32_t size)
@@ -81,6 +99,11 @@ int64_t HypervisorMailboxCheck(const volatile uint32_t *message, uint32_t size)
         const uint64_t value_words = ((uint64_t)message[index + 1] + 3) / 4;
 
         if (value_words >= (uint64_t)(words - index - TAG_HEADER_WORDS))
+        {
+            return HVC_INVALID_PARAMETER;
+        }
+
+        if (!HypervisorMailboxTagPayloadAllowed(tag, &message[index + TAG_HEADER_WORDS], value_words))
         {
             return HVC_INVALID_PARAMETER;
         }

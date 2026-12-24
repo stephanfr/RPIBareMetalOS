@@ -51,10 +51,12 @@ typedef struct SDCardReply
 
 //  The controller families, which differ in bring-up.  BCM2837 is the Pi 3's Arasan controller, which comes up
 //      powered; BCM2712 is the Pi 5's, with its SDIO_CFG block at 0x400 and a reset that leaves the clock alone.
+//  BCM2835_SDHOST is the Pi 3's SDHOST controller, which the card runs on once the pins are set to ALT0.
 
 #define SD_CARD_CONTROLLER_BCM2837      0
 #define SD_CARD_CONTROLLER_BCM2711      1
 #define SD_CARD_CONTROLLER_BCM2712      2
+#define SD_CARD_CONTROLLER_BCM2835_SDHOST 3
 
 //  A driver's argument: the controller family, its base clock, and whether the bus may run at high speed (50 MHz) where
 //      the card has it, or must stay at default speed (25 MHz).

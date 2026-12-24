@@ -35,14 +35,20 @@ namespace
 
         //  The Pi 4's is EMMC2 on hardware; the kernel substitutes the legacy controller at 0xFE300000 under QEMU.
 
-        {RPIBoardType::RPI3, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0x3F300000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
+        {RPIBoardType::RPI3, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0x3F202000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI4, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0xFE340000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI5, {UserDeviceId::SD_CARD, DEVICE_NAME_SD_CARD, 0x1000FFF000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
 
-        //  The WiFi chip's SDIO controller: the Pi 4's legacy EMMC, the Pi 5's sdio2.  The card interrupt arrives on it.
+        //  The WiFi chip's SDIO controller: the Pi 3's Arasan, the Pi 4's legacy EMMC, the Pi 5's sdio2.  The card
+        //      interrupt arrives on it.
 
+        {RPIBoardType::RPI3, {UserDeviceId::WIFI_SDIO, DEVICE_NAME_WIFI_SDIO, 0x3F300000, PAGE_4K, Interrupts::WIFI_SDIO}},
         {RPIBoardType::RPI4, {UserDeviceId::WIFI_SDIO, DEVICE_NAME_WIFI_SDIO, 0xFE300000, PAGE_4K, Interrupts::WIFI_SDIO}},
         {RPIBoardType::RPI5, {UserDeviceId::WIFI_SDIO, DEVICE_NAME_WIFI_SDIO, 0x1001100000, PAGE_4K, Interrupts::WIFI_SDIO}},
+
+        //  The Pi 3's DWC2 USB host controller.  The Pi 4 and Pi 5 have none: their USB hosts are out of scope.
+
+        {RPIBoardType::RPI3, {UserDeviceId::USB, DEVICE_NAME_USB, 0x3F980000, PAGE_4K, Interrupts::USB}},
     };
 }
 

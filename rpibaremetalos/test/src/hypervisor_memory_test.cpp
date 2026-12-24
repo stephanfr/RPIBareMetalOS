@@ -253,14 +253,14 @@ namespace
 
         CHECK_TRUE(MappedAs(0x3EFFF000, STAGE2_ATTRIBUTES_NORMAL));
 
-        const uint64_t allowed[] = {0x3F003000, 0x3F104000, 0x3F200000, 0x3F201000, 0x3F215000, 0x40000000};
+        const uint64_t allowed[] = {0x3F003000, 0x3F104000, 0x3F200000, 0x3F201000, 0x3F202000, 0x3F215000, 0x40000000};
 
         for (uint64_t page : allowed)
         {
             CHECK_TRUE(MappedAs(page, STAGE2_ATTRIBUTES_DEVICE));
         }
 
-        const uint64_t blocked[] = {0x3F000000, 0x3F007000, 0x3F100000, 0x3F202000, 0x3F980000, 0x40001000, 0x40FFF000};
+        const uint64_t blocked[] = {0x3F000000, 0x3F007000, 0x3F100000, 0x3F203000, 0x3F981000, 0x3F98F000, 0x40001000, 0x40FFF000};
 
         for (uint64_t page : blocked)
         {
@@ -268,6 +268,16 @@ namespace
         }
 
         CHECK_EQUAL(STAGE2_REASON_NONE, UnmappedReason(0x41000000));
+    }
+
+    TEST(HypervisorStage2BuildTests, ThePi3sUsbCoreIsMediated)
+    {
+        Build(RPI_BOARD_ENUM_RPI3, GB_1);
+
+        CHECK_EQUAL(STAGE2_REASON_MEDIATED, UnmappedReason(0x3F980000));
+        CHECK_EQUAL(STAGE2_REASON_MEDIATED, UnmappedReason(0x3F980FFF));
+        CHECK_EQUAL(STAGE2_REASON_BLOCKED, UnmappedReason(0x3F981000));
+        CHECK_EQUAL(STAGE2_REASON_BLOCKED, UnmappedReason(0x3F98F000));
     }
 
     TEST(HypervisorStage2BuildTests, Pi4AllowsOnlyTheDevicesTheKernelUses)
@@ -513,6 +523,17 @@ namespace
         }
     }
 
+    TEST(HypervisorMediatedDeviceTests, ThePi3sUsbCoreIsMediatedAndTheOtherBoardsHaveNone)
+    {
+        CHECK_EQUAL(1U, HypervisorMediatedDeviceFor(RPI_BOARD_ENUM_RPI3, POOL_PA, 0x3F980000, &device));
+        CHECK_EQUAL(HYPERVISOR_DEVICE_USB, device.kind);
+        CHECK_EQUAL(0x3F980000ULL, device.base);
+        CHECK_EQUAL(0x1000ULL, device.size);
+
+        CHECK_EQUAL(0U, HypervisorMediatedDeviceFor(RPI_BOARD_ENUM_RPI4, POOL_PA, 0x3F980000, &device));
+        CHECK_EQUAL(0U, HypervisorMediatedDeviceFor(RPI_BOARD_ENUM_RPI5, POOL_PA, 0x3F980000, &device));
+    }
+
     TEST(HypervisorMediatedDeviceTests, AnAddressFindsTheDeviceWhosePageHoldsIt)
     {
         const uint64_t test_page = POOL_PA + HYPERVISOR_MMIO_TEST_OFFSET;
@@ -590,6 +611,65 @@ namespace
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, 0xFE340000, 4));
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(SD_DATA_PORT, GB_1 - 8, 4));
         CHECK_EQUAL(HVC_SUCCESS, Check(SD_DATA_PORT, POOL_PA - 16, 4));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorUsbWindowCheckTests)
+    {
+        Stage2Tables tables{};
+
+        void setup() override
+        {
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+        }
+
+        int64_t Check(uint64_t base, uint64_t size, uint32_t board = RPI_BOARD_ENUM_RPI3)
+        {
+            return HypervisorUsbWindowCheck(&tables, board, base, size);
+        }
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorUsbWindowCheckTests, AWindowOfNormalRamIsAccepted)
+    {
+        CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 0x10000));
+        CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 2 * HYPERVISOR_USB_MAX_TRANSFER + 0x1000));
+        CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, HYPERVISOR_USB_WINDOW_MAX));
+        CHECK_EQUAL(HVC_SUCCESS, Check(HYPERVISOR_USB_BUS_LIMIT - HYPERVISOR_USB_WINDOW_MAX, HYPERVISOR_USB_WINDOW_MAX));
+    }
+
+    TEST(HypervisorUsbWindowCheckTests, AZeroSizeClearsTheWindow)
+    {
+        CHECK_EQUAL(HVC_SUCCESS, Check(0, 0));
+        CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 0));
+    }
+
+    TEST(HypervisorUsbWindowCheckTests, AMisalignedOrOutOfRangeWindowIsRefused)
+    {
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x200800, 0x10000));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x200000, 0x10800));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x200000, 2 * HYPERVISOR_USB_MAX_TRANSFER));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x200000, HYPERVISOR_USB_WINDOW_MAX + 0x1000));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(HYPERVISOR_USB_BUS_LIMIT - 0x10000, 0x20000));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(HYPERVISOR_USB_BUS_LIMIT, 0x10000));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(UINT64_MAX - 0x1000, 0x2000));
+    }
+
+    TEST(HypervisorUsbWindowCheckTests, MemoryThatIsNotNormalRamIsRefused)
+    {
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0, 0x10000)); //  EL3 firmware
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(HYPERVISOR_LOAD_ADDRESS, 0x10000)); //  the hypervisor's region
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(POOL_PA, 0x10000)); //  the donated pool
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F000000, 0x10000)); //  the device window
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F980000, 0x10000)); //  the USB core itself
+    }
+
+    TEST(HypervisorUsbWindowCheckTests, OnlyThePi3HasAUsbControllerToWindow)
+    {
+        CHECK_EQUAL(HVC_NOT_SUPPORTED, Check(0x200000, 0x10000, RPI_BOARD_ENUM_RPI4));
+        CHECK_EQUAL(HVC_NOT_SUPPORTED, Check(0x200000, 0x10000, RPI_BOARD_ENUM_RPI5));
+        CHECK_EQUAL(HVC_NOT_SUPPORTED, Check(0x200000, 0x10000, 0));
     }
 
 #pragma GCC diagnostic push

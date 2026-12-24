@@ -25,7 +25,8 @@ typedef enum class EMMCControllerType : uint32_t
 {
     BCM2837_ARASAN = 0,
     BCM2711_EMMC2,
-    BCM2712_SDHCI
+    BCM2712_SDHCI,
+    BCM2835_SDHOST
 } EMMCControllerType;
 
 
@@ -73,6 +74,10 @@ public:
     {
         return GetBoardType() == RPIBoardType::RPI5;
     }
+
+    //  The Pi 3B+ is the only Pi 3 with the WiFi chip (board_revision.h).
+
+    bool IsRPI3BPlus() const;
     
     bool PlatformDetailsValid() const
     {

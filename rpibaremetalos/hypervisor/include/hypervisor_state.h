@@ -65,6 +65,11 @@ extern "C"
         uint32_t stage2_audit;  //  blocked pages pass through, reported; settable only before the tables are built
         uint32_t audit_reports; //  writer: whichever core reports.  Stops counting at HYPERVISOR_AUDIT_REPORTS_MAX
         uint32_t locked_down;
+
+        //  Layout 4: the USB controller's DMA window.  Writer: the core running USB_WINDOW.
+
+        uint64_t usb_window_base; //  0 size: no window, so every DMA address is refused
+        uint64_t usb_window_size;
     } HypervisorState;
 
 #ifdef __cplusplus
@@ -77,10 +82,12 @@ extern "C"
 
 #define HYPERVISOR_STATE_LAYOUT_1_SIZE offsetof(HypervisorState, stage2_built)
 #define HYPERVISOR_STATE_LAYOUT_2_SIZE offsetof(HypervisorState, mmio_test_registers)
+#define HYPERVISOR_STATE_LAYOUT_3_SIZE offsetof(HypervisorState, usb_window_base)
 
     HYP_STATE_STATIC_ASSERT(sizeof(HypervisorState) <= HYPERVISOR_STATE_SIZE, "HypervisorState outgrew its page");
     HYP_STATE_STATIC_ASSERT(HYPERVISOR_STATE_LAYOUT_1_SIZE == 0x70, "layout 1's fields moved");
     HYP_STATE_STATIC_ASSERT(HYPERVISOR_STATE_LAYOUT_2_SIZE == 0xF0, "layout 2's fields moved");
+    HYP_STATE_STATIC_ASSERT(HYPERVISOR_STATE_LAYOUT_3_SIZE == 0x140, "layout 3's fields moved");
     HYP_STATE_STATIC_ASSERT(offsetof(HypervisorState, board) == HYP_STATE_BOARD, "trampoline offset");
     HYP_STATE_STATIC_ASSERT(offsetof(HypervisorState, update_staged_image_size) == HYP_STATE_UPDATE_STAGED_IMAGE_SIZE,
                             "trampoline offset");

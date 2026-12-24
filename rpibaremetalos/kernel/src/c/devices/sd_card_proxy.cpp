@@ -280,11 +280,24 @@ namespace
             return sd_clock_hz;
         }
 
-        //  The Pi 4's card is on EMMC2, whose clock is its own; the other boards' SD controllers run from EMMC's.
+        //  The Pi 4's card is on EMMC2, whose clock is its own; the Pi 3's SDHOST runs from SOC_CORE; the other
+        //      boards' SD controllers run from EMMC's.
 
-        const MailboxClockIdentifiers clock = (GetPlatformInfo().GetEMMCControllerType() == EMMCControllerType::BCM2711_EMMC2)
-                                                  ? MailboxClockIdentifiers::EMMC2
-                                                  : MailboxClockIdentifiers::EMMC;
+        MailboxClockIdentifiers clock = MailboxClockIdentifiers::EMMC;
+
+        switch (GetPlatformInfo().GetEMMCControllerType())
+        {
+        case EMMCControllerType::BCM2711_EMMC2:
+            clock = MailboxClockIdentifiers::EMMC2;
+            break;
+
+        case EMMCControllerType::BCM2835_SDHOST:
+            clock = MailboxClockIdentifiers::SOC_CORE;
+            break;
+
+        default:
+            break;
+        }
         GPUMailbox mailbox(GetPlatformInfo().GetMailboxRegisterBase());
         GetClockRateTag clock_rate_tag(clock);
         GPUMailboxPropertyMessage message(clock_rate_tag);
@@ -322,21 +335,33 @@ ExternalMassMediaController &GetExternalMassMediaController()
 
 void PrepareSDCardPins()
 {
-    if (GetPlatformInfo().GetEMMCControllerType() == EMMCControllerType::BCM2712_SDHCI)
-    {
-        return;
-    }
-
     GPIO gpio;
 
-    for (uint8_t pin = 34; pin <= 39; pin++)
+    switch (GetPlatformInfo().GetEMMCControllerType())
     {
-        gpio.SetPinFunction(pin, GPIOPinFunction::Input);
-    }
+    case EMMCControllerType::BCM2835_SDHOST:
+        //  SDHOST is GPIO 48-53 ALT0.  GPIO 34-39 stay as they are: the WiFi driver sets them (P3-2b).
+        for (uint8_t pin = 48; pin <= 53; pin++)
+        {
+            gpio.SetPinFunction(pin, GPIOPinFunction::Alt0);
+        }
+        return;
 
-    for (uint8_t pin = 48; pin <= 53; pin++)
-    {
-        gpio.SetPinFunction(pin, GPIOPinFunction::Alt3);
+    case EMMCControllerType::BCM2712_SDHCI:
+        return;
+
+    case EMMCControllerType::BCM2837_ARASAN:
+    case EMMCControllerType::BCM2711_EMMC2:
+        for (uint8_t pin = 34; pin <= 39; pin++)
+        {
+            gpio.SetPinFunction(pin, GPIOPinFunction::Input);
+        }
+
+        for (uint8_t pin = 48; pin <= 53; pin++)
+        {
+            gpio.SetPinFunction(pin, GPIOPinFunction::Alt3);
+        }
+        return;
     }
 }
 
@@ -356,6 +381,10 @@ unsigned long SDCardDriverArgument()
 
     case EMMCControllerType::BCM2712_SDHCI:
         controller = SD_CARD_CONTROLLER_BCM2712;
+        break;
+
+    case EMMCControllerType::BCM2835_SDHOST:
+        controller = SD_CARD_CONTROLLER_BCM2835_SDHOST;
         break;
     }
 

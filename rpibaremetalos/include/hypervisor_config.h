@@ -51,7 +51,7 @@
 #define HYPERVISOR_INSTALL_LIVE_SECONDARY 2
 
 #define HYPERVISOR_STATE_MAGIC 0x41545348 //  "HSTA"
-#define HYPERVISOR_STATE_LAYOUT_VERSION 3
+#define HYPERVISOR_STATE_LAYOUT_VERSION 4
 #define HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE 1
 
 //  This build's version.  Overridable from the command line, so a test build can differ.
@@ -79,6 +79,18 @@
 #define HVC_FN_STAGE2_AUDIT (HVC_FN_BASE + 8)
 #define HVC_FN_LOCKDOWN (HVC_FN_BASE + 9)
 #define HVC_FN_DEVICE_TRANSFER (HVC_FN_BASE + 10)
+#define HVC_FN_USB_WINDOW (HVC_FN_BASE + 11)
+
+//  USB_WINDOW(base, size): the physical RAM the USB controller may DMA to, replacing any earlier window; size 0
+//      clears it.  base and size 4 KB aligned, size in (2 * HYPERVISOR_USB_MAX_TRANSFER, HYPERVISOR_USB_WINDOW_MAX],
+//      inside the controller's bus window and Normal RAM in VM 1's identity map.  HVC_NOT_SUPPORTED before stage-2
+//      is built or on a board without a mediated USB controller.
+
+#define HYPERVISOR_USB_WINDOW_MAX 0x100000
+#define HYPERVISOR_USB_MAX_TRANSFER 0x4000  //  bytes per channel transfer
+#define HYPERVISOR_USB_MAX_PACKET 512
+#define HYPERVISOR_USB_BUS_ALIAS 0xC0000000u //  the Pi 3's DMA alias of RAM (its DTB's dma-ranges)
+#define HYPERVISOR_USB_BUS_LIMIT 0x3F000000u //  RAM the alias reaches
 
 #define HVC_SUCCESS 0
 #define HVC_NOT_SUPPORTED (-1)

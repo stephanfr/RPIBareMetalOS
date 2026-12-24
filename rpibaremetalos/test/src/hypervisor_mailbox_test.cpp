@@ -13,9 +13,16 @@ namespace
 {
     constexpr uint32_t GET_BOARD_REVISION = 0x00010002;
     constexpr uint32_t GET_CLOCK_RATE = 0x00030002;
+    constexpr uint32_t SET_POWER_STATE = 0x00028001;
+    constexpr uint32_t SET_GPIO_STATE = 0x00038041;
     constexpr uint32_t ALLOCATE_MEMORY = 0x0003000C;
     constexpr uint32_t LOCK_MEMORY = 0x0003000D;
     constexpr uint32_t EXECUTE_CODE = 0x00030010;
+
+    constexpr uint32_t WL_ON_PIN = 129;
+    constexpr uint32_t USB_HCD = 0x03;
+    constexpr uint32_t SD_CARD = 0x00;
+    constexpr uint32_t UART0 = 0x01;
 
     constexpr uint32_t MAX_WORDS = HYPERVISOR_MAILBOX_MESSAGE_MAX / 4;
 
@@ -32,6 +39,12 @@ namespace
             words[count++] = value_bytes;
             words[count++] = 0;
             count += (value_bytes + 3) / 4;
+        }
+
+        void Tag(uint32_t tag, uint32_t value_bytes, uint32_t value)
+        {
+            Tag(tag, value_bytes);
+            words[count - (value_bytes + 3) / 4] = value;
         }
 
         uint32_t End()
@@ -152,5 +165,54 @@ namespace
 
         CHECK_EQUAL(HYPERVISOR_MAILBOX_MESSAGE_MAX, message.End());
         CHECK_EQUAL(HVC_SUCCESS, HypervisorMailboxCheck(message.words, HYPERVISOR_MAILBOX_MESSAGE_MAX));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorMailboxPayloadTests)
+    {
+        Message message;
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorMailboxPayloadTests, TheWifiPinIsAdmittedAndEveryOtherPinRefused)
+    {
+        CHECK_EQUAL(1U, HypervisorMailboxTagPayloadAllowed(SET_GPIO_STATE, &WL_ON_PIN, 2));
+
+        const uint32_t refused[] = {128, 130, 131, 134, 0};
+
+        for (uint32_t pin : refused)
+        {
+            CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_GPIO_STATE, &pin, 2));
+        }
+    }
+
+    TEST(HypervisorMailboxPayloadTests, OnlyTheUsbHostControllerIsAdmittedForPower)
+    {
+        CHECK_EQUAL(1U, HypervisorMailboxTagPayloadAllowed(SET_POWER_STATE, &USB_HCD, 2));
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_POWER_STATE, &SD_CARD, 2));
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_POWER_STATE, &UART0, 2));
+    }
+
+    TEST(HypervisorMailboxPayloadTests, AValueBufferOfTheWrongLengthIsRefused)
+    {
+        const uint32_t value = WL_ON_PIN;
+
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_GPIO_STATE, &value, 1));
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_GPIO_STATE, &value, 3));
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_POWER_STATE, &USB_HCD, 1));
+        CHECK_EQUAL(0U, HypervisorMailboxTagPayloadAllowed(SET_POWER_STATE, &USB_HCD, 3));
+    }
+
+    TEST(HypervisorMailboxPayloadTests, AMixedMessageIsRefusedWhenOneTagIsRefused)
+    {
+        message.Tag(GET_BOARD_REVISION, 4);
+        message.Tag(SET_GPIO_STATE, 8, WL_ON_PIN);
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorMailboxCheck(message.words, message.End()));
+
+        Message bad;
+        bad.Tag(GET_BOARD_REVISION, 4);
+        bad.Tag(SET_GPIO_STATE, 8, 128);
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorMailboxCheck(bad.words, bad.End()));
     }
 } // namespace

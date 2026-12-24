@@ -31,5 +31,6 @@ private:
     const uint8_t *BCM2837_IO_BASE = reinterpret_cast<const uint8_t *>(0x3F000000);
     const uint8_t *BCM2837_MAILBOX_REGISTER_BASE = reinterpret_cast<const uint8_t *>(BCM2837_IO_BASE + 0x0000B880);
     const uint8_t *BCM2837_EMMC_BASE = reinterpret_cast<const uint8_t *>(BCM2837_IO_BASE + 0x00300000);
+    const uint8_t *BCM2837_SDHOST_BASE = reinterpret_cast<const uint8_t *>(BCM2837_IO_BASE + 0x00202000);
     const uint32_t BCM2837_SYSTEM_CLOCK = FREQUENCY_400MHZ;
 };

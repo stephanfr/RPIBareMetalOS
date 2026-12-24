@@ -79,6 +79,8 @@ typedef enum class BCM2837Interrupts : uint32_t
     SYSTEM_TIMER_3 = 1u << 3,
 
     UART0 = 1u << (57 - 32),
+    WIFI_SDIO = 1u << (62 - 32),
+    USB = 1u << 9,
 } BCM2837Interrupts;
 
 class BCM2837ExceptionManager : public ExceptionManager
@@ -169,7 +171,6 @@ private:
         case Interrupts::SYSTEM_TIMER_0:
         case Interrupts::SYSTEM_TIMER_2:
         case Interrupts::ARM_GENERIC_TIMER:
-        case Interrupts::WIFI_SDIO:
             return false;
 
         case Interrupts::CORE_HALT: //  Already enabled in 'Initialize'
@@ -262,6 +263,14 @@ private:
         case Interrupts::UART0:
             SetRegister(BCM2837ARMCInterruptRequestRegisters::ENABLE_IRQS_2, (uint32_t)BCM2837Interrupts::UART0);
             return true;
+
+        case Interrupts::WIFI_SDIO:
+            SetRegister(BCM2837ARMCInterruptRequestRegisters::ENABLE_IRQS_2, (uint32_t)BCM2837Interrupts::WIFI_SDIO);
+            return true;
+
+        case Interrupts::USB:
+            SetRegister(BCM2837ARMCInterruptRequestRegisters::ENABLE_IRQS_1, (uint32_t)BCM2837Interrupts::USB);
+            return true;
         }
 
         return false;
@@ -275,7 +284,6 @@ private:
         case Interrupts::SYSTEM_TIMER_0:
         case Interrupts::SYSTEM_TIMER_2:
         case Interrupts::ARM_GENERIC_TIMER:
-        case Interrupts::WIFI_SDIO:
             return false;
 
         case Interrupts::CORE_HALT: 
@@ -368,6 +376,14 @@ private:
 
         case Interrupts::UART0:
             SetRegister(BCM2837ARMCInterruptRequestRegisters::DISABLE_IRQS_2, (uint32_t)BCM2837Interrupts::UART0);
+            return true;
+
+        case Interrupts::WIFI_SDIO:
+            SetRegister(BCM2837ARMCInterruptRequestRegisters::DISABLE_IRQS_2, (uint32_t)BCM2837Interrupts::WIFI_SDIO);
+            return true;
+
+        case Interrupts::USB:
+            SetRegister(BCM2837ARMCInterruptRequestRegisters::DISABLE_IRQS_1, (uint32_t)BCM2837Interrupts::USB);
             return true;
         }
 

@@ -404,6 +404,11 @@ int64_t Hypervisor::Lockdown(uint64_t table_physical, uint64_t table_size)
     return result;
 }
 
+int64_t Hypervisor::UsbWindow(uint64_t physical_base, uint64_t size)
+{
+    return Call(HVC_FN_USB_WINDOW, {physical_base, size}).x0;
+}
+
 bool Hypervisor::LockedDown()
 {
     return locked_down;

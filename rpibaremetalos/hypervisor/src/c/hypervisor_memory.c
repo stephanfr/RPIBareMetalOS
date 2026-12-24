@@ -73,11 +73,12 @@ typedef struct BoardMemory
 static const BoardMemory RPI3_MEMORY = {
     GB_1, 0x3F00B000,
     1, {{0x3F000000, 0x02000000}}, //  SoC + ARM local
-    2, {{0x3F00B000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x3F300000, HYPERVISOR_DEVICE_SDHCI}},
-    6, {{0x3F003000, PAGE_4K},  //  system timer
+    3, {{0x3F00B000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x3F300000, HYPERVISOR_DEVICE_SDHCI}, {0x3F980000, HYPERVISOR_DEVICE_USB}},
+    7, {{0x3F003000, PAGE_4K},  //  system timer
         {0x3F104000, PAGE_4K},  //  RNG
         {0x3F200000, PAGE_4K},  //  GPIO
         {0x3F201000, PAGE_4K},  //  UART0
+        {0x3F202000, PAGE_4K},  //  SDHOST: not a bus master
         {0x3F215000, PAGE_4K},  //  aux: mini UART
         {0x40000000, PAGE_4K}}, //  ARM local
     0, {{0, 0}},
@@ -254,6 +255,46 @@ int64_t HypervisorTransferCheck(const volatile Stage2Tables *tables, uint32_t bo
         ((direction != HVC_TRANSFER_TO_BUFFER) && (direction != HVC_TRANSFER_TO_DEVICE)) || (words == 0) ||
         (words > HVC_TRANSFER_MAX_WORDS) || ((buffer % 4) != 0) ||
         !Stage2RangeIsIdentity(tables, buffer, words * 4, STAGE2_ATTRIBUTES_NORMAL))
+    {
+        return HVC_INVALID_PARAMETER;
+    }
+
+    return HVC_SUCCESS;
+}
+
+//  The USB controller's DMA window: one range of Normal RAM in VM 1's identity map, so it can't be EL2's region, the
+//      pool, low memory or VideoCore memory.  The controller's bus alias reaches only the first 0x3F000000 of RAM.
+
+int64_t HypervisorUsbWindowCheck(const volatile Stage2Tables *tables, uint32_t board, uint64_t base, uint64_t size)
+{
+    const BoardMemory *memory = MemoryOf(board);
+
+    if (memory == 0)
+    {
+        return HVC_NOT_SUPPORTED;
+    }
+
+    uint32_t has_usb = 0;
+
+    for (uint32_t i = 0; i < memory->mediated_count; i++)
+    {
+        has_usb = has_usb || (memory->mediated[i].kind == HYPERVISOR_DEVICE_USB);
+    }
+
+    if (!has_usb)
+    {
+        return HVC_NOT_SUPPORTED;
+    }
+
+    if (size == 0)
+    {
+        return HVC_SUCCESS;
+    }
+
+    if (((base % STAGE2_PAGE_SIZE) != 0) || ((size % STAGE2_PAGE_SIZE) != 0) ||
+        (size <= 2 * HYPERVISOR_USB_MAX_TRANSFER) || (size > HYPERVISOR_USB_WINDOW_MAX) ||
+        (base > HYPERVISOR_USB_BUS_LIMIT) || (size > HYPERVISOR_USB_BUS_LIMIT - base) ||
+        !Stage2RangeIsIdentity(tables, base, size, STAGE2_ATTRIBUTES_NORMAL))
     {
         return HVC_INVALID_PARAMETER;
     }

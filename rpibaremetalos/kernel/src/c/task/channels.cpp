@@ -15,15 +15,21 @@
 #include "uapi/hw_rng.h"
 #include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
+#include "uapi/usb.h"
 
 namespace
 {
     constexpr const char *CHANNEL_NAMES[] = {CHANNEL_NAME_TEST_ECHO, CHANNEL_NAME_HW_RNG, CHANNEL_NAME_CONSOLE, CHANNEL_NAME_SD_CARD, CHANNEL_NAME_TEST_NIC,
-                                              CHANNEL_NAME_WIFI};
+                                              CHANNEL_NAME_WIFI, CHANNEL_NAME_USB};
 
     static_assert(sizeof(CHANNEL_NAMES) / sizeof(CHANNEL_NAMES[0]) == static_cast<uint32_t>(ChannelId::COUNT), "a name per channel");
     static_assert(static_cast<uint64_t>(ChannelId::COUNT) * USER_CHANNEL_SLOT <= USER_CHANNEL_TOP - USER_CHANNEL_BASE, "a slot per channel");
     static_assert(CHANNEL_DATA_OFFSET + CHANNEL_DATA_MAX <= USER_CHANNEL_SLOT, "a channel's memory fits its slot");
+
+    //  The USB driver's limits are EL2's: the window check and the filter refuse anything larger.
+
+    static_assert(USB_MAX_TRANSFER == HYPERVISOR_USB_MAX_TRANSFER, "the USB driver's transfer limit is EL2's");
+    static_assert(USB_MAX_PACKET == HYPERVISOR_USB_MAX_PACKET, "the USB driver's packet limit is EL2's");
 
     constexpr bool DataSizesAreValid()
     {
@@ -109,6 +115,16 @@ task::Channel &GetChannel(ChannelId id)
     return channels[static_cast<uint32_t>(id)];
 }
 
+uint64_t ChannelDataPhysical(ChannelId id)
+{
+    if ((id >= ChannelId::COUNT) || (channel_memory[static_cast<uint32_t>(id)] == 0))
+    {
+        return 0;
+    }
+
+    return channel_memory[static_cast<uint32_t>(id)] + CHANNEL_DATA_OFFSET;
+}
+
 void SetChannelListener(ChannelId id, task::ChannelListener *listener)
 {
     if (id < ChannelId::COUNT)
@@ -161,9 +177,14 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
 
     AddressSpace *space = task.UserAddressSpace();
 
+    //  The USB channel's data area is the controller's DMA window: the driver maps it Normal non-cacheable, so the
+    //      controller's writes are visible to it without cache maintenance it has no privilege to do.
+
+    const MemoryAttribute attribute = (id == ChannelId::USB) ? MemoryAttribute::NORMAL_NO_CACHING : MemoryAttribute::NORMAL;
+
     if ((space == nullptr) ||
         !space->MapPages(memory, channel_memory[static_cast<uint32_t>(id)], MemorySize(id),
-                         Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false))
+                         Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, attribute))
     {
         channel.Unbind(process_id);
         return CHANNEL_NO_MEMORY;
