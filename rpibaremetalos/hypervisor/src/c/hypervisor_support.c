@@ -126,6 +126,78 @@ uint32_t HypRP1ClockRateHz(uint32_t ctrl, uint32_t div_int)
     }
 }
 
+#define RP1_WINDOW 0x1F00000000ull
+#define RP1_FIRMWARE_WINDOW 0x1C00000000ull
+#define RP1_WINDOW_USED 0x810000ull //  the peripherals, and the MSI-X table wherever the kernel finds or puts it
+#define MB_1 0x100000ull
+
+//  Bits 31:20 of the first and last megabyte are in base_limit, bits 39:32 in base_high and limit_high.
+
+static uint64_t WindowBase(const HypPcieWindow *window)
+{
+    return ((uint64_t)(window->base_high & 0xFF) << 32) | ((uint64_t)(window->base_limit & 0xFFF0) << 16);
+}
+
+static uint64_t WindowLast(const HypPcieWindow *window)
+{
+    return ((uint64_t)(window->limit_high & 0xFF) << 32) | (window->base_limit & 0xFFF00000u) | (MB_1 - 1);
+}
+
+static uint32_t WindowReaches(const HypPcieWindow *window, uint64_t address)
+{
+    return (WindowBase(window) <= address) && (WindowLast(window) >= address + RP1_WINDOW_USED - 1);
+}
+
+//  Off is a limit below the base, or the registers' reset value of 0.
+
+static uint32_t WindowIsOff(const HypPcieWindow *window)
+{
+    return WindowLast(window) < MB_1;
+}
+
+uint32_t HypRP1WindowToAdd(const HypPcieWindow windows[HYP_PCIE_WINDOWS], HypPcieWindow *window)
+{
+    const HypPcieWindow *firmware = 0;
+    uint32_t off = HYP_PCIE_WINDOWS;
+
+    for (uint32_t i = 0; i < HYP_PCIE_WINDOWS; i++)
+    {
+        if (WindowReaches(&windows[i], RP1_WINDOW))
+        {
+            return HYP_PCIE_WINDOWS;
+        }
+
+        if (WindowReaches(&windows[i], RP1_FIRMWARE_WINDOW))
+        {
+            firmware = &windows[i];
+        }
+        else if ((off == HYP_PCIE_WINDOWS) && WindowIsOff(&windows[i]))
+        {
+            off = i;
+        }
+    }
+
+    if ((firmware == 0) || (off == HYP_PCIE_WINDOWS))
+    {
+        return HYP_PCIE_WINDOWS;
+    }
+
+    const uint64_t pci = (((uint64_t)firmware->pci_high << 32) | firmware->pci_low) + (RP1_FIRMWARE_WINDOW - WindowBase(firmware));
+
+    //  No longer than the firmware's own, and inside the 4 GB this OS maps.
+
+    const uint64_t length = WindowLast(firmware) - RP1_FIRMWARE_WINDOW;
+    const uint64_t last = RP1_WINDOW + ((length < 0xFFFFFFFFull) ? length : 0xFFFFFFFFull);
+
+    window->pci_low = (uint32_t)pci;
+    window->pci_high = (uint32_t)(pci >> 32);
+    window->base_limit = ((uint32_t)last & 0xFFF00000u) | (uint32_t)((RP1_WINDOW >> 16) & 0xFFF0);
+    window->base_high = (uint32_t)(RP1_WINDOW >> 32);
+    window->limit_high = (uint32_t)(last >> 32);
+
+    return off;
+}
+
 void HypMailboxClockRateRequest(uint32_t *message, uint32_t clock_id)
 {
     message[0] = HYP_MAILBOX_CLOCK_RATE_WORDS * sizeof(uint32_t);

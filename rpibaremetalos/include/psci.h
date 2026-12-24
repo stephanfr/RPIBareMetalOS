@@ -25,7 +25,7 @@
 #define SUPERVISOR_SIP_VERSION  0xC2000000u     //  returns SUPERVISOR_VERSION
 #define SUPERVISOR_SIP_PM_BASE  0xC2000001u     //  returns the PM block base used for OFF/RESET, 0 if none
 
-#define SUPERVISOR_VERSION      2
+#define SUPERVISOR_VERSION      3
 
 #define PSCI_RET_SUCCESS              0
 #define PSCI_RET_NOT_SUPPORTED      (-1)

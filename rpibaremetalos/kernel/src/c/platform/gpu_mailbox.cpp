@@ -93,6 +93,11 @@ namespace
 
     SpinLock message_lock;
 
+    constexpr uint32_t DIRECT_CALLS_KEPT = 8;
+
+    uint64_t direct_call_ticks[DIRECT_CALLS_KEPT];
+    uint32_t direct_call_count;
+
     //  Exclusive loads and stores need the MMU on.  Before it is, only core 0 runs.
 
     class MessageLockGuard
@@ -150,6 +155,16 @@ bool GPUMailbox::HarvestResponse(GPUMailboxPropertyMessage &message, const uint3
     return false;
 }
 
+uint32_t GPUMailbox::DirectCallCount()
+{
+    return direct_call_count;
+}
+
+uint64_t GPUMailbox::DirectCallMicroseconds(uint32_t index)
+{
+    return (index < direct_call_count) ? direct_call_ticks[index] / TimeoutInTimerTicks(1) : 0;
+}
+
 bool GPUMailbox::sendMessage(GPUMailboxPropertyMessage &message)
 {
     //  Append the 'Last Tag' to the message
@@ -204,6 +219,8 @@ bool GPUMailbox::sendMessage(GPUMailboxPropertyMessage &message)
 
     asm volatile("dsb sy" ::: "memory");
 
+    const uint64_t sent = PhysicalTimer::CurrentTicks();
+
     Register(MailboxRegister::WRITE) = request;
 
     //  Now wait for the response. The deadline covers the whole wait, including
@@ -233,6 +250,11 @@ bool GPUMailbox::sendMessage(GPUMailboxPropertyMessage &message)
         if (Register(MailboxRegister::READ) != request)
         {
             continue;
+        }
+
+        if (direct_call_count < DIRECT_CALLS_KEPT)
+        {
+            direct_call_ticks[direct_call_count++] = PhysicalTimer::CurrentTicks() - sent;
         }
 
         uint32_t *response_message = reinterpret_cast<uint32_t *>(reinterpret_cast<uint64_t>(message_ARM_address) & 0xFFFFFFFFFFFFFFF0);

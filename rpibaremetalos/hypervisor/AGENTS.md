@@ -89,6 +89,9 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
 - **The console UART after boot.**  EL2 initializes the PL011 only on a cold install, on core 0, before the kernel's
   driver exists.  After that it only transmits (`FR` polling, `DR` writes).  The kernel owns `IMSC`, `ICR` and the
   RX FIFO, and on the Pi 5 RP1's MSI-X setup.
+- **RP1's address on the Pi 5.**  Firmware up to at least 2024-09-23 maps RP1 at `0x1F00000000`, which this OS uses;
+  2026-12-02 maps it at `0x1C00000000`.  The cold install adds an outbound PCIe window at the first when it is missing
+  (`HypRP1WindowToAdd`), and turns UART0's clock on if it is off, before anything else touches RP1.
 - **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them;
   only the stage-2 fault path does, to inject an abort or to step past an emulated access, and it puts back
   `PAR_EL1` after the `AT` that finds a permission fault's IPA (`HPFAR_EL2` is UNKNOWN for those).

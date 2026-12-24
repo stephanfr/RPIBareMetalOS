@@ -493,6 +493,11 @@ public:
 
     bool sendMessage(GPUMailboxPropertyMessage &message);
 
+    //  How long the first messages sent without EL2, at boot, took to be answered.
+
+    static uint32_t DirectCallCount();
+    static uint64_t DirectCallMicroseconds(uint32_t index);
+
 private:
     typedef enum class MailboxRegister
     {

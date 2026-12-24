@@ -269,7 +269,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<19>
+    //  test mailbox: how long the VideoCore takes to answer a property message
+
+    class CLITestMailboxCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestMailboxCommand instance;
+
+        CLITestMailboxCommand()
+            : CLICommandExecutor("mailbox")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<20>
     {
     public:
         static const CLITestCommand instance;
@@ -293,7 +308,8 @@ namespace cli::commands
                                         CLITestNetCommand::instance,
                                         CLITestWiFiCommand::instance,
                                         CLITestFPSIMDCommand::instance,
-                                        CLITestSignatureCommand::instance})
+                                        CLITestSignatureCommand::instance,
+                                        CLITestMailboxCommand::instance})
         {
         }
     };

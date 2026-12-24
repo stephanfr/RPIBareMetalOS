@@ -31,6 +31,28 @@ extern "C"
 
     uint32_t HypRP1ClockRateHz(uint32_t ctrl, uint32_t div_int);
 
+#define HYP_RP1_CLOCK_XOSC_CTRL 0x840u //  a CTRL value: enabled, from the 50 MHz crystal
+
+    //  One outbound window of the Pi 5's PCIe root complex, as its registers hold it: the CPU addresses it answers and
+    //      the PCI address they reach.
+
+#define HYP_PCIE_WINDOWS 4
+
+    typedef struct HypPcieWindow
+    {
+        uint32_t pci_low;
+        uint32_t pci_high;
+        uint32_t base_limit;
+        uint32_t base_high;
+        uint32_t limit_high;
+    } HypPcieWindow;
+
+    //  The firmware reaches RP1 at 0x1F00000000 or, since some release after 2024-09-23, at 0x1C00000000.  This OS uses
+    //      the first.  The index of the window to write 'window' to so RP1 answers there too, or HYP_PCIE_WINDOWS when
+    //      it already does or can't be made to.
+
+    uint32_t HypRP1WindowToAdd(const HypPcieWindow windows[HYP_PCIE_WINDOWS], HypPcieWindow *window);
+
     //  A VideoCore mailbox property message, HYP_MAILBOX_CLOCK_RATE_WORDS long, with one GET_CLOCK_RATE tag, and its
     //      answer: the rate in Hz, or 0 unless the firmware answered successfully for that clock.
 
