@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "baud_rates.h"
 #include "character_io.h"
 #include "heaps.h"
 #include "isr/isr.h"
@@ -42,39 +43,6 @@ typedef enum class RP1PL011Registers : uintptr_t
     UART0_MIS  = 0x40,
     UART0_ICR  = 0x44,
 } RP1PL011Registers;
-
-typedef enum class BaudRates : uint32_t
-{
-    BAUD_RATE_300    = 300,
-    BAUD_RATE_1200   = 1200,
-    BAUD_RATE_2400   = 2400,
-    BAUD_RATE_4800   = 4800,
-    BAUD_RATE_9600   = 9600,
-    BAUD_RATE_14400  = 14400,
-    BAUD_RATE_19200  = 19200,
-    BAUD_RATE_38400  = 38400,
-    BAUD_RATE_57600  = 57600,
-    BAUD_RATE_115200 = 115200
-} BaudRates;
-
-inline BaudRates BaudRateFromInteger(uint32_t value)
-{
-    switch (value)
-    {
-    case 300:    return BaudRates::BAUD_RATE_300;
-    case 1200:   return BaudRates::BAUD_RATE_1200;
-    case 2400:   return BaudRates::BAUD_RATE_2400;
-    case 4800:   return BaudRates::BAUD_RATE_4800;
-    case 9600:   return BaudRates::BAUD_RATE_9600;
-    case 14400:  return BaudRates::BAUD_RATE_14400;
-    case 19200:  return BaudRates::BAUD_RATE_19200;
-    case 38400:  return BaudRates::BAUD_RATE_38400;
-    case 57600:  return BaudRates::BAUD_RATE_57600;
-    default:     return BaudRates::BAUD_RATE_115200;
-    }
-}
-
-constexpr BaudRates DEFAULT_BAUD_RATE = BaudRates::BAUD_RATE_115200;
 
 class UARTBase
 {
@@ -188,6 +156,15 @@ public:
         WriteRegister(IMSC_REG_OFFSET, 0);
         WriteRegister(CR_REG_OFFSET, (1 << 0) | (1 << 8) | (1 << 9));  // UARTEN, TXE, RXE
         initialized_ = true;
+    }
+
+    //  Read back from the divisors, so the line's real speed, within rounding, and not the one asked for.  0 if unset.
+
+    uint32_t LineSpeed() const
+    {
+        const uint32_t divisor_x64 = (ReadRegister(IBRD_REG_OFFSET) << 6) | ReadRegister(FBRD_REG_OFFSET);
+
+        return (divisor_x64 == 0) ? 0 : static_cast<uint32_t>((static_cast<uint64_t>(uart_clock_hz_) * 4) / divisor_x64);
     }
 
     //  The byte received, untranslated, if one is waiting.

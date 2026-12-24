@@ -46,11 +46,11 @@ public:
         return hardware_rng_.get();
     }
 
-    void RegisterDevices() override
+    void RegisterDevices(BaudRates console_speed) override
     {
         // Register UART0 (PL011 at 4MHz)
 
-        auto uart0 = make_static_unique<RPi4UART0>(BaudRates::BAUD_RATE_115200, "SERIAL", 4000000);
+        auto uart0 = make_static_unique<RPi4UART0>(console_speed, "SERIAL", 4000000);
         uart0->Initialize();
         GetOSEntityRegistry().AddEntity(uart0);
 

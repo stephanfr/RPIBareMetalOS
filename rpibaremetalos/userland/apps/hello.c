@@ -36,6 +36,9 @@
 //                is refused, and reports 0x1900 + its failure count as case 18 does
 //      20 -> checks its FP/SIMD registers start at zero and survive switches and syscalls; reports 0x2000 + its failure
 //                count in the gauge, then waits for the kernel to set it to 2 (a service)
+//      21 -> the kernel-only clone call  -> refused, its result pointers not written
+//      22 -> calls a kernel function that only returns, payload bytes into the kernel's linear map
+//                                                         -> permission fault (UXN)
 
 
 #include <stdint.h>
@@ -231,6 +234,15 @@ static int TestDeviceCalls(unsigned long flags)
                       "case 18: FAIL a transfer past the registers was not refused\n");
     failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)KERNEL_VA_BASE, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_BAD_ADDRESS,
                       "case 18: FAIL a transfer into kernel memory was not refused\n");
+
+    //  Its own registers, mapped for it to read and write, but not memory the kernel copies through.
+
+    failures += Check(sc_FindProcess(HELLO_BINARY_PATH, 0, (uint32_t *)(registers + TIMER_C3)) == USER_STATISTIC_BAD_ADDRESS,
+                      "case 18: FAIL a result into the device's registers was not refused\n");
+    failures += Check(sc_FindProcess((const char *)registers, 0, words) == USER_STATISTIC_INVALID_ARGUMENT,
+                      "case 18: FAIL a string in the device's registers was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)registers, 1, DEVICE_TRANSFER_TO_DEVICE) == DEVICE_BAD_ADDRESS,
+                      "case 18: FAIL a transfer from the device's registers was not refused\n");
 
     const uint32_t before = DeviceRead32(registers + TIMER_CLO);
     sc_Sleep(2000);
@@ -1066,6 +1078,36 @@ int main(unsigned long arg)
         case 20:
             ReportToTheKernel(CASE_20_REPORT + TestFPRegisters(payload));
             break;
+
+        case 21:
+        {
+            //  No stub in the runtime: the user ABI doesn't offer it.
+
+            static const char name[] = "clone";
+            uint64_t results[3] = {0x21212121, 0x21212121, 0x21212121};
+
+            register uint64_t x0 __asm__("x0") = (uint64_t)name;
+            register uint64_t x1 __asm__("x1") = 0;
+            register uint64_t x2 __asm__("x2") = (uint64_t)&results[0];
+            register uint64_t x3 __asm__("x3") = (uint64_t)&results[1];
+            register uint64_t x8 __asm__("x8") = SYS_CLONE_NUMBER;
+
+            __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory", "cc");
+
+            const int refused = ((int)x0 == SYS_NOT_PERMITTED) && (results[0] == 0x21212121) && (results[1] == 0x21212121) &&
+                                (results[2] == 0x21212121);
+
+            sc_Write(refused ? "case 21: clone refused OK\n" : "case 21: FAIL clone was not refused\n");
+            break;
+        }
+
+        case 22:
+        {
+            sc_Write("case 22: calling a kernel function\n");
+            ((void (*)(void))(KERNEL_VA_BASE + payload))();
+            sc_Write("case 22: NOT KILLED\n");
+            break;
+        }
 
         default:
             sc_Write("unknown case\n");

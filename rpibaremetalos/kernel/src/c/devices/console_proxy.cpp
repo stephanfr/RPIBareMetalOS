@@ -6,9 +6,11 @@
 
 #include <string.h>
 
+#include <algorithm>
 #include <lockfree/spsc_queue>
 
 #include "asm_utility.h"
+#include "devices/baud_rates.h"
 #include "devices/character_io.h"
 #include "devices/physical_timer.h"
 #include "heaps.h"
@@ -56,11 +58,17 @@ namespace
     //      not sleep spins only briefly.  Either then sends the byte through EL2.
 
     constexpr milliseconds STALL_LIMIT(2000);
-    constexpr milliseconds SPIN_LIMIT(10);
+    constexpr milliseconds MIN_SPIN_LIMIT(10);
 
     constexpr milliseconds INPUT_POLL(10);
-    constexpr milliseconds FLUSH_LIMIT(200);
+    constexpr milliseconds FLUSH_STALL_LIMIT(200);
 
+    //  The driver takes bytes from the ring only as its FIFO nearly empties, so a slow line can go that long without
+    //      visible progress.
+
+    constexpr uint32_t UART_FIFO_SIZE = 32;
+
+    constexpr uint32_t CONSOLE_TX_RING_BYTES = CONSOLE_TX_RING_SIZE;
     constexpr uint32_t RING_MASK = CONSOLE_TX_RING_SIZE - 1;
 
     static_assert((CONSOLE_TX_RING_SIZE & RING_MASK) == 0, "the ring's size is a power of two");
@@ -75,7 +83,9 @@ namespace
     public:
         explicit ConsoleProxy(CharacterIODevice &uart)
             : CharacterIODevice(true, "console", "CONSOLE"),
-              uart_(uart)
+              uart_(uart),
+              line_speed_(uart.LineSpeed()),
+              spin_limit_(minstd::max<microseconds>(MIN_SPIN_LIMIT, TimeToTransmit(2 * UART_FIFO_SIZE, line_speed_)))
         {
         }
 
@@ -161,6 +171,11 @@ namespace
             return uart_.EnableInterruptSource();
         }
 
+        uint32_t LineSpeed() const override
+        {
+            return line_speed_;
+        }
+
         void Posted(const uint8_t *message, size_t length) override
         {
             ConsoleInputHeader header;
@@ -236,18 +251,34 @@ namespace
 
         void Flush()
         {
-            const auto deadline = PhysicalTimer::Now() + FLUSH_LIMIT;
+            uint32_t head;
 
-            while ((ConsoleChannel().Server() != 0) && (PhysicalTimer::Now() < deadline))
             {
-                uint32_t head;
+                Guard guard(lock_);
+                head = head_;
+            }
 
+            uint32_t waiting = head - SharedTail();
+
+            //  A second limit for the whole, each byte a "\r\n" at worst: the driver is untrusted, and one that
+            //      crept along would otherwise hold up a reboot.
+
+            auto progress_at = PhysicalTimer::Now();
+            const auto deadline = progress_at + FLUSH_STALL_LIMIT + TimeToTransmit(2 * minstd::min(waiting, CONSOLE_TX_RING_BYTES), line_speed_);
+
+            //  More than a ring is the tail past 'head', with later output, or somewhere impossible.
+
+            while ((ConsoleChannel().Server() != 0) && (waiting != 0) && (waiting <= CONSOLE_TX_RING_BYTES))
+            {
+                const auto now = PhysicalTimer::Now();
+                const uint32_t still_waiting = head - SharedTail();
+
+                if (still_waiting != waiting)
                 {
-                    Guard guard(lock_);
-                    head = head_;
+                    waiting = still_waiting;
+                    progress_at = now;
                 }
-
-                if (SharedTail() == head)
+                else if ((now >= deadline) || ((now - progress_at) >= FLUSH_STALL_LIMIT))
                 {
                     return;
                 }
@@ -282,6 +313,8 @@ namespace
         };
 
         CharacterIODevice &uart_;
+        const uint32_t line_speed_;
+        const microseconds spin_limit_;
 
         SpinLock lock_;
         uint32_t head_ = 0;                     //  under lock_; the driver can rewrite the shared copy, so not that
@@ -354,7 +387,7 @@ namespace
         {
             task::TaskImpl &self = task::TaskImpl::GetTask();
             const bool may_block = self.MayBlock();
-            const milliseconds limit = may_block ? STALL_LIMIT : SPIN_LIMIT;
+            const microseconds limit = may_block ? microseconds(STALL_LIMIT) : spin_limit_;
 
             auto progress_at = PhysicalTimer::Now();
             uint32_t tail = SharedTail();
@@ -378,7 +411,7 @@ namespace
                     tail = SharedTail();
                     progress_at = now;
                 }
-                else if (duration_cast<milliseconds>(now - progress_at) >= limit)
+                else if (duration_cast<microseconds>(now - progress_at) >= limit)
                 {
                     if (may_block)
                     {

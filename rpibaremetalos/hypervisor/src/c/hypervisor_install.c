@@ -73,6 +73,10 @@ uint64_t HypervisorInstallCore(uint64_t board, uint64_t core, uint64_t mode)
     WRITE_SYSREG(CPTR_EL2, CPTR_EL2_NO_TRAPS);
     WRITE_SYSREG(HSTR_EL2, 0);
 
+    //  No debug trap: HypervisorHandleSync has no way to answer one, so it would let EL0 park the core.
+
+    WRITE_SYSREG(MDCR_EL2, HypMonitorDebugConfig(READ_SYSREG(PMCR_EL0)));
+
     //  CNTVOFF_EL2 must stay 0: the kernel's deadline timer is CNTV and assumes CNTVCT == CNTPCT.
 
     WRITE_SYSREG(CNTHCTL_EL2, READ_SYSREG(CNTHCTL_EL2) | CNTHCTL_EL1PCTEN | CNTHCTL_EL1PCEN);

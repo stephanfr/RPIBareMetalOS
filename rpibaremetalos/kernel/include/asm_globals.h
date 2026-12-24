@@ -13,6 +13,7 @@
 //
 
 extern const unsigned int __start;
+extern const unsigned int __text_end;
 
 extern const unsigned int __bss_start;
 extern const unsigned int __bss_end;

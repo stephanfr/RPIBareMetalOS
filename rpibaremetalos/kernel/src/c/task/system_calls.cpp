@@ -19,14 +19,13 @@ namespace syscall
 {
     namespace
     {
-        //  A kernel task -- no address space, as the user-copy functions test -- sees every user statistic.  A
-        //      USER_TASK or SERVICE_TASK never counts as one, even once its address space is gone.
+        //  The kernel sees every user statistic.
 
         system_stats::UserStatisticReader CurrentStatisticReader()
         {
             const task::TaskImpl &task = task::TaskImpl::GetTask();
 
-            if ((task.UserAddressSpace() == nullptr) && (task.Type() != task::Task::TaskType::USER_TASK) && (task.Type() != task::Task::TaskType::SERVICE_TASK))
+            if (task.TrustedAsKernel())
             {
                 return system_stats::UserStatisticReader::Kernel();
             }
@@ -72,6 +71,14 @@ namespace syscall
     
     int CloneTask( const char* name, MemoryPagePointer stack, task::TaskResultCodes &result_code, UUID &result)
     {
+        //  The dispatcher already refuses EL0.  A clone gets the caller's type but no address space, so a process's
+        //      would be neither a process nor the kernel's.
+
+        if (!task::TaskImpl::GetTask().TrustedAsKernel())
+        {
+            return SYS_CLONE_FAILURE;
+        }
+
         //  `name` is a USER pointer.  TaskDefinition's const char* constructor strlen()s and
         //      copies it at EL1, so it has to be brought across first -- the same reason
         //      Write() cannot hand `buf` straight to *stdout.
@@ -347,12 +354,43 @@ namespace syscall
     }
 }
 
-extern "C" void *const __system_call_table[] = {(void *)syscall::Write, (void *)syscall::Malloc, (void *)syscall::CloneTask, (void *)syscall::Exit, (void *)syscall::Yield,
-                                               (void *)syscall::FindStatistic, (void *)syscall::ReadStatistic,
-                                               (void *)syscall::FindProcess, (void *)syscall::Sleep,
-                                               (void *)syscall::DeviceOpen, (void *)syscall::InterruptWait, (void *)syscall::InterruptAck,
-                                               (void *)syscall::ChannelOpen, (void *)syscall::ChannelReceive, (void *)syscall::ChannelReply,
-                                               (void *)syscall::ChannelPost, (void *)syscall::InterruptRoute,
-                                               (void *)syscall::DeviceTransfer};
+//  Indexed by system call number and read by the dispatchers in isr_process_management.S.  EL0 gets SYS_NOT_PERMITTED from
+//      an entry that isn't ANY, one that leaves it out included.
+
+typedef enum class SystemCallCallers : uint64_t
+{
+    KERNEL_ONLY = 0,
+    ANY = 1
+} SystemCallCallers;
+
+struct SystemCallEntry
+{
+    void *handler_;
+    SystemCallCallers callers_;
+};
+
+static_assert(sizeof(SystemCallEntry) == (1 << S_SYSTEM_CALL_ENTRY_SHIFT), "the dispatchers index the table by this");
+static_assert(__builtin_offsetof(SystemCallEntry, callers_) == 8, "the EL0 dispatcher loads both fields as a pair");
+
+extern "C" const SystemCallEntry __system_call_table[] = {
+    {(void *)syscall::Write, SystemCallCallers::ANY},
+    {(void *)syscall::Malloc, SystemCallCallers::ANY},
+    {(void *)syscall::CloneTask, SystemCallCallers::KERNEL_ONLY},
+    {(void *)syscall::Exit, SystemCallCallers::ANY},
+    {(void *)syscall::Yield, SystemCallCallers::ANY},
+    {(void *)syscall::FindStatistic, SystemCallCallers::ANY},
+    {(void *)syscall::ReadStatistic, SystemCallCallers::ANY},
+    {(void *)syscall::FindProcess, SystemCallCallers::ANY},
+    {(void *)syscall::Sleep, SystemCallCallers::ANY},
+    {(void *)syscall::DeviceOpen, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptWait, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptAck, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelOpen, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReceive, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReply, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelPost, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptRoute, SystemCallCallers::ANY},
+    {(void *)syscall::DeviceTransfer, SystemCallCallers::ANY},
+};
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

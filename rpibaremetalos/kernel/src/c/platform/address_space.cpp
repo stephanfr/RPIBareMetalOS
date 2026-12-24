@@ -5,6 +5,7 @@
  */
 
 #include "platform/address_space.h"
+#include "platform/user_page_access.h"
 
 #include <atomic>
 #include <string.h>
@@ -460,6 +461,14 @@ bool AddressSpace::Translate(uint64_t user_va, uint64_t &physical_out) const
         return false;
     }
 
+    VMSAv8_64_DESCRIPTOR desc{};
+    desc.Raw64 = *entry;
+
+    if (!KernelMayCopyThrough(desc.MemAttr))
+    {
+        return false;
+    }
+
     physical_out = DescriptorPhysical(*entry) | (user_va & (PAGE_SIZE - 1));
 
     return true;
@@ -489,7 +498,7 @@ bool AddressSpace::TranslateForWrite(uint64_t user_va, uint64_t &physical_out) c
     //      become a valid destination merely by not being read-only.  UXN == 0 additionally
     //      refuses executable pages, so no I-cache maintenance is ever needed after a write.
 
-    if ((desc.S2AP != EL1_READ_WRITE_EL0_READ_WRITE) || (desc.UXN == 0))
+    if ((desc.S2AP != EL1_READ_WRITE_EL0_READ_WRITE) || (desc.UXN == 0) || !KernelMayCopyThrough(desc.MemAttr))
     {
         return false;
     }

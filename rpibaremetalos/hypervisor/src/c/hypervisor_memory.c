@@ -350,7 +350,7 @@ int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uin
 {
     if ((HypervisorRamSizeCheck(board, ram_size) != HVC_SUCCESS) ||
         (HypervisorDonationCheck(board, pool_base, HYPERVISOR_POOL_SIZE) != HVC_SUCCESS) ||
-        (pool_base + HYPERVISOR_POOL_SIZE > ram_size))
+        (pool_base + HYPERVISOR_POOL_SIZE > ram_size) || (videocore->size == 0))
     {
         return HVC_INVALID_PARAMETER;
     }
@@ -366,12 +366,12 @@ int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uin
 
     //  Before the device windows: the Pi 3's VideoCore memory runs to 1 GB, under its peripherals.
 
-    if ((result == STAGE2_SUCCESS) && (videocore->size != 0))
+    if (result == STAGE2_SUCCESS)
     {
         result = Stage2Unmap(tables, videocore->base, videocore->size, STAGE2_REASON_VIDEOCORE);
     }
 
-    if ((result == STAGE2_SUCCESS) && (videocore->size != 0) && (videocore->framebuffer_size != 0))
+    if ((result == STAGE2_SUCCESS) && (videocore->framebuffer_size != 0))
     {
         result = Stage2Map(tables, videocore->framebuffer_base, videocore->framebuffer_base,
                            videocore->framebuffer_size, STAGE2_ATTRIBUTES_NORMAL);

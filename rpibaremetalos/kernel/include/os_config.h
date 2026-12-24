@@ -73,13 +73,6 @@ constexpr size_t MAX_KERNEL_COMMAND_LINE_KEY = 64;
 constexpr size_t MAX_KERNEL_COMMAND_LINE_VALUE = 64;
 
 //
-//  Bootup defaults
-//
-
-constexpr const char* DEAULT_SERIAL_CONSOLE = "UART0";
-constexpr uint32_t DEFAULT_SERIAL_CONSOLE_BAUD_RATE = 115200;
-
-//
 //  OS Entity Limits
 //
 

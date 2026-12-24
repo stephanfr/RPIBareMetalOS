@@ -41,6 +41,7 @@ SERIAL_BAUD                    ?= 57600
 
 BUILD_DIRS := $(IMAGE_DIR) $(BUILD_ROOT) $(BUILD_ROOT)/user\
 $(BUILD_ROOT)/asm \
+$(BUILD_ROOT)/crypto \
 $(BUILD_ROOT)/c \
 $(BUILD_ROOT)/c/utility \
 $(BUILD_ROOT)/c/platform \
@@ -118,9 +119,17 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 #  Auto-generated header dependency files (one .d per .o). -MMD emits them during
 #  compilation; the -include at the bottom of this file pulls them back in so that
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
+#  Signature checking, built here as EL2 and EL3 need it: general registers only, and calling nothing.
+
+CRYPTO_ROOT := crypto
+include $(CRYPTO_ROOT)/crypto.mk
+
+CRYPTO_OBJ := $(patsubst $(CRYPTO_ROOT)/src/%.c,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+OBJ += $(CRYPTO_OBJ)
+
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude $(INCLUDE_DIRS)
+INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS)
 LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
 LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
 
@@ -163,7 +172,7 @@ check_boot_asm:
 	    exit 1; \
 	fi
 
-all: checkdirs check_boot_asm $(IMG)
+all: checkdirs check_boot_asm check_crypto_self_contained $(IMG)
 
 #  Default target: clean build + regression gate.  Fails immediately if the
 #  regression script exits non-zero (Make propagates the exit code).
@@ -325,6 +334,14 @@ hypervisor-update-test:
 $(HYPERVISOR_UPDATE_TEST_BIN): hypervisor-update-test
 	@:
 
+#  The regression's audit pass boots this one: the default build refuses stage2=audit.
+
+HYPERVISOR_AUDIT_TEST_BIN := $(HYPERVISOR_ROOT)/image/audit/hypervisor.bin
+
+.PHONY: hypervisor-audit-test
+hypervisor-audit-test:
+	$(MAKE) -C $(HYPERVISOR_ROOT) BUILD_ROOT=build/audit IMAGE_DIR=image/audit HYP_ALLOW_STAGE2_AUDIT=1
+
 $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(IMG)
@@ -345,6 +362,18 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
 		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
 		mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
+	fi
+
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.c $(CRYPTO_ROOT)/crypto.mk | checkdirs
+	$(CC) -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS) $(C_FLAGS) $(CRYPTO_C_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -c $< -o $@
+
+#  EL2 and EL3 have no libc to call, and no .bss.
+
+.PHONY: check_crypto_self_contained
+check_crypto_self_contained: $(CRYPTO_OBJ)
+	@$(LD) -r $(CRYPTO_OBJ) -o $(BUILD_ROOT)/crypto/all.elf
+	@if $(OBJCOPY:objcopy=nm) $(BUILD_ROOT)/crypto/all.elf | grep -E ' [UbBdDC] '; then \
+	    echo "ERROR: the signature check calls a library or has writable data (above)"; exit 1; \
 	fi
 
 $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
@@ -370,7 +399,7 @@ deps: $(DEP_LIBS)
 deps_clean:
 	@for lib in $(DEP_LIB_NAMES); do $(MAKE) -C $(DEPS_ROOT)/$$lib clean || exit 1; done
 
-$(LINKER_SCRIPT): 
+$(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) kernel/include/os_config.h kernel/include/os_memory_config.h
 	$(CPREPROCESSOR) -Ikernel/include -Iinclude $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
 
 define make-asm-goal
@@ -431,22 +460,24 @@ echo:
 #  and the top, splitting usable RAM. Only the RPi4 layout exercises the
 #  fragmentation path.
 
-qemu-regression-rpi3: all
+qemu-regression-rpi3: all hypervisor-audit-test
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
+		--hypervisor-audit $(HYPERVISOR_AUDIT_TEST_BIN) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI3_MACHINE) \
 		--dtb $(QEMU_RPI3_DTB)
 
-qemu-regression-rpi4: all
+qemu-regression-rpi4: all hypervisor-audit-test
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
+		--hypervisor-audit $(HYPERVISOR_AUDIT_TEST_BIN) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI4_MACHINE) \
 		--memory $(QEMU_RPI4_MEMORY) \

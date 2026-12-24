@@ -388,7 +388,8 @@ EL1_SyscallDispatcher:
 	cmp     syscall_number, num_system_calls        			//	check upper syscall limit
 	b.hs	EL1_SyscallIndexOutOfRange
 
-	ldr		x16, [syscall_table_ptr, syscall_number, lsl #3]	//	address in the syscall table
+	add		x16, syscall_table_ptr, syscall_number, lsl #S_SYSTEM_CALL_ENTRY_SHIFT
+	ldr		x16, [x16]											//	the entry's handler
 	blr		x16													//	call system_call routine
 	str		x0, [sp, 0]											//  Returned x0 - zero is offset of x0 in the stack frame
 	KernelExit EL1
@@ -457,11 +458,19 @@ EL0_SyscallDispatcher:
 	cmp     syscall_number, num_system_calls        			//	check upper syscall limit
 	b.hs	EL0_SyscallIndexOutOfRange
 
-	ldr		x16, [syscall_table_ptr, syscall_number, lsl #3]	//	address in the syscall table
+	add		x16, syscall_table_ptr, syscall_number, lsl #S_SYSTEM_CALL_ENTRY_SHIFT
+	ldp		x16, x17, [x16]										//	the entry's handler, and whether EL0 may call it
+	cbz		x17, EL0_SyscallNotPermitted
 	blr		x16													//	call system_call routine
+
+EL0_SyscallReturn:
 	str		x0, [sp, 0]											// 	Returned x0 - zero is offset of x0 in the stack frame
 	bl		ReturningToUserSpace
 	KernelExit EL0
+
+EL0_SyscallNotPermitted:
+	mov		x0, #SYS_NOT_PERMITTED
+	b		EL0_SyscallReturn
 
 EL0_SyscallIndexOutOfRange:
 

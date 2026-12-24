@@ -74,6 +74,13 @@ bool KernelCommandLine::HighSpeedBus(const char *setting)
     return false;
 }
 
+ConsoleSetting KernelCommandLine::Console()
+{
+    minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> setting;
+
+    return FindSetting(CONSOLE_SETTING, setting) ? ParseConsoleSetting(setting) : ConsoleSetting{};
+}
+
 HostType KernelCommandLine::Host()
 {
     minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> host_string;

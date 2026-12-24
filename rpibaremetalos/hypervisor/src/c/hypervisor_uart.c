@@ -120,6 +120,43 @@ static void ConfigureRP1Pins(void)
     HypWrite32(rx_pad, (HypRead32(rx_pad) & ~RP1_PAD_PULL_MASK) | RP1_PAD_PULL_UP | RP1_PAD_IN_ENABLE | RP1_PAD_OUT_DISABLE);
 }
 
+//  The console driver at EL0 owns the UART and could keep it busy for good.  Sized for the slowest console speed, 9600
+//      baud: about 1 ms a character and 33 ms a full FIFO.
+
+#define SEND_LIMIT_MS 5u
+#define DRAIN_LIMIT_MS 50u
+
+static volatile uint32_t transmit_stalled __attribute__((section(".data"))) = 0;
+
+static uint32_t TransmitFifoFull(void *base)
+{
+    return HypRead32((uint64_t)(uintptr_t)base + PL011_FR) & PL011_FR_TXFF;
+}
+
+static uint32_t Transmitting(void *base)
+{
+    return HypRead32((uint64_t)(uintptr_t)base + PL011_FR) & PL011_FR_BUSY;
+}
+
+static uint64_t CounterTicks(void *base)
+{
+    (void)base;
+
+    return READ_SYSREG(CNTPCT_EL0);
+}
+
+static uint64_t MillisecondsToTicks(uint32_t milliseconds)
+{
+    return (READ_SYSREG(CNTFRQ_EL0) * milliseconds) / 1000;
+}
+
+static void DrainUart(uint64_t base)
+{
+    const HypTimedWait wait = {Transmitting, CounterTicks, (void *)(uintptr_t)base};
+
+    HypWaitWhileBusy(&wait, MillisecondsToTicks(DRAIN_LIMIT_MS));
+}
+
 uint32_t HypUartInit(uint32_t board)
 {
     uint32_t clock_hz;
@@ -157,10 +194,7 @@ uint32_t HypUartInit(uint32_t board)
     HypPL011Divisors(clock_hz, CONSOLE_BAUD, &ibrd, &fbrd);
 
     HypWrite32(base + PL011_CR, 0);
-
-    while (HypRead32(base + PL011_FR) & PL011_FR_BUSY)
-    {
-    }
+    DrainUart(base);
 
     HypWrite32(base + PL011_ICR, PL011_ICR_ALL);
     HypWrite32(base + PL011_IBRD, ibrd);
@@ -186,11 +220,12 @@ void HypUartPutc(uint32_t board, char c)
         HypUartPutc(board, '\r');
     }
 
-    while (HypRead32(base + PL011_FR) & PL011_FR_TXFF)
-    {
-    }
+    const HypTimedWait wait = {TransmitFifoFull, CounterTicks, (void *)(uintptr_t)base};
 
-    HypWrite32(base + PL011_DR, (uint32_t)(uint8_t)c);
+    if (HypWaitToSend(&wait, MillisecondsToTicks(SEND_LIMIT_MS), &transmit_stalled))
+    {
+        HypWrite32(base + PL011_DR, (uint32_t)(uint8_t)c);
+    }
 }
 
 void HypUartPuts(uint32_t board, const char *s)
@@ -221,12 +256,8 @@ void HypUartDrain(uint32_t board)
 {
     uint64_t base = UartBase(board);
 
-    if (base == 0)
+    if (base != 0)
     {
-        return;
-    }
-
-    while (HypRead32(base + PL011_FR) & PL011_FR_BUSY)
-    {
+        DrainUart(base);
     }
 }

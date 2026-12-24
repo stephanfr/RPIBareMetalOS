@@ -52,6 +52,29 @@ extern "C"
 
     uint32_t HypCoreIndex(uint64_t mpidr);
 
+    //  MDCR_EL2 with nothing trapped and every one of the core's event counters, PMCR_EL0.N, left to EL1: HPMN = 0
+    //      isn't a safe value.
+
+    uint64_t HypMonitorDebugConfig(uint64_t pmcr_el0);
+
+    //  A wait on a device, with the counter it is timed by.
+
+    typedef struct HypTimedWait
+    {
+        uint32_t (*busy)(void *context);
+        uint64_t (*ticks)(void *context);
+        void *context;
+    } HypTimedWait;
+
+    //  1 once the device isn't busy; 0 when it still is after 'limit' ticks.  Always looks at least once.
+
+    uint32_t HypWaitWhileBusy(const HypTimedWait *wait, uint64_t limit);
+
+    //  The same for each byte of a stream: after one timeout sets '*stalled', and doesn't wait again until it has found
+    //      the device ready, so a stuck device costs one limit and not one a byte.
+
+    uint32_t HypWaitToSend(const HypTimedWait *wait, uint64_t limit, volatile uint32_t *stalled);
+
     //  Never null.
 
     const char *HypBoardName(uint32_t board);

@@ -40,6 +40,7 @@ SECTIONS
     .text : AT(ADDR(.text) - S_KERNEL_VA_BASE) {
         . = ALIGN(4);
         KEEP(*(.text.boot)) *(.text .text.* .gnu.linkonce.t*)
+        __text_end = .;
     } > OS_RAM_VIRT
 
     .rodata : AT(ADDR(.rodata) - S_KERNEL_VA_BASE) {

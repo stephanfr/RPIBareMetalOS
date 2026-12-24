@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "devices/baud_rates.h"
 #include "os_entity.h"
 
 #include <memory>
@@ -20,7 +21,7 @@ public:
 
     virtual minstd::random_device *CreateHardwareRNG() = 0;
 
-    virtual void RegisterDevices() = 0;
+    virtual void RegisterDevices(BaudRates console_speed) = 0;
 
 protected:
 

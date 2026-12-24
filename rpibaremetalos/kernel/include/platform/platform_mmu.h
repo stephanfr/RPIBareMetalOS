@@ -239,6 +239,36 @@ protected:
         };
     }
 
+    //  Last in every board's constructor: whatever mapped a block, EL0 executes none of them and EL1 only those holding
+    //      kernel code.  The kernel's data in those same 2 MB blocks stays executable at EL1.
+
+    void RestrictExecution()
+    {
+        const uint64_t first_code_block = KernelVirtualAddressToPhysical((uint64_t)&__start) / level1_blocksize_;
+        const uint64_t last_code_block = (KernelVirtualAddressToPhysical((uint64_t)&__text_end) - 1) / level1_blocksize_;
+
+        for (uint64_t i = 0; i < number_of_pagetable_entries_; i++)
+        {
+            if (Stage2map1to1_[i].EntryType == TableType::BLOCK_TABLE)
+            {
+                Stage2map1to1_[i].UXN = 1;
+                Stage2map1to1_[i].PXN = ((i < first_code_block) || (i > last_code_block)) ? 1 : 0;
+            }
+
+            //  The first level holds tables, and on the Pi 5 1 GB device blocks too.
+
+            VMSAv8_64_DESCRIPTOR first_level;
+            first_level.Raw64 = kernel_page_table_[i];
+
+            if (first_level.EntryType == TableType::BLOCK_TABLE)
+            {
+                first_level.UXN = 1;
+                first_level.PXN = 1;
+                kernel_page_table_[i] = first_level.Raw64;
+            }
+        }
+    }
+
     //  Each board's constructor declares its own carve-outs once its block
     //      layout is computed.  Overlapping regions are harmless -- MemoryManager
     //      only marks pages occupied, so marking one twice costs nothing.

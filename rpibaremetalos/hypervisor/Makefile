@@ -36,11 +36,18 @@ HYP_EXTRA_FLAGS ?=
 #      exist; a build that must not be replaceable passes 0.
 HYP_ALLOW_UNSIGNED_UPDATE ?= 1
 
+#  STAGE2_AUDIT, which lets blocked device pages through, for bringing up a board.  Never in a build to ship.
+HYP_ALLOW_STAGE2_AUDIT ?= 0
+
 #  Separate from HYP_EXTRA_FLAGS, which a command-line assignment replaces whole.
 HYP_DEFINES := $(HYP_EXTRA_FLAGS)
 
 ifeq ($(HYP_ALLOW_UNSIGNED_UPDATE),1)
     HYP_DEFINES += -DHYP_ALLOW_UNSIGNED_UPDATE
+endif
+
+ifeq ($(HYP_ALLOW_STAGE2_AUDIT),1)
+    HYP_DEFINES += -DHYP_ALLOW_STAGE2_AUDIT
 endif
 
 #  Rewritten only when the defines change, so switching between a normal and a test build recompiles.

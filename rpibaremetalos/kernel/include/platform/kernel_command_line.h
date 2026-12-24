@@ -5,6 +5,7 @@
 #pragma once
 
 #include "os_config.h"
+#include "platform/console_setting.h"
 
 #include <array>
 #include <fixed_string>
@@ -32,6 +33,7 @@ public:
     static constexpr const char *HOST_HARDWARE_STRING = "hardware";
     static constexpr const char *HOST_QEMU_STRING = "qemu";
 
+    static constexpr const char *CONSOLE_SETTING = "console";
     static constexpr const char *HOST_SETTING = "host";
     static constexpr const char *VC_MEM_BASE_SETTING = "vc_mem.mem_base";
     static constexpr const char *VC_MEM_SIZE_SETTING = "vc_mem.mem_size";
@@ -51,6 +53,8 @@ public:
     static bool     FindSetting( const char* setting, minstd::string &value );
 
     static HostType Host();
+
+    static ConsoleSetting Console();                                             //  The default when absent
 
     static bool VideocoreMemoryBase(uint32_t &value);                           //  Added by firmware
     static bool VideocoreMemorySize(uint32_t &value);                           //  Added by firmware

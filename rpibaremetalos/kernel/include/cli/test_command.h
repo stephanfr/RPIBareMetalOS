@@ -254,7 +254,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<18>
+    //  test signature: SHA-512 and Ed25519, and how long they take here (kernel/src/c/cli/test_signature_command.cpp)
+
+    class CLITestSignatureCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestSignatureCommand instance;
+
+        CLITestSignatureCommand()
+            : CLICommandExecutor("signature")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<19>
     {
     public:
         static const CLITestCommand instance;
@@ -277,7 +292,8 @@ namespace cli::commands
                                         CLITestDriversCommand::instance,
                                         CLITestNetCommand::instance,
                                         CLITestWiFiCommand::instance,
-                                        CLITestFPSIMDCommand::instance})
+                                        CLITestFPSIMDCommand::instance,
+                                        CLITestSignatureCommand::instance})
         {
         }
     };

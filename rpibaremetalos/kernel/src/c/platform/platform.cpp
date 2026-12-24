@@ -85,40 +85,6 @@ extern void InitializeSWRandomNumberGenerators(MurmurHash64ASeed os_entity_hash_
 
 bool SetupSerialConsole()
 {
-    //  Set defaults in case the command line does not contain a console setting
-
-    minstd::fixed_string<> console_uart(DEAULT_SERIAL_CONSOLE);
-
-    //  Check the command line
-
-    minstd::fixed_string<MAX_KERNEL_COMMAND_LINE_VALUE> console_setting;
-
-    if (KernelCommandLine::FindSetting("console", console_setting))
-    {
-        //  There is a console setting
-
-        char console_uart_requested[64];
-        char comma[16];
-        int baud_rate_requested;
-
-        int arguments_processed = sscanf(console_setting.c_str(), "%[^ ,] %[ ,] %d", console_uart_requested, comma, &baud_rate_requested);
-
-        (void)comma;
-        (void)baud_rate_requested;
-
-        if (arguments_processed >= 1)
-        {
-            if (strncmp(console_uart_requested, "ttys0", 15) == 0)
-            {
-                console_uart = "UART0";
-            }
-            else if (strncmp(console_uart_requested, "ttys1", 15) == 0)
-            {
-                console_uart = "UART1";
-            }
-        }
-    }
-
     //  Set stdin and stdout
 
     auto console = GetOSEntityRegistry().GetEntityByAlias<CharacterIODevice>("CONSOLE");
@@ -135,6 +101,24 @@ bool SetupSerialConsole()
     //  Finished with success
 
     return true;
+}
+
+//  Once the console exists, as nothing could be printed when the setting was read.
+
+static void ReportConsoleSetting(const ConsoleSetting &setting, uint32_t line_speed)
+{
+    if (setting.port_ != ConsolePort::UART0)
+    {
+        printf("WARNING: the command line's console port %s: using UART0 (ttys0)\n",
+               (setting.port_ == ConsolePort::UART1) ? "is UART1, which no board here sets up" : "is unknown");
+    }
+
+    if (setting.speed_refused_)
+    {
+        printf("WARNING: the command line's console speed isn't one from 9600 to 115200: using the default\n");
+    }
+
+    printf("Console speed: %u baud (%u requested)\n", line_speed, static_cast<uint32_t>(setting.baud_rate_));
 }
 
 //  Function to setup platform specific code
@@ -240,7 +224,9 @@ void InitializePlatform()
 
     //  We have the RNGs setup - now register the devices for the platform
 
-    device_registrar->RegisterDevices();
+    const ConsoleSetting console_setting = KernelCommandLine::Console();
+
+    device_registrar->RegisterDevices(console_setting.baud_rate_);
 
     //  From here the kernel leaves the hardware RNG, the console UART and the SD card to their EL0 drivers.
 
@@ -304,6 +290,8 @@ void InitializePlatform()
 
         SetStandardStreams(tee_ptr, &serial_console);
     }
+
+    ReportConsoleSetting(console_setting, console_lookup.Failed() ? 0 : console_lookup->LineSpeed());
 
     //  Initialize the memory manager
 

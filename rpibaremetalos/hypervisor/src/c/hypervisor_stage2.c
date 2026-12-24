@@ -95,7 +95,7 @@ static void ReportVideoCoreMemory(uint32_t board, const HypervisorVideoCoreMemor
 {
     if (videocore->size == 0)
     {
-        HypUartPuts(board, "HYP S2: VideoCore memory not found, left mapped\n");
+        HypUartPuts(board, "HYP S2: VideoCore memory not found, stage-2 refused\n");
         return;
     }
 
@@ -147,13 +147,13 @@ uint64_t HypervisorStage2Enable(HypervisorFrame *frame, uint32_t core)
         else
         {
             FindVideoCoreMemory(state, ram_size, frame->x[2], frame->x[3], &videocore);
+            ReportVideoCoreMemory(state->board, &videocore);
 
             result = HypervisorStage2Build(&state->stage2, state->board, ram_size, state->stage2.pool_base, &videocore, 0);
         }
 
         if (result == HVC_SUCCESS)
         {
-            ReportVideoCoreMemory(state->board, &videocore);
             HypervisorMailboxBuffersReset(state->stage2.pool_base);
 
             state->ram_size = ram_size;
@@ -343,12 +343,14 @@ uint64_t HypervisorStage2Fault(HypervisorFrame *frame, uint64_t esr)
     return HYP_EXIT_ERET;
 }
 
-//  Before the tables exist, so the kernel can't turn it on once it runs anything untrusted.
+//  Only in a build for bringing up a board (HYP_ALLOW_STAGE2_AUDIT), and only before the tables exist, so the kernel
+//      can't turn it on once it runs anything untrusted.
 
 uint64_t HypervisorStage2Audit(HypervisorFrame *frame, uint32_t core)
 {
     volatile HypervisorState *state = HYP_STATE;
 
+#ifdef HYP_ALLOW_STAGE2_AUDIT
     int64_t result = HVC_INVALID_PARAMETER;
 
     if ((core == 0) && !state->stage2_built)
@@ -357,6 +359,12 @@ uint64_t HypervisorStage2Audit(HypervisorFrame *frame, uint32_t core)
         DSB_SY();
         result = HVC_SUCCESS;
     }
+#else
+    const int64_t result = HVC_NOT_SUPPORTED;
+
+    (void)core;
+    (void)state;
+#endif
 
     frame->x[0] = (uint64_t)result;
 

@@ -5,7 +5,7 @@
 #pragma once
 
 //  The console PL011 (UART0 on GPIO14/15, 115200 8N1), at physical addresses.  No locks: output from two cores at
-//      once interleaves.  Every call takes the board id, so any core can print without reading HypervisorState.
+//      once interleaves.  Output is dropped, never waited for long, while the UART doesn't take it.  Every call takes the board id, so any core can print without reading HypervisorState.
 
 #include <stdint.h>
 
@@ -19,7 +19,7 @@ void HypUartPuts(uint32_t board, const char *s);
 void HypUartPutHex(uint32_t board, uint64_t value);
 void HypUartPutDecimal(uint32_t board, uint64_t value);
 
-//  Waits until the last bit is on the wire.  The kernel's driver starts by disabling the UART, which drops anything
+//  Waits until the last bit is on the wire, or a full FIFO has had time to go.  The kernel's driver starts by disabling the UART, which drops anything
 //      still in the FIFO.
 
 void HypUartDrain(uint32_t board);

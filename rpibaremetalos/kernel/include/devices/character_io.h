@@ -55,6 +55,13 @@ public:
         return false;
     }
 
+    //  Bits per second, for a device on a serial line; 0 for any other.
+
+    virtual uint32_t LineSpeed() const
+    {
+        return 0;
+    }
+
     //  Text that another writer's output can't land inside, where the device can manage it.
 
     virtual void Write(const char *text, size_t length)

@@ -1,1 +1,1 @@
-console=ttys0,57600
+console=ttys0,115200

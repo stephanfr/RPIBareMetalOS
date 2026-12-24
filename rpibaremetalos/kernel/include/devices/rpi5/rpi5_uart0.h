@@ -41,9 +41,6 @@ public:
         // Configure RP1 GPIO pins for UART0
         RP1UARTUtilities::ConfigureRP1GPIO(14, 15, RP1::FUNCSEL_UART0);
 
-        // Set computed baud rate
-        ComputeAndApplyBaudRate(uart_clock_hz_);
-        
         // Perform standard PL011 initialization
         PL011UARTBase::Initialize();
     }
@@ -70,17 +67,8 @@ public:
         return PL011UARTBase::TryGetc(c);
     }
 
-private:
-
-    /**
-     * @brief Compute and apply baud rate.
-     */
-    void ComputeAndApplyBaudRate(uint32_t clock_hz)
+    uint32_t LineSpeed() const override
     {
-        uint32_t ibrd_val, fbrd_val;
-        RP1UARTUtilities::ComputeBaudDivisors(clock_hz, ibrd_val, fbrd_val);
-        
-        WriteRegister(IBRD_REG_OFFSET, ibrd_val);
-        WriteRegister(FBRD_REG_OFFSET, fbrd_val);
+        return PL011UARTBase::LineSpeed();
     }
 };

@@ -14,6 +14,7 @@
 #include "devices/physical_timer.h"
 #include "devices/user_device_registry.h"
 #include "devices/user_devices.h"
+#include "task/kernel_trust.h"
 #include "task/channels.h"
 #include "services/driver_manager.h"
 
@@ -434,6 +435,8 @@ namespace task
 
     public:
         AddressSpace *UserAddressSpace() const { return address_space_; }
+
+        bool TrustedAsKernel() const { return IsTrustedAsKernel(type_, address_space_ != nullptr); }
 
         //  The user-visible id: what the task reads from tpidrro_el0, and what its statistics carry.
         //      0 for a task that is not a user task.

@@ -77,7 +77,7 @@ extern "C"
 
     //  The VideoCore firmware's memory, which VM 1 must not reach: the VideoCore can write anywhere, so a kernel able
     //      to rewrite its code could have it write EL2.  The framebuffer inside it stays mapped.  A size of 0 means
-    //      the memory is unknown, and it stays mapped.
+    //      the memory is unknown.
 
     typedef struct HypervisorVideoCoreMemory
     {
@@ -98,6 +98,7 @@ extern "C"
     //  VM 1's identity map, in the donated pool: RAM [0, ram_size) as Normal write-back, the board's device windows
     //      blocked over it except for the allowed device pages, Device-nGnRE, and the EL3 firmware, the hypervisor's
     //      region, the pool, the VideoCore's memory and the mediated devices unmapped.  The pool must lie in RAM.
+    //      Refused, before anything is built, when the VideoCore's memory is unknown.
 
     int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uint64_t ram_size, uint64_t pool_base,
                                   const HypervisorVideoCoreMemory *videocore, uint64_t pointer_offset);

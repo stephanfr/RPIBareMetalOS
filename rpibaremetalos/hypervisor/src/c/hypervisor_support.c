@@ -69,6 +69,35 @@ uint32_t HypFormatDecimal(char *buffer, uint64_t value)
     return count;
 }
 
+uint64_t HypMonitorDebugConfig(uint64_t pmcr_el0)
+{
+    return (pmcr_el0 >> 11) & 0x1F;
+}
+
+uint32_t HypWaitWhileBusy(const HypTimedWait *wait, uint64_t limit)
+{
+    const uint64_t start = wait->ticks(wait->context);
+
+    while (wait->busy(wait->context))
+    {
+        if ((wait->ticks(wait->context) - start) >= limit)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+uint32_t HypWaitToSend(const HypTimedWait *wait, uint64_t limit, volatile uint32_t *stalled)
+{
+    const uint32_t ready = HypWaitWhileBusy(wait, *stalled ? 0 : limit);
+
+    *stalled = !ready;
+
+    return ready;
+}
+
 void HypPL011Divisors(uint32_t clock_hz, uint32_t baud, uint32_t *ibrd, uint32_t *fbrd)
 {
     uint64_t divisor_x64 = ((uint64_t)clock_hz * 4) / baud;

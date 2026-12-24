@@ -19,14 +19,14 @@ namespace
 
     constexpr uint64_t POOL_PA = 0x3BA00000;
 
-    constexpr HypervisorVideoCoreMemory NO_VIDEOCORE = {0, 0, 0, 0};
-
     //  What QEMU's raspi3b answers to GET_VC_MEMORY, and where it puts the framebuffer.
 
     constexpr uint64_t VC_BASE = 0x3C000000;
     constexpr uint64_t VC_SIZE = 0x4000000;
     constexpr uint64_t FB_BASE = 0x3C100000;
     constexpr uint64_t FB_SIZE = 0x300000;
+
+    constexpr HypervisorVideoCoreMemory VIDEOCORE = {VC_BASE, VC_SIZE, 0, 0};
 
     //  The host memory the build's tables live in, addressed as POOL_PA.  Static, so it keeps its page alignment.
 
@@ -108,7 +108,7 @@ namespace
     {
         Stage2Tables tables{};
 
-        void Build(uint32_t board, uint64_t ram_size, const HypervisorVideoCoreMemory &videocore = NO_VIDEOCORE)
+        void Build(uint32_t board, uint64_t ram_size, const HypervisorVideoCoreMemory &videocore = VIDEOCORE)
         {
             CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, ram_size, POOL_PA, &videocore, PoolOffset()));
         }
@@ -189,12 +189,17 @@ namespace
         CHECK_EQUAL(STAGE2_REASON_BLOCKED, UnmappedReason(0x3F007000));
     }
 
-    TEST(HypervisorStage2BuildTests, UnknownVideoCoreMemoryStaysMapped)
+    TEST(HypervisorStage2BuildTests, UnknownVideoCoreMemoryIsRefusedBeforeAnythingIsBuilt)
     {
-        Build(RPI_BOARD_ENUM_RPI4, GB_1);
+        const uint32_t boards[] = {RPI_BOARD_ENUM_RPI3, RPI_BOARD_ENUM_RPI4, RPI_BOARD_ENUM_RPI5};
+        const HypervisorVideoCoreMemory unknown = {0, 0, 0, 0};
 
-        CHECK_TRUE(MappedAs(VC_BASE, STAGE2_ATTRIBUTES_NORMAL));
-        CHECK_TRUE(MappedAs(0x3FFFF000, STAGE2_ATTRIBUTES_NORMAL));
+        for (uint32_t board : boards)
+        {
+            CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &unknown, PoolOffset()));
+            CHECK_EQUAL(0U, tables.root);
+            CHECK_EQUAL(0U, tables.pool_used);
+        }
     }
 
     TEST(HypervisorStage2BuildTests, TheMmioTestPageInsideThePoolIsMediated)
@@ -251,7 +256,7 @@ namespace
     {
         Build(RPI_BOARD_ENUM_RPI3, GB_1);
 
-        CHECK_TRUE(MappedAs(0x3EFFF000, STAGE2_ATTRIBUTES_NORMAL));
+        CHECK_TRUE(MappedAs(VC_BASE - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
 
         const uint64_t allowed[] = {0x3F003000, 0x3F104000, 0x3F200000, 0x3F201000, 0x3F202000, 0x3F215000, 0x40000000};
 
@@ -359,7 +364,7 @@ namespace
 
         void Build(uint32_t board)
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &VIDEOCORE, PoolOffset()));
         }
 
         bool ReadOnly(uint64_t ipa)
@@ -451,9 +456,9 @@ namespace
 
     TEST(HypervisorStage2BuildTests, APoolOutsideRamOrABadSizeIsRefused)
     {
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, POOL_PA, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, 2 * GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, 0x3F000000, &NO_VIDEOCORE, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, POOL_PA, POOL_PA, &VIDEOCORE, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, 2 * GB_1, POOL_PA, &VIDEOCORE, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, 0x3F000000, &VIDEOCORE, PoolOffset()));
         CHECK_EQUAL(0U, tables.root);
     }
 
@@ -560,7 +565,7 @@ namespace
 
         void setup() override
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &VIDEOCORE, PoolOffset()));
         }
 
         int64_t Check(uint64_t port, uint64_t buffer, uint64_t words, uint64_t direction = HVC_TRANSFER_TO_BUFFER)
@@ -621,7 +626,7 @@ namespace
 
         void setup() override
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, POOL_PA, &VIDEOCORE, PoolOffset()));
         }
 
         int64_t Check(uint64_t base, uint64_t size, uint32_t board = RPI_BOARD_ENUM_RPI3)
@@ -636,7 +641,7 @@ namespace
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 0x10000));
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 2 * HYPERVISOR_USB_MAX_TRANSFER + 0x1000));
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, HYPERVISOR_USB_WINDOW_MAX));
-        CHECK_EQUAL(HVC_SUCCESS, Check(HYPERVISOR_USB_BUS_LIMIT - HYPERVISOR_USB_WINDOW_MAX, HYPERVISOR_USB_WINDOW_MAX));
+        CHECK_EQUAL(HVC_SUCCESS, Check(VC_BASE - HYPERVISOR_USB_WINDOW_MAX, HYPERVISOR_USB_WINDOW_MAX));
     }
 
     TEST(HypervisorUsbWindowCheckTests, AZeroSizeClearsTheWindow)
@@ -661,6 +666,7 @@ namespace
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0, 0x10000)); //  EL3 firmware
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(HYPERVISOR_LOAD_ADDRESS, 0x10000)); //  the hypervisor's region
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(POOL_PA, 0x10000)); //  the donated pool
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(VC_BASE - 0x1000, 0x10000)); //  VideoCore memory
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F000000, 0x10000)); //  the device window
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F980000, 0x10000)); //  the USB core itself
     }
@@ -733,6 +739,12 @@ namespace
         CHECK_EQUAL(HVC_SUCCESS, Check(8 * GB_1, 0xFDB00000, 0x2500000));
         CHECK_EQUAL(0x3DB00000U, memory.base);
         CHECK_EQUAL(0x2500000U, memory.size);
+
+        //  A real Pi 5's.
+
+        CHECK_EQUAL(HVC_SUCCESS, Check(8 * GB_1, 0x3DB00000, 0x2100000));
+        CHECK_EQUAL(0x3DB00000U, memory.base);
+        CHECK_EQUAL(0x2100000U, memory.size);
 
         CHECK_EQUAL(HVC_SUCCESS, Check(GB_1, 0x7C000000, VC_SIZE));
         CHECK_EQUAL(VC_BASE, memory.base);

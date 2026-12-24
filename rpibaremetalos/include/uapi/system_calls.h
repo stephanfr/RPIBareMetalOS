@@ -12,7 +12,7 @@
 
 #define SYS_WRITE_NUMBER            0
 #define SYS_MALLOC_NUMBER           1
-#define SYS_CLONE_NUMBER            2                       /* kernel tasks only */
+#define SYS_CLONE_NUMBER            2                       /* kernel tasks only: SYS_NOT_PERMITTED from EL0 */
 #define SYS_EXIT_NUMBER             3
 #define SYS_YIELD_NUMBER            4
 #define SYS_FIND_STATISTIC_NUMBER   5
@@ -30,6 +30,8 @@
 #define SYS_DEVICE_TRANSFER_NUMBER  17
 
 #define NUMBER_OF_SYSTEM_CALLS 18
+
+#define SYS_NOT_PERMITTED           -1
 
 #ifndef __ASSEMBLER__
 

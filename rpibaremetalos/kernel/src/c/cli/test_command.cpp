@@ -1648,6 +1648,12 @@ namespace cli::commands
         }
     }
 
+    //  Harmless at EL0 if EL0 could run it, so the case that calls it is killed only by the kernel map.
+
+    __attribute__((noinline, used)) static void OnlyReturns()
+    {
+    }
+
     void CLITestUserTaskCommand::ProcessToken(CommandParser &parser,
                                               CLISessionContext &context) const
     {
@@ -1668,6 +1674,8 @@ namespace cli::commands
             {"case 10 (deep stack)",      10, "touches 1MB of stack, 256 pages faulted in"},
             {"case 11 (kernel 1st touch)",11, "sc_Write's copy faults in an untouched heap page"},
             {"case 14 (not a service)",   14, "its statistics are private data, never registered"},
+            {"case 21 (clone)",           21, "refused -- only the kernel may clone a task"},
+            {"case 22 (kernel code)",     22 | (KernelVirtualAddressToPhysical((uint64_t)&OnlyReturns) << 8), "KILLED -- permission fault executing kernel code"},
         };
 
         uint32_t failures = 0;
@@ -4497,7 +4505,14 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += CheckResult(context, "audit mode after boot", HVC_INVALID_PARAMETER, Hypervisor::Stage2Audit()) ? 0 : 1;
+            //  Which refusal depends on the running hypervisor's build, and a live update can change that.
+
+            if (Hypervisor::Stage2Audit() == HVC_SUCCESS)
+            {
+                context << "  FAIL: audit mode was turned on after boot\n";
+                failures++;
+            }
+
             failures += CheckResult(context, "a second lockdown", HVC_INVALID_PARAMETER, Hypervisor::Lockdown(0, 0)) ? 0 : 1;
 
             if ((GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5) && !RewriteFaults(PI5_RC_BAR1_CONFIG_LO))

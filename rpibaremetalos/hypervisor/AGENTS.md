@@ -99,7 +99,8 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   buffer per core; the tables never grow into it.
 - **Everything below the hypervisor, `0x0`-`0x3FFFF`, is unmapped too:** it holds EL3's code, and a kernel able to
   write it could escape stage-2 with one SMC.  The kernel must not read or write low memory after boot.
-- **So is the VideoCore's memory, all but the framebuffer.**  EL2 asks the firmware where it is, never the kernel;
+- **So is the VideoCore's memory, all but the framebuffer.**  EL2 asks the firmware where it is, never the kernel,
+  and refuses `STAGE2_ENABLE`, which stops the boot, without a usable answer;
   the framebuffer the kernel names counts only on the `STAGE2_ENABLE` that builds the tables, while the kernel can
   still write anything.  Framebuffer allocation is refused through `MAILBOX_CALL`.
 - **The tables are built once, by core 0, before any core turns them on.**  The one later edit is `LOCKDOWN`, which
@@ -108,9 +109,10 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   `stage2.c` doesn't do.
 - **VM 1 sees only the device pages its drivers use.**  Each board's device windows are blocked except for the
   allowed and mediated pages listed in `hypervisor_memory.c`.  A kernel driver that touches a new device page needs
-  that page added there; until it is, the access faults with `reason=blocked`.  `stage2=audit` on the kernel's
-  command line makes such accesses pass through, reported as `HYP S2 AUDIT` lines, for bringing up a board; it can
-  only be turned on before the tables are built.
+  that page added there; until it is, the access faults with `reason=blocked`.  To bring up a board, a hypervisor
+  built with `HYP_ALLOW_STAGE2_AUDIT=1` and `stage2=audit` on the kernel's command line make such accesses pass
+  through, reported as `HYP S2 AUDIT` lines; it can only be turned on before the tables are built.  The default build
+  refuses it with `HVC_NOT_SUPPORTED`.
 - **Mediated pages are unmapped, and every access to them traps.**  A device filter decides each access: the pure
   rules are in `hypervisor_mmio.c` (host-tested), the hardware access in `hypervisor_mediate.c`.  Only single
   general-purpose register loads and stores can be emulated (`ESR_EL2.ISV = 1`); anything else is injected back.

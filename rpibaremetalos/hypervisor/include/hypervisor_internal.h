@@ -60,6 +60,8 @@ static inline void HypCleanInvalidateToPoC(uint64_t start, uint64_t size)
 
 //  HCR_EL2: AArch64 EL1, and set/way invalidation override (hardwired on the Pi 3).  With stage-2 on, also VM, and FB
 //      and BSU (inner shareable) so the kernel's local TLB and barrier operations still reach every core.
+//      TSC stays clear, so the kernel's SMCs reach EL3 unfiltered: it powers off and reboots with them, and
+//      HypervisorHandleSync would park the core on a trapped one.
 
 #define HCR_EL2_BASE ((1ull << 31) | (1ull << 1))
 #define HCR_EL2_STAGE2 ((1ull << 0) | (1ull << 9) | (1ull << 10))

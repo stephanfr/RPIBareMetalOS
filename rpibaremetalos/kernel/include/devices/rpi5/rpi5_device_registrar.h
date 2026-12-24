@@ -44,11 +44,11 @@ public:
         return hardware_rng_.get();
     }
 
-    void RegisterDevices() override
+    void RegisterDevices(BaudRates console_speed) override
     {
         // Register primary RPi5 UART0 (preferred on RPi5)
 
-        auto rpi5_uart0 = make_static_unique<RPi5UART0>(BaudRates::BAUD_RATE_115200, "SERIAL");
+        auto rpi5_uart0 = make_static_unique<RPi5UART0>(console_speed, "SERIAL");
         rpi5_uart0->Initialize();
         GetOSEntityRegistry().AddEntity(rpi5_uart0);
 

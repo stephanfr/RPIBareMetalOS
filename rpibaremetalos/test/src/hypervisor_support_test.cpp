@@ -293,4 +293,100 @@ namespace
         STRCMP_EQUAL("unknown board", HypBoardName(RPI_BOARD_ENUM_UNKNOWN));
         STRCMP_EQUAL("unknown board", HypBoardName(0xFF));
     }
+
+    TEST(HypervisorFormatTests, MonitorDebugConfigTrapsNothingAndLeavesEveryCounterToEL1)
+    {
+        CHECK_EQUAL(6ull, HypMonitorDebugConfig(0x41033000ull)); //  A53 and A72: 6 counters
+        CHECK_EQUAL(6ull, HypMonitorDebugConfig(0xFFFFFFFFFFFF37FFull));
+        CHECK_EQUAL(31ull, HypMonitorDebugConfig(UINT64_MAX));
+        CHECK_EQUAL(0ull, HypMonitorDebugConfig(0));
+    }
+
+    //  A UART that frees up at 'ready_at'; each look at its flag or the counter takes a tick.
+
+    struct FakeUart
+    {
+        uint64_t now;
+        uint64_t ready_at;
+        uint32_t looks;
+    };
+
+    uint32_t FakeBusy(void *context)
+    {
+        FakeUart &uart = *static_cast<FakeUart *>(context);
+        uart.looks++;
+        return static_cast<int64_t>(++uart.now - uart.ready_at) < 0;
+    }
+
+    uint64_t FakeTicks(void *context)
+    {
+        return ++static_cast<FakeUart *>(context)->now;
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorTimedWaitTests)
+    {
+        FakeUart uart{0, 0, 0};
+        HypTimedWait wait{FakeBusy, FakeTicks, &uart};
+        uint32_t stalled = 0;
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorTimedWaitTests, WaitsForADeviceThatIsReadyWithinTheLimit)
+    {
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+        CHECK_EQUAL(1u, uart.looks);
+
+        uart.ready_at = uart.now + 50;
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+    }
+
+    TEST(HypervisorTimedWaitTests, GivesUpAtTheLimit)
+    {
+        uart.ready_at = INT64_MAX;
+
+        CHECK_EQUAL(0u, HypWaitWhileBusy(&wait, 100));
+        CHECK_TRUE(uart.now <= 104);
+    }
+
+    TEST(HypervisorTimedWaitTests, TheLimitHoldsAcrossACounterWrap)
+    {
+        uart.now = UINT64_MAX - 10;
+        uart.ready_at = 40;
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+
+        uart.now = UINT64_MAX - 10;
+        uart.ready_at = 1000;
+        CHECK_EQUAL(0u, HypWaitWhileBusy(&wait, 100));
+        CHECK_TRUE(uart.now < 100);
+    }
+
+    TEST(HypervisorTimedWaitTests, AStuckDeviceCostsOneLimitForAWholeMessage)
+    {
+        uart.ready_at = INT64_MAX;
+
+        for (uint32_t i = 0; i < 48; i++)
+        {
+            CHECK_EQUAL(0u, HypWaitToSend(&wait, 1000, &stalled));
+        }
+
+        CHECK_EQUAL(1u, stalled);
+        CHECK_TRUE(uart.now < 1300);
+    }
+
+    TEST(HypervisorTimedWaitTests, SendingResumesOnceTheDeviceIsReady)
+    {
+        uart.ready_at = 5000;
+        CHECK_EQUAL(0u, HypWaitToSend(&wait, 1000, &stalled));
+
+        uart.now = 5000;
+        CHECK_EQUAL(1u, HypWaitToSend(&wait, 1000, &stalled));
+        CHECK_EQUAL(0u, stalled);
+
+        //  and it waits in full again
+
+        uart.ready_at = uart.now + 500;
+        CHECK_EQUAL(1u, HypWaitToSend(&wait, 1000, &stalled));
+    }
 }

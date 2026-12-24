@@ -9,8 +9,8 @@
 #
 # Runs the suite twice for the requested machine -- the default (relaxed)
 # alignment policy with stage-2's device allow-list enforced and the SD card at
-# high speed, then strict_align=1 with the allow-list in audit mode and the SD
-# card at default speed (sd_speed=default) -- so regressions in either are caught.  On raspi3b pass 1 attaches
+# high speed, then strict_align=1 with the allow-list in audit mode, the SD
+# card at default speed (sd_speed=default) and the console at 115200 -- so regressions in either are caught.  On raspi3b pass 1 attaches
 # a USB stick to the root port and pass 2 puts it behind a hub.
 # The kernel has a single memory model, so the command line does not name
 # one. Board selection in the OS is runtime (MIDR_EL1
@@ -23,6 +23,8 @@
 #   python3 qemu_regression_test.py --qemu <qemu-binary> \
 #                                   --armstub <supervisor.elf> \
 #                                   --kernel <kernel8.img> \
+#                                   --hypervisor <hypervisor.bin> \
+#                                   --hypervisor-audit <hypervisor.bin built for audit mode> \
 #                                   --sdimage <sd.img> \
 #                                   [--machine raspi3b] [--memory 2G]
 
@@ -126,8 +128,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         memory: str = '',
         extra_cmdline: str = '',
         dtb: str = '',
-        usb: str = '') -> int:
-    audit = 'stage2=audit' in extra_cmdline
+        usb: str = '',
+        baud: int = 57600,
+        audit: bool = False) -> int:
+    # Every pass asks for audit mode; only a hypervisor built for it agrees
+    extra_cmdline += ' stage2=audit'
     # QEMU loads the supervisor's ELF over the word the firmware would fill, so the address goes on the command line
     if dtb:
         extra_cmdline += f' devicetree={DTB_ADDRESS:#x}'
@@ -161,7 +166,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         f' -serial stdio'
         f' -display none'
         f' -no-reboot'
-        f' -append "console=ttys0,57600 host=qemu{extra_cmdline}"'
+        f' -append "console=ttys0,{baud} host=qemu{extra_cmdline}"'
     )
 
     print(f'Launching: {cmd}')
@@ -203,7 +208,16 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The kernel's first calls into EL2: the version query and a console write through hvc
         check('boot', boot_output, 'Hypervisor v0.', 'HYP console: hello from EL1', 'Stage-2 protection enabled',
               'HYP S2: VideoCore memory 0x',
-              'Stage-2 lockdown done', *(['Stage-2 AUDIT mode'] if audit else []))
+              'Stage-2 lockdown done', 'Stage-2 AUDIT mode' if audit else 'Stage-2 audit mode refused: -1')
+
+        # The console runs at the command line's speed, read back from the UART's divisors, whose rounding is under 1%.
+        # QEMU's serial port ignores it.
+        speed = re.search(r'Console speed: (\d+) baud \((\d+) requested\)', boot_output)
+        if speed is None or int(speed.group(2)) != baud or abs(int(speed.group(1)) - baud) > baud / 100:
+            print(f'\nFAIL [boot]: expected a console speed of {baud}, got "{speed.group(0) if speed else "no speed line"}"')
+            failures += 1
+        else:
+            print(f'\nPASS [boot]: found "{speed.group(0)}"')
 
         # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The core
         # line can interleave with the sd-card driver's, which starts at the same time.
@@ -636,6 +650,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
             print('\nFAIL [test usertask]: case 14 reported a failure')
             failures += 1
 
+        # Case 21: the clone system call, kernel tasks only, refused to a process.
+        check('test usertask', output, 'case 21: clone refused OK')
+
         # The demand-paging cases must report OK in every pass.
         # Cases 8 and 9 (wild heap pointer, guard gap) are caught by the 'NOT KILLED' scan below.
         for good in ('case 7: demand paging OK',
@@ -645,7 +662,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                 print(f'\nFAIL [test usertask]: missing "{good}"')
                 failures += 1
 
-        # Seven cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9).  Each announces
+        # Eight cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
         # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
@@ -658,7 +675,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                           'case 3: executing from the stack',
                           'case 5: invalid syscall',
                           'case 8: writing above the heap break',
-                          'case 9: writing into the guard gap'):
+                          'case 9: writing into the guard gap',
+                          'case 22: calling a kernel function'):
             if output.count(announced) != 1:
                 print(f'\nFAIL [test usertask]: expected exactly one "{announced}"')
                 failures += 1
@@ -682,10 +700,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('test mutex', timeout=60)
         check('test mutex', output, 'PASS: mutex test')
 
-        # list statistics — the kernel counts every user task a fault killed: the seven test usertask cases
+        # list statistics — the kernel counts every user task a fault killed: the eight test usertask cases
         # above, the case 16 task each of the two test stage2 runs kills, and the two crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 7 + 2 + 2
+        expected_user_faults = 8 + 2 + 2
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 
@@ -897,6 +915,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('test fpsimd', output, 'PASS: fpsimd test', 'FP and SIMD arithmetic and float formatting work',
               'kept their registers across preemption', 'started clean and kept their registers')
 
+        # test signature -- the SHA-512 and Ed25519 code signed images rely on, built as EL2 and EL3 will build it.
+        output = send_command('test signature', timeout=60)
+        check('test signature', output, 'PASS: signature test', '20 of 20 valid signatures accepted')
+
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
         # disturb the exact checks above.
@@ -944,6 +966,8 @@ def main() -> int:
     parser.add_argument('--armstub', required=True, help='Path to armstub_minimal.elf')
     parser.add_argument('--kernel',  required=True, help='Path to kernel8.img')
     parser.add_argument('--hypervisor', required=True, help='Path to hypervisor.bin, loaded at 0x40000')
+    parser.add_argument('--hypervisor-audit', required=True,
+                        help='Path to a hypervisor.bin built with HYP_ALLOW_STAGE2_AUDIT=1, for pass 2')
     parser.add_argument('--sdimage', required=True, help='Path to sd.img')
     parser.add_argument('--machine', default='raspi3b',
                         help='QEMU machine model (default: raspi3b)')
@@ -960,10 +984,10 @@ def main() -> int:
         return result
 
     usb_topology = ', USB stick behind a hub' if args.machine == 'raspi3b' else ''
-    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed{usb_topology} ===')
-    return run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
+    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed, console at 115200 baud{usb_topology} ===')
+    return run(args.qemu, args.armstub, args.kernel, args.hypervisor_audit, args.sdimage,
                machine=args.machine, memory=args.memory,
-               extra_cmdline=' strict_align=1 stage2=audit sd_speed=default', usb='hub')
+               extra_cmdline=' strict_align=1 sd_speed=default', usb='hub', baud=115200, audit=True)
 
 if __name__ == '__main__':
     sys.exit(main())

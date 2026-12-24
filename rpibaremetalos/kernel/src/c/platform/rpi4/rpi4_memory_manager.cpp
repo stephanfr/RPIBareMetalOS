@@ -149,6 +149,8 @@ RPI4BMemoryManager::RPI4BMemoryManager()
         kernel_page_table_[i] = (0x8000000000000000) | KernelVirtualAddressToPhysical((uintptr_t)&Stage2map1to1_[i * entries_per_level1_block]) | 3;
     }
 
+    RestrictExecution();
+
     //  Add the standard reserved regions (kernel, stack, etc.) and add the reserved region for the GPU window
     
     AddStandardReservedRegions();
