@@ -23,10 +23,6 @@
 
 namespace
 {
-    constexpr const char *CHANNEL_NAMES[] = {CHANNEL_NAME_TEST_ECHO, CHANNEL_NAME_HW_RNG, CHANNEL_NAME_CONSOLE, CHANNEL_NAME_SD_CARD, CHANNEL_NAME_TEST_NIC,
-                                              CHANNEL_NAME_WIFI, CHANNEL_NAME_USB};
-
-    static_assert(sizeof(CHANNEL_NAMES) / sizeof(CHANNEL_NAMES[0]) == static_cast<uint32_t>(ChannelId::COUNT), "a name per channel");
     static_assert(static_cast<uint64_t>(ChannelId::COUNT) * USER_CHANNEL_SLOT <= USER_CHANNEL_TOP - USER_CHANNEL_BASE, "a slot per channel");
     static_assert(CHANNEL_DATA_OFFSET + CHANNEL_DATA_MAX <= USER_CHANNEL_SLOT, "a channel's memory fits its slot");
 
@@ -140,20 +136,6 @@ namespace
         return CHANNEL_DATA_OFFSET + ChannelDataSize(id);
     }
 
-    bool FindChannel(const char *name, ChannelId &id)
-    {
-        for (uint32_t i = 0; i < static_cast<uint32_t>(ChannelId::COUNT); i++)
-        {
-            if (strncmp(name, CHANNEL_NAMES[i], CHANNEL_NAME_LENGTH) == 0)
-            {
-                id = static_cast<ChannelId>(i);
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     //  The channel 'handle' names, if the caller serves it.  Tasks that were never forked have process id 0, the same as
     //      an unserved channel's.
 
@@ -208,7 +190,7 @@ void InitializeChannels()
 
         if (memory == 0)
         {
-            LogError("Channel '%s': no memory for it\n", CHANNEL_NAMES[id]);
+            LogError("Channel '%s': no memory for it\n", ChannelName(static_cast<ChannelId>(id)).data());
             continue;
         }
 
@@ -249,12 +231,14 @@ bool ServesChannel(const task::TaskImpl &task, uint32_t handle)
 
 int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &memory, uint64_t &data_size)
 {
-    ChannelId id;
+    const minstd::optional<ChannelId> found = FindChannel(minstd::string_view(name));
 
-    if (!FindChannel(name, id))
+    if (!found)
     {
         return CHANNEL_NOT_FOUND;
     }
+
+    const ChannelId id = *found;
 
     if ((task.GrantedChannels().serves_ & CapabilityFor(id)) == 0)
     {
@@ -346,12 +330,14 @@ int ReceiveFromClients(task::TaskImpl &task, uint32_t handle, uint64_t timeout_m
 
 int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &data_size)
 {
-    ChannelId id;
+    const minstd::optional<ChannelId> found = FindChannel(minstd::string_view(name));
 
-    if (!FindChannel(name, id))
+    if (!found)
     {
         return CHANNEL_NOT_FOUND;
     }
+
+    const ChannelId id = *found;
 
     if ((task.GrantedChannels().calls_ & CapabilityFor(id)) == 0)
     {

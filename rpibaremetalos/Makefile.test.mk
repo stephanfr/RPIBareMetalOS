@@ -26,6 +26,7 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/devices/wifi_join.cpp \
 			kernel/src/c/devices/wifi_scan.cpp \
 			kernel/src/c/platform/platform_sw_rngs.cpp \
+			kernel/src/c/services/driver_file.cpp \
 			kernel/src/c/services/os_entity_registry.cpp \
 			kernel/src/c/services/murmur_hash.cpp \
 			kernel/src/c/services/stats_db/registered_statistic.cpp \
@@ -121,6 +122,17 @@ $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h: test/tools/make_signed_image_fixt
 $(SIGNING_FIXTURE_DIR)/signing_keys.h: $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
 	@mkdir -p $(@D)
 	python3 $(SIGNING_TOOL) keys --test-key $(TEST_SIGNING_KEY) 1:$(TEST_SIGNING_KEY) > $@
+
+#  The sd-card driver's own record, as the kernel's build makes it, ahead of 100 bytes in place of an image.
+
+$(SIGNING_FIXTURE_DIR)/driver_file_fixture.h: test/tools/make_driver_file_fixture.py userland/drivers/records/sd_card.c $(wildcard include/uapi/*.h) \
+                                              $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
+	@mkdir -p $(@D)
+	$(CC) -std=c17 -Iinclude/uapi -c userland/drivers/records/sd_card.c -o $(@D)/sd_card_record.o
+	objcopy -O binary -j .driver_record $(@D)/sd_card_record.o $(@D)/sd_card_record.bin
+	python3 $< $(SIGNING_TOOL) $(TEST_SIGNING_KEY) $(@D)/sd_card_record.bin $@
+
+$(foreach root,$(TEST_BUILD_ROOT) $(COVERAGE_BUILD_ROOT),$(root)/driver_file_test.o): $(SIGNING_FIXTURE_DIR)/driver_file_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
 
 $(foreach root,$(TEST_BUILD_ROOT) $(COVERAGE_BUILD_ROOT),$(addprefix $(root)/,signed_image_test.o hypervisor_image_test.o hypervisor/hypervisor_image.o)): $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
 

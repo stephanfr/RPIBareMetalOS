@@ -14,6 +14,7 @@
 #include "devices/log.h"
 #include "heaps.h"
 #include "platform/memory_model.h"
+#include "signing_keys.h"
 #include "task/embedded_images.h"
 
 namespace task
@@ -411,19 +412,12 @@ namespace task
             return Result::Success(layout.image_base + UserImageHeader::SIZE);
         }
 
-        ValueResult<TaskResultCodes, uint64_t> LoadImage(const minstd::string &path,
-                                                         AddressSpace &address_space,
-                                                         uint32_t process_id,
-                                                         system_stats::UserStatisticsRegion **statistics)
+        //  Runs map(byte_view) on the bytes of 'path', which are gone when this returns.
+
+        template <typename Result, typename Map>
+        Result WithImage(const minstd::string &path, Map map)
         {
-            using Result = ValueResult<TaskResultCodes, uint64_t>;
-
-            if (statistics != nullptr)
-            {
-                *statistics = nullptr;
-            }
-
-            //  An embedded image is mapped straight from the kernel image.
+            //  An embedded image is used where it lies in the kernel image.
 
             if (strncmp(path.c_str(), EMBEDDED_IMAGE_PREFIX, sizeof(EMBEDDED_IMAGE_PREFIX) - 1) == 0)
             {
@@ -435,7 +429,7 @@ namespace task
                     return Result::Failure(TaskResultCodes::USER_BINARY_NOT_FOUND);
                 }
 
-                return MapImage(path, embedded.image, embedded.size, address_space, process_id, statistics);
+                return map(minstd::byte_view(embedded.image, embedded.size));
             }
 
             MemoryPagePointer file_block{0};
@@ -448,17 +442,20 @@ namespace task
                 return Result::Failure(read);
             }
 
-            const auto mapped = MapImage(path, (const uint8_t *)file_block, image_size, address_space, process_id, statistics);
+            const Result mapped = map(minstd::byte_view((const uint8_t *)file_block, image_size));
 
             MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
 
             return mapped;
         }
+
+        using EntryResult = ValueResult<TaskResultCodes, uint64_t>;
     }
 
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path, AddressSpace &address_space)
     {
-        return LoadImage(path, address_space, system_stats::SystemStatistic::KERNEL_PROCESS_ID, nullptr);
+        return WithImage<EntryResult>(path, [&](minstd::byte_view image)
+                                      { return MapImage(path, image.data(), image.length(), address_space, system_stats::SystemStatistic::KERNEL_PROCESS_ID, nullptr); });
     }
 
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path,
@@ -466,6 +463,40 @@ namespace task
                                                           uint32_t process_id,
                                                           system_stats::UserStatisticsRegion *&statistics)
     {
-        return LoadImage(path, address_space, process_id, &statistics);
+        statistics = nullptr;
+
+        return WithImage<EntryResult>(path, [&](minstd::byte_view image)
+                                      { return MapImage(path, image.data(), image.length(), address_space, process_id, &statistics); });
+    }
+
+    ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
+                                                          const ExpectedDriver &expected,
+                                                          AddressSpace &address_space,
+                                                          uint32_t process_id,
+                                                          system_stats::UserStatisticsRegion *&statistics)
+    {
+        using Result = ValueResult<TaskResultCodes, LoadedDriver>;
+
+        statistics = nullptr;
+
+        return WithImage<Result>(path, [&](minstd::byte_view bytes)
+        {
+            const DriverFileResult file = OpenDriverFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
+
+            if (!file)
+            {
+                LogError("Driver '%s' refused: '%s' is %s\n", expected.name_.data(), path.c_str(), ToString(file.error()).data());
+                return Result::Failure(TaskResultCodes::DRIVER_REFUSED);
+            }
+
+            const auto entry = MapImage(path, file->image_.data(), file->image_.length(), address_space, process_id, &statistics);
+
+            if (entry.Failed())
+            {
+                return Result::Failure(entry.ResultCode());
+            }
+
+            return Result::Success(LoadedDriver{.entry_ = entry.Value(), .grants_ = file->grants_});
+        });
     }
 } // namespace task

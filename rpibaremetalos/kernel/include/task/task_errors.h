@@ -26,6 +26,7 @@ namespace task
         USER_BINARY_UNREADABLE,
         USER_BINARY_MALFORMED,
         UNABLE_TO_MAP_USER_BINARY,
+        DRIVER_REFUSED,
 
         //
         //  End of error codes flag

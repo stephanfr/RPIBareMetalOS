@@ -9,6 +9,9 @@
 
 #include <stdint.h>
 
+#include <optional>
+#include <string_view>
+
 #include "isr/isr.h"
 #include "platform/board_type.h"
 
@@ -24,7 +27,7 @@ typedef enum class UserDeviceId : uint32_t
     COUNT
 } UserDeviceId;
 
-//  A bit per UserDeviceId.  A service task gets its set when it is forked, and holds it until it exits.
+//  A bit per UserDeviceId.  A service task gets its set before it reaches EL0, and holds it until it exits.
 
 using DeviceCapabilities = uint32_t;
 
@@ -51,3 +54,7 @@ struct UserDeviceDescriptor
 bool FindUserDevice(RPIBoardType board, const char *name, UserDeviceDescriptor &descriptor);
 
 bool FindUserDevice(RPIBoardType board, UserDeviceId id, UserDeviceDescriptor &descriptor);
+
+//  By its name on any board: the hardware RNG has one name on the Pi 3 and another on the rest.
+
+minstd::optional<UserDeviceId> FindUserDeviceId(minstd::string_view name);

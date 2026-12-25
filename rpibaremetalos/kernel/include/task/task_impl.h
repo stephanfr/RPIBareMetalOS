@@ -288,7 +288,9 @@ namespace task
                 ReleaseChannels(*this);
             }
 
-            if ((device_capabilities_ != NO_DEVICE_CAPABILITIES) || channel_grants_.Any())
+            //  A driver whose file was refused has no grants to tell it by.
+
+            if (expected_driver_.has_value())
             {
                 NotifyProcessReleased(user_visible_id_);
             }
@@ -317,6 +319,17 @@ namespace task
         FullCPUState &ResetTaskInitialFullCPUState();
 
         TaskResultCodes MoveToUserSpace(unsigned long arg);
+
+    protected:
+        const minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> &DriverToRun() const { return expected_driver_; }
+
+        //  Before the task reaches EL0.
+
+        void Grant(const DriverGrants &grants)
+        {
+            device_capabilities_ = grants.devices_;
+            channel_grants_ = grants.channels_;
+        }
 
     private:
         //  Overridden by ServiceTaskImpl.  Loads the binary into address_space for MoveToUserSpace().
@@ -427,8 +440,9 @@ namespace task
         unsigned long user_arg_ = 0;                            //  the single argument a user task receives in x0
         uint64_t user_heap_break_ = USER_HEAP_BASE;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
-        DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, from its fork
+        DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;
+        minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver_;    //  empty: not a driver
         ChannelConnections channel_connections_;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
@@ -451,6 +465,8 @@ namespace task
         //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
         const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        bool Runs(const ExpectedDriver &driver) const { return expected_driver_.has_value() && (&expected_driver_->get() == &driver); }
 
         //  Used only by the task's own system calls, and by the reaper once it can make no more.
 

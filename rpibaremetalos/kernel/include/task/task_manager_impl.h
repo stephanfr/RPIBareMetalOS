@@ -152,6 +152,8 @@ namespace task
         ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition,
                                                            DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
                                                            const ChannelGrants &channels = {}) override;
+        ValueResult<TaskResultCodes, UUID> ForkDriverTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
+                                                          const ExpectedDriver &expected) override;
 
         ValueResult<TaskResultCodes, UUID> CloneTask(const TaskDefinition& task_definition, MemoryPagePointer stack);
 
@@ -265,6 +267,7 @@ namespace task
                                                                    unsigned long user_arg = 0,
                                                                    bool service = false,
                                                                    DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
-                                                                   const ChannelGrants &channels = {});
+                                                                   const ChannelGrants &channels = {},
+                                                                   minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver = minstd::nullopt);
     };
 } // namespace task

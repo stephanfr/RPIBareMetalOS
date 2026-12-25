@@ -172,10 +172,12 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 ## EL0 Drivers
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
-that sees only `include/uapi`.  It is linked into the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`),
-`kernel/src/asm/embedded_images.S` and `embedded_images.cpp`.  What drivers share goes in `userland/drivers/lib/` (the
-SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).  Pure code can be host-tested
-by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
+that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
+`<name>.drv` (`include/uapi/driver_record.h`), for now linked into the kernel: add it to `USER_DRIVERS`
+(`Makefile.aarch64.mk`), `kernel/src/asm/embedded_images.S` and `embedded_images.cpp`.  What drivers share goes in
+`userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
+Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
+`sdhci_clock_test.cpp` do.
 
 - **Driver logic is C++, protocol code may stay C.**  C++ at EL0 has no exceptions, RTTI, heap or libstdc++
   (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C
@@ -188,8 +190,10 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
-  - its channel in `channel_registry.h` and `channels.cpp`;
-  - its entry in `DRIVERS` (`driver_manager.cpp`), with those capabilities;
+  - its channel in `channel_registry.h`;
+  - its record, naming the devices it opens and the channels it serves and calls.  Raise `version_` with each change;
+  - its entry in `DRIVERS` (`driver_manager.cpp`), with the most its record may ask for.  The kernel refuses a file that asks
+    for more, belongs to another driver or isn't signed by a key it trusts, and the driver stays down (`REFUSED`);
   - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
     before every start, restarts included (the WiFi chip's power cycle).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
@@ -199,7 +203,7 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
-  `ChannelGrants`.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
+  record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  The USB channel takes only the kernel's calls.
 - **A driver that can be replaced while it runs** calls `sc_DriverTakeOver()` before it opens anything, and

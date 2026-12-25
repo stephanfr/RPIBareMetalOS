@@ -131,7 +131,7 @@ DEPS := $(OBJ:.o=.d)
 
 #  minimalcrypto first: minimaltcpip has a chacha20.h of its own.
 
-INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS)
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include -I$(BUILD_ROOT)/generated $(INCLUDE_DIRS)
 LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
 LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
 
@@ -192,6 +192,23 @@ all_clean: clean all
 #      table).  It is built with its own flags and its own linker script and shares NOTHING with the kernel link --
 #      runtime/syscalls.S deliberately duplicates the sc_* stubs rather than linking the kernel's copies.  Its include
 #      paths are include/uapi, the user ABI, and userland/'s own, so a user program cannot include a kernel header.
+
+#  Rewritten only when the keys change, so choosing others signs again.
+
+SIGNING_STAMP := $(BUILD_ROOT)/signing_key
+SIGNING_CHOICES := $(RELEASE) $(SIGNING_KEYS) $(SIGNING_KEY_ID) $(SIGNING_KEY)
+$(shell mkdir -p $(BUILD_ROOT); echo '$(SIGNING_CHOICES)' | cmp -s - $(SIGNING_STAMP) || echo '$(SIGNING_CHOICES)' > $(SIGNING_STAMP))
+
+#  The keys whose drivers this kernel runs.
+
+SIGNING_KEYS_HEADER := $(BUILD_ROOT)/generated/signing_keys.h
+
+$(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(SIGNING_STAMP) $(foreach key,$(SIGNING_KEYS),$(lastword $(subst :, ,$(key))))
+	@mkdir -p $(@D)
+	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
+	mv $@.partial $@
+
+$(BUILD_ROOT)/c/task/user_binary_loader.o: $(SIGNING_KEYS_HEADER)
 
 USERLAND_DIR  := userland
 RUNTIME_DIR   := $(USERLAND_DIR)/runtime
@@ -282,12 +299,35 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
-user: checkdirs $(USER_BIN) $(DRIVER_BINS)
+#  test-echo is hello.bin, run as a driver.
 
-#  The user images linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
+$(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
+	/bin/cp $< $@
+
+#  A driver's file is a signed header, its record and its image (include/uapi/driver_record.h).  The record gives the
+#      version that is signed, at offset 0x84 of the file.
+
+DRIVER_FILES := $(foreach driver,test_echo $(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
+
+$(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+	$(CC) -ffreestanding $(USER_C_FLAGS) -Wall -Iinclude/uapi -c $(DRIVERS_DIR)/records/$*.c -o $(USER_BUILD)/$*_record.o
+	$(OBJCOPY) -O binary -j .driver_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
+	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $(USER_BUILD)/$*_unsigned.drv
+	$(SIGN_IMAGE) --type driver --image-version-at 0x84 --header-offset 0 $(USER_BUILD)/$*_unsigned.drv $@
+
+#  What `test drivers` shows is refused: a genuine file with a byte of its image changed.
+
+$(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
+	/bin/cp $< $@
+	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
+	! cmp -s $< $@
+
+user: checkdirs $(USER_BIN) $(DRIVER_FILES)
+
+#  The driver files linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
 #      isn't in the assembler's dependency output, so the object names them here.
 
-EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)
+EMBEDDED_IMAGES := $(DRIVER_FILES) $(USER_BUILD)/test_echo_altered.drv
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
 $(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES) $(HYPERVISOR_TEST_IMAGES)
@@ -353,11 +393,6 @@ hypervisor-audit-test:
 #  The supervisor starts only a signed kernel.  Its header is include/kernel_image_config.h's.
 
 UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
-
-#  Rewritten only when the key changes, so choosing another signs again.
-
-SIGNING_STAMP := $(BUILD_ROOT)/signing_key
-$(shell mkdir -p $(BUILD_ROOT); echo '$(SIGNING_KEY_ID) $(SIGNING_KEY)' | cmp -s - $(SIGNING_STAMP) || echo '$(SIGNING_KEY_ID) $(SIGNING_KEY)' > $(SIGNING_STAMP))
 
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 

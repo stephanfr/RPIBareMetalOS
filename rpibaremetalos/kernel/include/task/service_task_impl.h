@@ -13,9 +13,10 @@ namespace system_stats
 
 namespace task
 {
-    //  An EL0 process the kernel starts for a system service, with ForkServiceTask().  It differs from an ordinary
-    //      user process only in its statistics: those its binary defines are registered in GetSystemStatisticsDB()
-    //      under its process id, so they can be read from outside it.  In an ordinary process they are private data.
+    //  An EL0 process the kernel starts for a system service, with ForkServiceTask() or ForkDriverTask().  It differs from
+    //      an ordinary user process in its devices and channels, and in its statistics: those its binary defines are
+    //      registered in GetSystemStatisticsDB() under its process id, so they can be read from outside it.  In an
+    //      ordinary process they are private data.
 
     class ServiceTaskImpl : public TaskImpl
     {

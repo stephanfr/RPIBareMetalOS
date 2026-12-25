@@ -79,3 +79,16 @@ bool FindUserDevice(RPIBoardType board, UserDeviceId id, UserDeviceDescriptor &d
 
     return false;
 }
+
+minstd::optional<UserDeviceId> FindUserDeviceId(minstd::string_view name)
+{
+    for (const BoardDevice &device : DEVICES)
+    {
+        if (minstd::string_view(device.descriptor.name) == name)
+        {
+            return device.descriptor.id;
+        }
+    }
+
+    return minstd::nullopt;
+}

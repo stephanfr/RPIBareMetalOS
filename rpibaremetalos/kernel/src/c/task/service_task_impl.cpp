@@ -12,7 +12,26 @@ namespace task
 {
     ValueResult<TaskResultCodes, uint64_t> ServiceTaskImpl::LoadBinary(const minstd::string &path, AddressSpace &address_space)
     {
-        return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
+        if (!DriverToRun().has_value())
+        {
+            return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
+        }
+
+        const auto loaded = LoadDriver(path, DriverToRun()->get(), address_space, ProcessId(), user_statistics_);
+
+        if (loaded.Failed())
+        {
+            if (loaded.ResultCode() == TaskResultCodes::DRIVER_REFUSED)
+            {
+                NotifyDriverRefused(*this);
+            }
+
+            return ValueResult<TaskResultCodes, uint64_t>::Failure(loaded.ResultCode());
+        }
+
+        Grant(loaded.Value().grants_);
+
+        return ValueResult<TaskResultCodes, uint64_t>::Success(loaded.Value().entry_);
     }
 
     void ServiceTaskImpl::ReleaseResourcesAfterAddressSpace()

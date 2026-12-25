@@ -26,11 +26,11 @@ namespace task
 
 typedef enum class DriverId : uint32_t
 {
-    TEST_ECHO = 0,          //  hello.bin case 19, embedded; for testing, so not started at boot
+    TEST_ECHO = 0,          //  hello.bin case 19; for testing, so not started at boot
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
     SD_CARD,                //  the SD card; always started at boot, and the filesystems wait for it
-    TEST_NIC,               //  a simulated NIC for `test net`, embedded; not started at boot
+    TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
 
@@ -42,6 +42,7 @@ typedef enum class DriverState : uint32_t
     STOPPED = 0,
     RUNNING,
     RESTART_PENDING,        //  exited, and waiting out its delay
+    REFUSED,                //  the kernel won't run its file (services/driver_file.h): down until it is started again
 } DriverState;
 
 struct DriverStatus
@@ -79,6 +80,17 @@ bool SwapDriver(DriverId id);
 
 void SetTestEchoFlags(unsigned long flags);
 
+//  The same for the file it is loaded from.
+
+typedef enum class TestEchoFile : uint32_t
+{
+    GENUINE = 0,
+    ALTERED,                //  one byte changed after signing
+    ANOTHER_DRIVERS,        //  genuine, but the hw-rng driver's
+} TestEchoFile;
+
+void SetTestEchoFile(TestEchoFile file);
+
 DriverStatus GetDriverStatus(DriverId id);
 
 const char *ToString(DriverState state);
@@ -86,6 +98,10 @@ const char *ToString(DriverState state);
 //  The reaper has released 'process_id''s resources.
 
 void NotifyProcessReleased(uint32_t process_id);
+
+//  The kernel refused the file of 'task', the caller, which is about to exit.
+
+void NotifyDriverRefused(const task::TaskImpl &task);
 
 //  A new driver has let the parked callers in.
 

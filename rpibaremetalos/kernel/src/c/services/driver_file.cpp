@@ -1,0 +1,218 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "services/driver_file.h"
+
+#include <stddef.h>
+
+#include "uapi/driver_record.h"
+#include "uapi/user_devices.h"
+
+namespace
+{
+    using minstd::byte_view;
+    using minstd::string_view;
+    using Code = DriverFileResultCodes;
+
+    static_assert(DRIVER_FILE_RECORD_OFFSET == SIGNED_IMAGE_HEADER_SIZE, "the record follows the signed-image header");
+    static_assert((DRIVER_NAME_LENGTH == CHANNEL_NAME_LENGTH) && (DRIVER_NAME_LENGTH == DEVICE_NAME_LENGTH), "one length for every name");
+
+    bool AllZero(byte_view bytes)
+    {
+        for (size_t i = 0; i < bytes.length(); i++)
+        {
+            if (bytes[i] != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    using NameResult = minstd::value_result<Code, string_view>;
+
+    //  A name ends in a NUL, with nothing after it.
+
+    NameResult NameAt(byte_view record, size_t offset)
+    {
+        const byte_view field = record.subview(offset, DRIVER_NAME_LENGTH);
+        size_t length = 0;
+
+        while ((length < field.length()) && (field[length] != 0))
+        {
+            length++;
+        }
+
+        if ((length >= DRIVER_NAME_LENGTH) || !AllZero(field.subview(length)))
+        {
+            return minstd::unexpected(Code::MALFORMED);
+        }
+
+        return string_view(reinterpret_cast<const char *>(field.data()), length);
+    }
+
+    using CapabilitiesResult = minstd::value_result<Code, uint32_t>;
+
+    //  The capabilities for a table of names, each found by 'find'.
+
+    template <typename Find>
+    CapabilitiesResult Named(byte_view record, size_t offset, uint32_t count, Find find)
+    {
+        uint32_t capabilities = 0;
+
+        for (uint32_t i = 0; i < count; i++)
+        {
+            const NameResult name = NameAt(record, offset + i * DRIVER_NAME_LENGTH);
+
+            if (!name)
+            {
+                return minstd::unexpected(name.error());
+            }
+
+            if (name->empty())
+            {
+                continue;
+            }
+
+            const auto id = find(*name);
+
+            if (!id)
+            {
+                return minstd::unexpected(Code::UNKNOWN_GRANT);
+            }
+
+            capabilities |= CapabilityFor(*id);
+        }
+
+        return capabilities;
+    }
+
+    constexpr bool Within(uint32_t asked, uint32_t most)
+    {
+        return (asked & ~most) == 0;
+    }
+
+    Code FromSignedImageResult(SignedImageResult result)
+    {
+        switch (result)
+        {
+        case SIGNED_IMAGE_SUCCESS:
+            return Code::SUCCESS;
+        case SIGNED_IMAGE_TOO_OLD:
+            return Code::TOO_OLD;
+        case SIGNED_IMAGE_UNKNOWN_KEY:
+        case SIGNED_IMAGE_BAD_SIGNATURE:
+            return Code::BAD_SIGNATURE;
+        default:
+            return Code::NOT_SIGNED;
+        }
+    }
+} // namespace
+
+DriverFileResult OpenDriverFile(byte_view file, const ExpectedDriver &expected, const TrustedKeys &keys)
+{
+    const SignedImagePolicy policy = {.type = SIGNED_IMAGE_TYPE_DRIVER,
+                                      .header_offset = 0,
+                                      .minimum_version = expected.minimum_version_,
+                                      .key_count = keys.count_,
+                                      .keys = keys.keys_};
+    SignedImageInfo info = {};
+    const SignedImageResult verified = SignedImageVerify(file.data(), file.length(), &policy, &info);
+
+    if (verified != SIGNED_IMAGE_SUCCESS)
+    {
+        return minstd::unexpected(FromSignedImageResult(verified));
+    }
+
+    if (info.length <= DRIVER_FILE_IMAGE_OFFSET)
+    {
+        return minstd::unexpected(Code::MALFORMED);
+    }
+
+    const DriverGrantsResult grants = CheckDriverRecord(file.subview(DRIVER_FILE_RECORD_OFFSET, sizeof(DriverRecord)), expected);
+
+    if (!grants)
+    {
+        return minstd::unexpected(grants.error());
+    }
+
+    return DriverFile{.version_ = info.image_version, .grants_ = *grants, .image_ = file.first(info.length).subview(DRIVER_FILE_IMAGE_OFFSET)};
+}
+
+DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &expected)
+{
+    if ((record.length() != sizeof(DriverRecord)) || (record.le32(offsetof(DriverRecord, magic_)) != DRIVER_RECORD_MAGIC))
+    {
+        return minstd::unexpected(Code::MALFORMED);
+    }
+
+    if (record.le32(offsetof(DriverRecord, abi_version_)) != USER_ABI_VERSION)
+    {
+        return minstd::unexpected(Code::WRONG_ABI);
+    }
+
+    if ((record.le32(offsetof(DriverRecord, reserved_)) != 0) || !AllZero(record.subview(offsetof(DriverRecord, reserved_fields_))))
+    {
+        return minstd::unexpected(Code::MALFORMED);
+    }
+
+    const NameResult name = NameAt(record, offsetof(DriverRecord, name_));
+
+    if (!name)
+    {
+        return minstd::unexpected(name.error());
+    }
+
+    if (*name != expected.name_)
+    {
+        return minstd::unexpected(Code::WRONG_DRIVER);
+    }
+
+    const CapabilitiesResult devices = Named(record, offsetof(DriverRecord, devices_), DRIVER_RECORD_MAX_DEVICES, FindUserDeviceId);
+    const CapabilitiesResult serves = Named(record, offsetof(DriverRecord, serves_), DRIVER_RECORD_MAX_SERVES, FindChannel);
+    const CapabilitiesResult calls = Named(record, offsetof(DriverRecord, calls_), DRIVER_RECORD_MAX_CALLS, FindChannel);
+
+    for (const CapabilitiesResult *table : {&devices, &serves, &calls})
+    {
+        if (!*table)
+        {
+            return minstd::unexpected(table->error());
+        }
+    }
+
+    if (!Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
+    {
+        return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
+    }
+
+    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}};
+}
+
+string_view ToString(DriverFileResultCodes code)
+{
+    switch (code)
+    {
+    case Code::SUCCESS:
+        return "accepted";
+    case Code::NOT_SIGNED:
+        return "not a signed driver file";
+    case Code::TOO_OLD:
+        return "older than this kernel accepts";
+    case Code::BAD_SIGNATURE:
+        return "not signed by a key this kernel trusts";
+    case Code::MALFORMED:
+        return "malformed";
+    case Code::WRONG_DRIVER:
+        return "another driver's file";
+    case Code::WRONG_ABI:
+        return "built for another version of the user ABI";
+    case Code::UNKNOWN_GRANT:
+        return "asks for a device or channel this kernel doesn't have";
+    case Code::GRANT_NOT_ALLOWED:
+        return "asks for a device or channel this driver may not have";
+    }
+
+    return "unknown result";
+}

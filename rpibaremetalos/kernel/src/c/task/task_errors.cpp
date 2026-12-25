@@ -7,7 +7,7 @@
 namespace task
 {
 
-    static_assert((uint32_t)TaskResultCodes::__END_OF_TASK_RESULT_CODES__ == 10);
+    static_assert((uint32_t)TaskResultCodes::__END_OF_TASK_RESULT_CODES__ == 11);
 
     const char *ErrorMessage(TaskResultCodes code)
     {
@@ -42,6 +42,9 @@ namespace task
 
         case TaskResultCodes::UNABLE_TO_MAP_USER_BINARY:
             return "Unable to map user binary into the task address space";
+
+        case TaskResultCodes::DRIVER_REFUSED:
+            return "The driver's file was refused";
 
         default:
             return "Missing message";

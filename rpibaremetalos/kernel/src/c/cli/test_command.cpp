@@ -5895,6 +5895,69 @@ namespace cli::commands
             return failures;
         }
 
+        //  A file changed since it was signed, or another driver's, is not run: at a start, nor in a swap, which leaves the
+        //      running driver serving.  A refused driver stays down until it is started again.
+
+        uint32_t CheckRefusedFiles(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS})
+            {
+                const uint32_t starts = GetDriverStatus(DriverId::TEST_ECHO).starts;
+
+                SetTestEchoFile(file);
+                StartDriver(DriverId::TEST_ECHO);
+
+                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetDriverStatus(DriverId::TEST_ECHO).starts == starts) ||
+                                                               (GetDriverStatus(DriverId::TEST_ECHO).state != DriverState::REFUSED)); poll++)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(300));
+
+                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+
+                if ((status.state != DriverState::REFUSED) || (status.starts != starts + 1) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+                {
+                    context << minstd::format(buffer, "  FAIL: a driver from bad file {} is {}, after {} start(s)\n", static_cast<uint32_t>(file),
+                                              ToString(status.state), status.starts - starts);
+                    failures++;
+                }
+            }
+
+            StartDriver(DriverId::TEST_ECHO);
+
+            if (AwaitManagedEcho(0) == 0)
+            {
+                context << "  FAIL: the driver did not start from its own file after a refused one\n";
+                failures++;
+            }
+            else
+            {
+                SetTestEchoFile(TestEchoFile::ALTERED);
+                failures += CheckSwap(context, 0, false, true, "a swap to a file that is refused");
+                failures += CheckEcho(context, 16);
+            }
+
+            StopDriver(DriverId::TEST_ECHO);
+
+            if (!AwaitStopped(DriverId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop\n";
+                failures++;
+            }
+
+            if (failures == 0)
+            {
+                context << "  refused files OK\n";
+            }
+
+            return failures;
+        }
+
         //  The hw-rng driver swapped, its device with it, while the kernel reads random words.
 
         uint32_t CheckDeviceSwap(CLISessionContext &context, RandomNumberGeneratorOSEntity &rng)
@@ -6385,7 +6448,7 @@ namespace cli::commands
         context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
-                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) +
+                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
                                   drivers_test::CheckUsb(context);

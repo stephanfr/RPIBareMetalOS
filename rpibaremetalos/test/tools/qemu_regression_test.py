@@ -194,9 +194,12 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
     try:
         # Wait for the OS to boot and reach the CLI prompt
-        child.expect(BOOT_READY_MARKER, timeout=TIMEOUT)
+        # A driver starting at the same time can write into the middle of either marker, or of the first prompt
+        child.expect(f'Forking CLI|{BOOT_READY_MARKER}', timeout=TIMEOUT)
         boot_output = child.before
-        child.expect(PROMPT, timeout=TIMEOUT)  # consume the initial prompt
+        if child.expect([PROMPT, pexpect.TIMEOUT], timeout=10) == 1:
+            child.sendline('')
+            child.expect(PROMPT, timeout=TIMEOUT)
         prompt_output = child.before
 
         # The hypervisor's banner is the first output, ahead of the kernel's
@@ -227,7 +230,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The core
         # line can interleave with the sd-card driver's, which starts at the same time.
         if machine == 'raspi3b':
-            if contains_in_order(boot_output, 'usb: DWC2 core 4f54294a, 8 host channels'):
+            if contains_in_order(boot_output + prompt_output, 'usb: DWC2 core 4f54294a, 8 host channels'):
                 print('\nPASS [boot]: found "usb: DWC2 core 4f54294a, 8 host channels"')
             else:
                 print('\nFAIL [boot]: expected "usb: DWC2 core 4f54294a, 8 host channels" not found in output')
@@ -247,6 +250,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                         seen += child.before + line
                         print(f'\nPASS [boot]: found "{line}"')
                     except pexpect.TIMEOUT:
+                        # Written while the CLI printed its banner and prompt, the line is there but not in one piece
+                        if contains_in_order(seen[-400:] + child.before, line):
+                            print(f'\nPASS [boot]: found "{line}", interleaved')
+                            continue
                         print(f'\nFAIL [boot]: expected "{line}" not found in output')
                         failures += 1
             else:
@@ -334,7 +341,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # channel, and one is killed in a call.  Second owners and
         # processes without the capability are refused.  Then the driver manager runs the embedded test-echo driver,
         # restarts it after two crashes and a kill when it hangs, and kills it to stop it, then starts, crashes and
-        # stops it again.  Last, the HWRNG entity reads
+        # stops it again.  A start and a swap from files the kernel must refuse come next.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
         # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
@@ -344,7 +351,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # successor enumerates the bus again and lists what it listed, and the next read returns what the stick held.
         output = send_command('test drivers', timeout=120)
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
               'sd-card: a read failed when its driver was killed', 'sd-card OK',
@@ -729,6 +736,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The swap test started the driver, 11 processes to replace it, one of them let down by a test flag and
         # restarted, and one more it was stopped in the middle of: 14 starts, 1 restart, 13 kills.  On raspi3b the
         # hw-rng driver was swapped once too.
+        # The refused files test started it from two bad files and its own, swapped it to a bad one and killed it to
+        # stop it: 4 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # test drivers also killed a channel client in a call.
@@ -736,9 +745,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 3 * hw_rng + 7 + 2 * usb_driver),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 4 + 3 * hw_rng + 7 + 2 * usb_driver),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver),
-                                        (50, 'tasks.kills', 6 + 13 + 2 * hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
+                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

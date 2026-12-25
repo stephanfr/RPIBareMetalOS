@@ -464,10 +464,17 @@ namespace task
         return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, devices, channels);
     }
 
+    ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkDriverTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
+                                                                       const ExpectedDriver &expected)
+    {
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, NO_DEVICE_CAPABILITIES, {}, minstd::reference_wrapper<const ExpectedDriver>(expected));
+    }
+
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
                                                                               bool service, DeviceCapabilities devices,
-                                                                              const ChannelGrants &channels)
+                                                                              const ChannelGrants &channels,
+                                                                              minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver)
     {
         using Result = ValueResult<TaskResultCodes, UUID>;
 
@@ -528,6 +535,7 @@ namespace task
         {
             new_task->device_capabilities_ = devices;
             new_task->channel_grants_ = channels;
+            new_task->expected_driver_ = expected_driver;
         }
 
         //  Add the task to our task map

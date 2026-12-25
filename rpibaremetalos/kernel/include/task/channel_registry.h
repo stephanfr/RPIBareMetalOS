@@ -9,8 +9,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <optional>
+#include <string_view>
+
 #include "uapi/channels.h"
 #include "uapi/console.h"
+#include "uapi/hw_rng.h"
 #include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
 #include "uapi/usb.h"
@@ -42,7 +46,45 @@ constexpr ChannelCapabilities CapabilityFor(ChannelId id)
     return ChannelCapabilities{1} << static_cast<uint32_t>(id);
 }
 
-//  What a service task may do with channels.  Set when it is forked, held until it exits.
+constexpr minstd::string_view ChannelName(ChannelId id)
+{
+    switch (id)
+    {
+    case ChannelId::TEST_ECHO:
+        return CHANNEL_NAME_TEST_ECHO;
+    case ChannelId::HW_RNG:
+        return CHANNEL_NAME_HW_RNG;
+    case ChannelId::CONSOLE:
+        return CHANNEL_NAME_CONSOLE;
+    case ChannelId::SD_CARD:
+        return CHANNEL_NAME_SD_CARD;
+    case ChannelId::TEST_NIC:
+        return CHANNEL_NAME_TEST_NIC;
+    case ChannelId::WIFI:
+        return CHANNEL_NAME_WIFI;
+    case ChannelId::USB:
+        return CHANNEL_NAME_USB;
+    case ChannelId::COUNT:
+        break;
+    }
+
+    return {};
+}
+
+constexpr minstd::optional<ChannelId> FindChannel(minstd::string_view name)
+{
+    for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+    {
+        if (ChannelName(static_cast<ChannelId>(id)) == name)
+        {
+            return static_cast<ChannelId>(id);
+        }
+    }
+
+    return minstd::nullopt;
+}
+
+//  What a service task may do with channels.  Set before it reaches EL0, held until it exits.
 
 struct ChannelGrants
 {

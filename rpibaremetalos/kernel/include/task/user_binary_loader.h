@@ -11,6 +11,7 @@
 #include "result.h"
 
 #include "platform/address_space.h"
+#include "services/driver_file.h"
 #include "services/stats_db/user_statistics.h"
 #include "task/task_errors.h"
 #include "uapi/user_image.h"
@@ -37,6 +38,20 @@ namespace task
     //      address_space has been destroyed.
 
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path,
+                                                          AddressSpace &address_space,
+                                                          uint32_t process_id,
+                                                          system_stats::UserStatisticsRegion *&statistics);
+
+    struct LoadedDriver
+    {
+        uint64_t entry_;
+        DriverGrants grants_;
+    };
+
+    //  The same for a driver's file: DRIVER_REFUSED if the kernel won't run it.
+
+    ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
+                                                          const ExpectedDriver &expected,
                                                           AddressSpace &address_space,
                                                           uint32_t process_id,
                                                           system_stats::UserStatisticsRegion *&statistics);

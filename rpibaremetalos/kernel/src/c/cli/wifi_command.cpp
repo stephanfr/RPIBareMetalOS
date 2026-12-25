@@ -81,9 +81,7 @@ namespace cli::commands
 
             context << minstd::format(buffer, "wifi: pins {}\n", WiFiPinout());
             context << minstd::format(buffer, "wifi: driver {}, process {}, {} start(s), {} exit(s)\n",
-                                      (status.state == DriverState::RUNNING)           ? "running"
-                                      : (status.state == DriverState::RESTART_PENDING) ? "restarting"
-                                                                                       : "stopped",
+                                      ToString(status.state),
                                       status.process_id, status.starts, status.exits);
         }
 
