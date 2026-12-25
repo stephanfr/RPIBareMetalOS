@@ -4775,7 +4775,14 @@ namespace cli::commands
         constexpr unsigned long CASE_19_EXPECT_DENIED = 0x1;
         constexpr unsigned long CASE_19_EXPECT_BUSY = 0x2;
         constexpr unsigned long CASE_19_CHECKS = 0x4;
+        constexpr unsigned long CASE_19_EXPECT_CYCLE = 0x8;
         constexpr int64_t CASE_19_REPORT = 0x1900;
+
+        constexpr unsigned long CASE_23 = 23;
+        constexpr unsigned long CASE_23_EXPECT_DENIED = 0x1;
+        constexpr unsigned long CASE_23_EXPECT_UNSERVED = 0x2;
+        constexpr unsigned long CASE_23_HOLD = 0x4;
+        constexpr int64_t CASE_23_REPORT = 0x2300;
 
         constexpr uint8_t ECHO_OP_ECHO = 1;
         constexpr uint8_t ECHO_OP_SLOW = 2;
@@ -4785,6 +4792,8 @@ namespace cli::commands
         constexpr uint8_t ECHO_OP_DATA = 6;
         constexpr uint8_t ECHO_OP_CRASH = 7;
         constexpr uint8_t ECHO_OP_HANG = 8;
+        constexpr uint8_t ECHO_OP_WHO = 9;
+        constexpr uint8_t ECHO_OP_EXITS = 10;
 
         constexpr int64_t REPORT_MASK = ~int64_t{0xFF};
         constexpr int64_t CASE_GO = 2;
@@ -4807,13 +4816,13 @@ namespace cli::commands
         };
 
         bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags,
-                   DeviceCapabilities devices, ChannelCapabilities channels = NO_CHANNEL_CAPABILITIES)
+                   DeviceCapabilities devices, const ChannelGrants &channels = {})
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
 
             hello.test_case = test_case;
-            hello.report = (test_case == CASE_18) ? CASE_18_REPORT : CASE_19_REPORT;
+            hello.report = (test_case == CASE_18) ? CASE_18_REPORT : (test_case == CASE_23) ? CASE_23_REPORT : CASE_19_REPORT;
 
             auto forked = context.task_manager_.ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
 
@@ -4897,7 +4906,7 @@ namespace cli::commands
         //  A case that only checks it is refused: forked, its report awaited, then let go.
 
         uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, DeviceCapabilities devices,
-                            ChannelCapabilities channels, const char *label)
+                            const ChannelGrants &channels, const char *label)
         {
             HelloCase hello;
 
@@ -4954,7 +4963,7 @@ namespace cli::commands
 
             AwaitReport(owner);
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, CapabilityFor(UserDeviceId::TEST_TIMER), NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, CapabilityFor(UserDeviceId::TEST_TIMER), {},
                                    "a second owner");
 
             Finish(context, owner);
@@ -4966,7 +4975,7 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
                                    "a process without the capability");
 
             return failures;
@@ -5087,29 +5096,134 @@ namespace cli::commands
             return 0;
         }
 
-        //  The test-echo driver's own failure count and the replies the kernel dropped.
+        //  Two little-endian words of the driver's reply to a request of one operation.
 
-        bool EchoStatus(CLISessionContext &context, uint32_t &failures, uint32_t &abandoned)
+        bool AskEcho(CLISessionContext &context, uint8_t operation, uint32_t &first, uint32_t &second, const char *label)
         {
-            const uint8_t request[1] = {ECHO_OP_STATUS};
+            const uint8_t request[1] = {operation};
             uint8_t reply[8] = {};
             size_t reply_length = 0;
 
-            if ((Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS, "the status") != 0) ||
-                (reply_length != sizeof(reply)))
+            if (Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS, label) != 0)
             {
                 return false;
             }
 
-            failures = reply[0] | (reply[1] << 8) | (reply[2] << 16) | (static_cast<uint32_t>(reply[3]) << 24);
-            abandoned = reply[4] | (reply[5] << 8) | (reply[6] << 16) | (static_cast<uint32_t>(reply[7]) << 24);
+            first = reply[0] | (reply[1] << 8) | (reply[2] << 16) | (static_cast<uint32_t>(reply[3]) << 24);
+            second = reply[4] | (reply[5] << 8) | (reply[6] << 16) | (static_cast<uint32_t>(reply[7]) << 24);
 
             return true;
         }
 
+        //  The driver hears of a client's exit from the reaper, so this waits for it.
+
+        bool AwaitClientExit(CLISessionContext &context, uint32_t expected_exits, uint32_t client)
+        {
+            for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+            {
+                uint32_t exits = 0;
+                uint32_t last_exited = 0;
+
+                if (!AskEcho(context, ECHO_OP_EXITS, exits, last_exited, "the clients that exited"))
+                {
+                    return false;
+                }
+
+                if (exits == expected_exits)
+                {
+                    return last_exited == client;
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            return false;
+        }
+
+        //  hello.bin case 23 calls the channel: a client that checks its calls, one without the capability, and one killed
+        //      in a call.  The driver is told of the two that connected.
+
+        uint32_t CheckChannelClients(CLISessionContext &context)
+        {
+            const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
+            uint32_t failures = 0;
+            uint32_t sender = 1;
+            uint32_t unused = 0;
+
+            if (!AskEcho(context, ECHO_OP_WHO, sender, unused, "the sender") || (sender != CHANNEL_KERNEL_CLIENT))
+            {
+                context << "  FAIL: the driver was not told the kernel sent the request\n";
+                failures++;
+            }
+
+            HelloCase client;
+
+            if (!Start(context, client, CASE_23, 0, NO_DEVICE_CAPABILITIES, calls_echo))
+            {
+                return failures + 1;
+            }
+
+            AwaitReport(client);
+            Finish(context, client);
+            failures += Failures(context, client, "a channel client");
+
+            if (!AwaitClientExit(context, 1, client.process_id))
+            {
+                context << "  FAIL: the driver was not told a client exited\n";
+                failures++;
+            }
+
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {}, "a client without the capability");
+
+            //  Killed 100 ms into a call the driver takes 2 s over.  Its exit must not wait for the reply.
+
+            HelloCase held;
+
+            if (!Start(context, held, CASE_23, CASE_23_HOLD, NO_DEVICE_CAPABILITIES, calls_echo))
+            {
+                return failures + 1;
+            }
+
+            AwaitReport(held);
+            failures += Failures(context, held, "a channel client to kill");
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(100));
+
+            const auto killed_at = PhysicalTimer::UptimeSinceBoot();
+            auto task = context.task_manager_.FindTask(held.task_id);
+
+            if (!task.has_value() || !context.task_manager_.KillTask(held.task_id))
+            {
+                context << "  FAIL: the channel client to kill was gone\n";
+                return failures + 1;
+            }
+
+            task->Join();
+
+            if (PhysicalTimer::UptimeSinceBoot() - killed_at > minstd::chrono::seconds(1))
+            {
+                context << "  FAIL: a client killed in a call waited for its reply\n";
+                failures++;
+            }
+
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(2100));
+
+            if (!AwaitClientExit(context, 2, held.process_id))
+            {
+                context << "  FAIL: the driver was not told a client was killed\n";
+                failures++;
+            }
+
+            if (failures == 0)
+            {
+                context << "  channel clients OK\n";
+            }
+
+            return failures;
+        }
+
         //  hello.bin case 19 serves the channel: echoes, data both ways, a caller that gives up on a slow reply, a reply too long, a
-        //      second process that finds the channel served, then the driver exiting with a request in hand.  Last, a
-        //      process without the capability.
+        //      second process that finds the channel served, clients, then the driver exiting with a request in hand.
+        //      Last, processes that may not serve it, and a client with no driver to call.
 
         uint32_t CheckChannels(CLISessionContext &context)
         {
@@ -5133,7 +5247,7 @@ namespace cli::commands
 
             HelloCase driver;
 
-            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO)))
+            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}))
             {
                 return failures + 1;
             }
@@ -5150,7 +5264,7 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO),
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)},
                                    "a second driver");
 
             const size_t lengths[] = {1, 2, 3, 64, 511, 512, CHANNEL_MESSAGE_MAX - 1, CHANNEL_MESSAGE_MAX};
@@ -5200,7 +5314,7 @@ namespace cli::commands
             uint32_t driver_failures = 0;
             uint32_t abandoned = 0;
 
-            if (!EchoStatus(context, driver_failures, abandoned))
+            if (!AskEcho(context, ECHO_OP_STATUS, driver_failures, abandoned, "the status"))
             {
                 failures++;
             }
@@ -5210,6 +5324,8 @@ namespace cli::commands
                                           driver_failures, abandoned);
                 failures++;
             }
+
+            failures += CheckChannelClients(context);
 
             //  The driver exits holding the request: the reaper fails the call, long before its timeout.
 
@@ -5225,8 +5341,13 @@ namespace cli::commands
                 context << "  channel calls OK\n";
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
                                    "a driver without the capability");
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, NO_DEVICE_CAPABILITIES,
+                                   {.serves_ = CapabilityFor(ChannelId::TEST_ECHO), .calls_ = CapabilityFor(ChannelId::TEST_ECHO)},
+                                   "a driver that may call itself");
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, NO_DEVICE_CAPABILITIES,
+                                   {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)}, "a client with no driver");
 
             return failures;
         }
@@ -5298,7 +5419,7 @@ namespace cli::commands
 
         //  The driver manager runs hello.bin case 19 from the kernel's embedded copy as the test-echo driver: started,
         //      crashed twice and restarted after 100 then 200 ms, hung at EL0 and killed, restarted after 400 ms, then
-        //      stopped by a kill while it waits for a request.
+        //      stopped by a kill while it waits for a request.  Started again, its restart delay is back to 100 ms.
 
         uint32_t CheckDriverManager(CLISessionContext &context)
         {
@@ -5416,6 +5537,31 @@ namespace cli::commands
 
             failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_NO_SERVER,
                              "a call after the driver stopped");
+
+            //  Started again after a stop, the driver's first crash restarts it after the shortest delay.
+
+            StartDriver(DriverId::TEST_ECHO);
+
+            const uint32_t started_again = AwaitManagedEcho(0);
+
+            failures += EndTheDriver(context, ECHO_OP_CRASH, "a crash after a stop and a start");
+
+            const bool restarted_again = (started_again != 0) && (AwaitManagedEcho(started_again) != 0);
+            const uint32_t delay_ms = GetDriverStatus(DriverId::TEST_ECHO).last_restart_delay_ms;
+
+            if (!restarted_again || (delay_ms != 100))
+            {
+                context << minstd::format(buffer, "  FAIL: after a stop and a start, a crash restarted the driver after {} ms\n", delay_ms);
+                failures++;
+            }
+
+            StopDriver(DriverId::TEST_ECHO);
+
+            if (!AwaitStopped(DriverId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop a second time\n";
+                failures++;
+            }
 
             if (failures == 0)
             {
@@ -5739,6 +5885,22 @@ namespace cli::commands
             {
                 context << minstd::format(buffer, "  FAIL: the usb driver did not list its devices ({})\n", listed);
                 return 1;
+            }
+
+            //  Two operations in turn, so that a driver reading an old request, or the kernel an old reply, is caught.
+            //      QEMU has no caches to go stale: only a board can fail this.
+
+            for (uint32_t i = 0; i < 200; i++)
+            {
+                const UsbBlockCall absent = UsbCapacity(0);
+                const int again = UsbList(devices, USB_MAX_DEVICES);
+
+                if ((absent.channel_result_ != CHANNEL_SUCCESS) || (absent.reply_.result != USB_NO_DEVICE) || (again != listed))
+                {
+                    context << minstd::format(buffer, "  FAIL: usb call {}: capacity of no device gave {}, {}, and {} device(s) listed, not {}\n",
+                                              i, absent.channel_result_, absent.reply_.result, again, listed);
+                    return 1;
+                }
             }
 
             const uint32_t storage = UsbStorageAddress(devices, listed);

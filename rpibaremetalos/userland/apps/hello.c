@@ -39,6 +39,8 @@
 //      21 -> the kernel-only clone call  -> refused, its result pointers not written
 //      22 -> calls a kernel function that only returns, payload bytes into the kernel's linear map
 //                                                         -> permission fault (UXN)
+//      23 -> a client of the test-echo channel, which a case 19 process serves; payload holds CASE_23_* flags.  Reports
+//                0x2300 + its failure count as case 18 does
 
 
 #include <stdint.h>
@@ -281,6 +283,7 @@ static int TestDeviceCalls(unsigned long flags)
 #define CASE_19_REPORT          0x1900LL
 #define CASE_19_EXPECT_DENIED   0x1             /* forked without the capability */
 #define CASE_19_EXPECT_BUSY     0x2             /* forked while another process serves the channel */
+#define CASE_19_EXPECT_CYCLE    0x8             /* forked with the capability to call the channel too */
 #define CASE_19_CHECKS          0x4             /* nobody calls until it reports its start-up checks in the gauge */
 
 #define ECHO_OP_ECHO            1               /* replies with each byte of the request plus one */
@@ -291,6 +294,8 @@ static int TestDeviceCalls(unsigned long flags)
 #define ECHO_OP_DATA            6               /* replies with the data's length, and the data with each byte complemented */
 #define ECHO_OP_CRASH           7               /* writes to the kernel's memory, and is killed */
 #define ECHO_OP_HANG            8               /* spins at EL0 without replying, until it is killed */
+#define ECHO_OP_WHO             9               /* replies with the process id of the request's sender */
+#define ECHO_OP_EXITS           10              /* replies with how many clients have exited, then the last one's process id */
 
 #define ECHO_DATA_SIZE          0x10000         /* the test-echo channel's data area */
 
@@ -306,6 +311,11 @@ static int TestChannelRefused(unsigned long flags)
     if (flags & CASE_19_EXPECT_DENIED)
     {
         return Check(opened == CHANNEL_NOT_PERMITTED, "case 19: FAIL served a channel without the capability\n");
+    }
+
+    if (flags & CASE_19_EXPECT_CYCLE)
+    {
+        return Check(opened == CHANNEL_CYCLE, "case 19: FAIL served a channel it may call\n");
     }
 
     return Check(opened == CHANNEL_BUSY, "case 19: FAIL served a channel another process serves\n");
@@ -327,6 +337,9 @@ static void ServeEchoChannel(unsigned long flags)
     uint64_t data_length = 0;
     uint32_t failures = 0;
     uint32_t abandoned = 0;
+    uint32_t exited_clients = 0;
+    uint32_t last_exited = 0;
+    ChannelRequest from;
 
     failures += Check(sc_ChannelOpen("no-such-channel", &channel, &page, &data_size) == CHANNEL_NOT_FOUND, "case 19: FAIL an unknown channel was not refused\n");
     failures += Check(sc_ChannelReceive(0, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a receive on an unopened channel was not refused\n");
@@ -352,6 +365,8 @@ static void ServeEchoChannel(unsigned long flags)
     failures += Check(sc_ChannelReply(channel, 0, data_size + 1) == CHANNEL_TOO_LONG, "case 19: FAIL a reply with too much data was not refused\n");
     failures += Check(sc_ChannelReceive(channel, 20000, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
                       "case 19: FAIL a kernel address for the data length was not refused\n");
+    failures += Check(sc_ChannelReceiveFrom(channel, 20000, (ChannelRequest *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 19: FAIL a kernel address for the request was not refused\n");
 
     //  Only while nobody calls: as a managed driver, its first request may already be waiting.
 
@@ -367,7 +382,16 @@ static void ServeEchoChannel(unsigned long flags)
 
     for (;;)
     {
-        const int length = sc_ChannelReceive(channel, ECHO_IDLE_US, &data_length);
+        const int length = sc_ChannelReceiveFrom(channel, ECHO_IDLE_US, &from);
+
+        data_length = from.data_length;
+
+        if (length == CHANNEL_CLIENT_EXITED)
+        {
+            exited_clients++;
+            last_exited = from.client;
+            continue;
+        }
 
         if (length == CHANNEL_TIMED_OUT)
         {
@@ -431,6 +455,17 @@ static void ServeEchoChannel(unsigned long flags)
                 result = sc_ChannelReply(channel, 8, 0);
                 break;
 
+            case ECHO_OP_WHO:
+                PutWord(reply, from.client);
+                result = sc_ChannelReply(channel, 4, 0);
+                break;
+
+            case ECHO_OP_EXITS:
+                PutWord(reply, exited_clients);
+                PutWord(reply + 4, last_exited);
+                result = sc_ChannelReply(channel, 8, 0);
+                break;
+
             case ECHO_OP_OVERSIZE:
                 failures += Check(sc_ChannelReply(channel, CHANNEL_MESSAGE_MAX + 1, 0) == CHANNEL_TOO_LONG, "case 19: FAIL an overlong reply was not refused\n");
                 failures += Check(sc_ChannelReply(channel, 16, 0) == CHANNEL_TOO_LONG, "case 19: FAIL a reply longer than the caller takes was not refused\n");
@@ -466,6 +501,225 @@ static void ServeEchoChannel(unsigned long flags)
 
         failures += Check(result == CHANNEL_SUCCESS, "case 19: FAIL a reply was refused\n");
     }
+}
+
+//  Case 23.
+
+#define CASE_23_REPORT          0x2300LL
+#define CASE_23_EXPECT_DENIED   0x1             /* forked without the capability */
+#define CASE_23_EXPECT_UNSERVED 0x2             /* forked while no process serves the channel */
+#define CASE_23_HOLD            0x4             /* reports, then makes a call it is killed in */
+
+#define CLIENT_TIMEOUT_US       1000000
+
+static uint8_t client_out[ECHO_DATA_SIZE + 8];
+static uint8_t client_in[ECHO_DATA_SIZE + 8];
+
+static uint32_t GetWord(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static int EchoWorks(uint32_t channel)
+{
+    const uint8_t question[3] = {ECHO_OP_ECHO, 20, 30};
+    uint8_t answer[8] = {0};
+    ChannelClientCall call = {.request = question, .request_length = sizeof(question), .reply = answer, .reply_capacity = sizeof(answer),
+                              .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+    return (sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (call.reply_length == 3) && (call.data_in_length == 0) &&
+           (answer[0] == ECHO_OP_ECHO + 1) && (answer[1] == 21) && (answer[2] == 31);
+}
+
+static int DataWorks(uint32_t channel, uint64_t length)
+{
+    const uint8_t question[1] = {ECHO_OP_DATA};
+    uint8_t answer[4] = {0};
+
+    //  Off a page boundary, so the copies cross pages unevenly.
+
+    uint8_t *out = client_out + 3;
+    uint8_t *in = client_in + 5;
+
+    for (uint64_t i = 0; i < length; i++)
+    {
+        out[i] = (uint8_t)((i * 11) + (i >> 8));
+        in[i] = 0;
+    }
+
+    ChannelClientCall call = {.request = question, .request_length = sizeof(question), .reply = answer, .reply_capacity = sizeof(answer),
+                              .data_out = out, .data_out_length = length, .data_in = in, .data_in_capacity = length,
+                              .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+    if ((sc_ChannelCall(channel, &call) != CHANNEL_SUCCESS) || (call.data_in_length != length) || (GetWord(answer) != length))
+    {
+        return 0;
+    }
+
+    for (uint64_t i = 0; i < length; i++)
+    {
+        if (in[i] != (uint8_t)~out[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+//  A call with one of its addresses replaced: refused, and the channel still works.
+
+static int BadAddressRefused(uint32_t channel, ChannelClientCall call)
+{
+    return (sc_ChannelCall(channel, &call) == CHANNEL_BAD_ADDRESS) && EchoWorks(channel);
+}
+
+static int CallEchoChannel(unsigned long flags)
+{
+    uint32_t channel = 0xFFFFFFFF;
+    uint64_t data_size = 0;
+    int failures = 0;
+
+    if (flags & CASE_23_EXPECT_DENIED)
+    {
+        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) == CHANNEL_NOT_PERMITTED,
+                          "case 23: FAIL connected without the capability\n");
+        failures += Check(channel == 0xFFFFFFFF, "case 23: FAIL a refused connect wrote a handle\n");
+
+        //  Every handle there could be.
+
+        const uint8_t question[1] = {ECHO_OP_ECHO};
+        ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = 1000};
+
+        for (uint32_t handle = 0; handle < 32; handle++)
+        {
+            failures += Check(sc_ChannelCall(handle, &call) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called a channel without connecting\n");
+        }
+
+        return failures;
+    }
+
+    failures += Check(sc_ChannelConnect("no-such-channel", &channel, &data_size) == CHANNEL_NOT_FOUND, "case 23: FAIL an unknown channel was not refused\n");
+
+    const uint8_t early[1] = {ECHO_OP_ECHO};
+    ChannelClientCall unconnected = {.request = early, .request_length = sizeof(early), .timeout_microseconds = 1000};
+
+    for (uint32_t handle = 0; handle < 32; handle++)
+    {
+        failures += Check(sc_ChannelCall(handle, &unconnected) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called before connecting\n");
+    }
+
+    failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, (uint32_t *)KERNEL_VA_BASE, &data_size) == CHANNEL_BAD_ADDRESS,
+                      "case 23: FAIL a kernel address for the handle was not refused\n");
+
+    if (sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) != CHANNEL_SUCCESS)
+    {
+        return failures + Check(0, "case 23: FAIL the test-echo channel did not connect\n");
+    }
+
+    uint32_t again = 0xFFFFFFFF;
+
+    failures += Check((sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &again, &data_size) == CHANNEL_SUCCESS) && (again == channel),
+                      "case 23: FAIL connecting again gave a different answer\n");
+    failures += Check(data_size == ECHO_DATA_SIZE, "case 23: FAIL the data area is the wrong size\n");
+
+    uint8_t answer[8] = {0};
+
+    if (flags & CASE_23_EXPECT_UNSERVED)
+    {
+        const uint8_t question[1] = {ECHO_OP_ECHO};
+        ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+        return failures + Check(sc_ChannelCall(channel, &call) == CHANNEL_NO_SERVER, "case 23: FAIL a call nobody serves was not refused\n");
+    }
+
+    if (flags & CASE_23_HOLD)
+    {
+        const uint8_t slow[5] = {ECHO_OP_SLOW, 0xD0, 0x07, 0, 0};       //  2 s
+        ChannelClientCall call = {.request = slow, .request_length = sizeof(slow), .reply = answer, .reply_capacity = sizeof(answer),
+                                  .timeout_microseconds = CHANNEL_WAIT_FOREVER};
+
+        UserGaugeSet(&hello_gauge, CASE_23_REPORT + failures);
+        sc_ChannelCall(channel, &call);
+
+        return failures + Check(0, "case 23: FAIL NOT KILLED\n");
+    }
+
+    uint64_t page = 0;
+
+    failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &again, &page, &data_size) == CHANNEL_NOT_PERMITTED,
+                      "case 23: FAIL served a channel it may only call\n");
+    failures += Check(sc_ChannelReceive(channel, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL received from a channel it may only call\n");
+    failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL replied on a channel it may only call\n");
+
+    for (int i = 0; i < 20; i++)
+    {
+        failures += Check(EchoWorks(channel), "case 23: FAIL an echo came back wrong\n");
+    }
+
+    failures += Check(DataWorks(channel, 1) && DataWorks(channel, 4096) && DataWorks(channel, ECHO_DATA_SIZE), "case 23: FAIL data came back wrong\n");
+
+    const uint8_t who[1] = {ECHO_OP_WHO};
+    const ChannelClientCall ask = {.request = who, .request_length = sizeof(who), .reply = answer, .reply_capacity = sizeof(answer),
+                                   .timeout_microseconds = CLIENT_TIMEOUT_US};
+    ChannelClientCall call = ask;
+
+    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (GetWord(answer) == ProcessId()),
+                      "case 23: FAIL the driver was given another sender\n");
+
+    void *const kernel = (void *)KERNEL_VA_BASE;
+
+    failures += Check((sc_ChannelCall(channel, (ChannelClientCall *)kernel) == CHANNEL_BAD_ADDRESS) && EchoWorks(channel),
+                      "case 23: FAIL a call in kernel memory was not refused\n");
+
+    call = ask;
+    call.request = kernel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a request in kernel memory was not refused\n");
+
+    call = ask;
+    call.reply = kernel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a reply into kernel memory was not refused\n");
+
+    call = ask;
+    call.reply = (void *)CallEchoChannel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a reply over read-only memory was not refused\n");
+
+    call = ask;
+    call.data_out = kernel;
+    call.data_out_length = 16;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL data from kernel memory was not refused\n");
+
+    const uint8_t data_request[1] = {ECHO_OP_DATA};
+
+    call = ask;
+    call.request = data_request;
+    call.data_out = client_out;
+    call.data_out_length = 16;
+    call.data_in = kernel;
+    call.data_in_capacity = 16;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL data into kernel memory was not refused\n");
+
+    call = ask;
+    call.request = client_out;
+    call.request_length = CHANNEL_MESSAGE_MAX + 1;
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG, "case 23: FAIL a request too long was not refused\n");
+
+    call = ask;
+    call.data_out = client_out;
+    call.data_out_length = ECHO_DATA_SIZE + 1;
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG, "case 23: FAIL too much data was not refused\n");
+
+    //  The driver sleeps 300 ms and this gives up after 50.  The next call waits for the late reply.
+
+    const uint8_t slow[5] = {ECHO_OP_SLOW, 0x2C, 0x01, 0, 0};
+
+    call = ask;
+    call.request = slow;
+    call.request_length = sizeof(slow);
+    call.timeout_microseconds = 50000;
+    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT) && EchoWorks(channel), "case 23: FAIL a slow call did not time out\n");
+
+    return failures;
 }
 
 //  1MB of stack, touched one page at a time from the top down: 256 demand faults.
@@ -1062,7 +1316,7 @@ int main(unsigned long arg)
 
         case 19:
         {
-            if (payload & (CASE_19_EXPECT_DENIED | CASE_19_EXPECT_BUSY))
+            if (payload & (CASE_19_EXPECT_DENIED | CASE_19_EXPECT_BUSY | CASE_19_EXPECT_CYCLE))
             {
                 const int failures = TestChannelRefused(payload);
 
@@ -1106,6 +1360,15 @@ int main(unsigned long arg)
             sc_Write("case 22: calling a kernel function\n");
             ((void (*)(void))(KERNEL_VA_BASE + payload))();
             sc_Write("case 22: NOT KILLED\n");
+            break;
+        }
+
+        case 23:
+        {
+            const int failures = CallEchoChannel(payload);
+
+            sc_Write(failures == 0 ? "case 23: channel client OK\n" : "case 23: channel client WRONG\n");
+            ReportToTheKernel(CASE_23_REPORT + failures);
             break;
         }
 

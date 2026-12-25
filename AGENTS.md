@@ -195,6 +195,10 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
 - **The protocol** is a header in `include/uapi`.  The kernel's proxy treats whatever the driver writes as untrusted.
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
+- **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
+  `ChannelGrants`.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
+  returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
+  call itself, through others or not, is refused.  The USB channel takes only the kernel's calls.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the

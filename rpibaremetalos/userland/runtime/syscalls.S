@@ -115,3 +115,21 @@ sc_DeviceTransfer:
     mov     w8, #SYS_DEVICE_TRANSFER_NUMBER
     svc     #0
     ret
+
+    .globl sc_ChannelConnect
+sc_ChannelConnect:
+    mov     w8, #SYS_CHANNEL_CONNECT_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelCall
+sc_ChannelCall:
+    mov     w8, #SYS_CHANNEL_CALL_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelReceiveFrom
+sc_ChannelReceiveFrom:
+    mov     w8, #SYS_CHANNEL_RECEIVE_FROM_NUMBER
+    svc     #0
+    ret

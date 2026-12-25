@@ -201,7 +201,7 @@ USER_ELF      := $(USER_BUILD)/hello.elf
 USER_LD_TEMPLATE := $(RUNTIME_DIR)/user.template.ld
 USER_LD       := $(USER_BUILD)/user.ld
 USER_RUNTIME  := $(RUNTIME_DIR)/crt0.S $(RUNTIME_DIR)/syscalls.S
-USER_SRC      := $(USER_RUNTIME) $(APPS_DIR)/hello.c
+USER_SRC      := $(USER_RUNTIME) $(RUNTIME_DIR)/user_string.c $(APPS_DIR)/hello.c
 
 #  A driver also links the rest of the runtime (the string functions, C++'s support) and the code drivers share.
 

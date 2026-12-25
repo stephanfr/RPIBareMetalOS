@@ -16,6 +16,7 @@
 #include "devices/wifi_chip.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/stats_db.h"
+#include "task/channel_graph.h"
 #include "task/channel_registry.h"
 #include "task/io_doorbell.h"
 #include "task/runnable.h"
@@ -42,7 +43,7 @@ namespace
         const char *image;                  //  a loader path: "embedded:<name>" for an image in the kernel
         unsigned long (*argument)();        //  null: 0
         DeviceCapabilities devices;
-        ChannelCapabilities channels;
+        ChannelGrants channels;
         bool (*start_at_boot)();            //  null: only when asked
         void (*before_start)();             //  on the manager's task before each start, restarts included; may sleep
     };
@@ -58,16 +59,63 @@ namespace
     }
 
     constexpr DriverDefinition DRIVERS[] = {
-        {"test-echo", "embedded:hello.bin", EchoDriverCase, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO), nullptr, nullptr},
-        {"hw-rng", "embedded:hw_rng_driver.bin", nullptr, CapabilityFor(UserDeviceId::HW_RNG), CapabilityFor(ChannelId::HW_RNG), HardwareRNGPresent, nullptr},
-        {"console", "embedded:console_driver.bin", nullptr, CapabilityFor(UserDeviceId::CONSOLE_UART), CapabilityFor(ChannelId::CONSOLE), Always, nullptr},
-        {"sd-card", "embedded:sd_card_driver.bin", SDCardDriverArgument, CapabilityFor(UserDeviceId::SD_CARD), CapabilityFor(ChannelId::SD_CARD), Always, nullptr},
-        {"test-nic", "embedded:test_nic_driver.bin", nullptr, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_NIC), nullptr, nullptr},
-        {"wifi", "embedded:wifi_driver.bin", WiFiDriverArgument, CapabilityFor(UserDeviceId::WIFI_SDIO), CapabilityFor(ChannelId::WIFI), nullptr, CycleWiFiPower},
-        {"usb", "embedded:usb_driver.bin", UsbDriverArgument, CapabilityFor(UserDeviceId::USB), CapabilityFor(ChannelId::USB), UsbPresent, CycleUsbPower},
+        {"test-echo", "embedded:hello.bin", EchoDriverCase, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}, nullptr, nullptr},
+        {"hw-rng", "embedded:hw_rng_driver.bin", nullptr, CapabilityFor(UserDeviceId::HW_RNG), {.serves_ = CapabilityFor(ChannelId::HW_RNG)}, HardwareRNGPresent, nullptr},
+        {"console", "embedded:console_driver.bin", nullptr, CapabilityFor(UserDeviceId::CONSOLE_UART), {.serves_ = CapabilityFor(ChannelId::CONSOLE)}, Always, nullptr},
+        {"sd-card", "embedded:sd_card_driver.bin", SDCardDriverArgument, CapabilityFor(UserDeviceId::SD_CARD), {.serves_ = CapabilityFor(ChannelId::SD_CARD)}, Always, nullptr},
+        {"test-nic", "embedded:test_nic_driver.bin", nullptr, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_NIC)}, nullptr, nullptr},
+        {"wifi", "embedded:wifi_driver.bin", WiFiDriverArgument, CapabilityFor(UserDeviceId::WIFI_SDIO), {.serves_ = CapabilityFor(ChannelId::WIFI)}, nullptr, CycleWiFiPower},
+        {"usb", "embedded:usb_driver.bin", UsbDriverArgument, CapabilityFor(UserDeviceId::USB), {.serves_ = CapabilityFor(ChannelId::USB)}, UsbPresent, CycleUsbPower},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
+
+    //  The kernel refuses a cycle when a driver opens its channel; this finds one here at build time.
+
+    constexpr bool DriversFormACycle()
+    {
+        ChannelCallGraph calls = {};
+
+        for (const DriverDefinition &driver : DRIVERS)
+        {
+            for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+            {
+                if ((driver.channels.serves_ & CapabilityFor(static_cast<ChannelId>(id))) != 0)
+                {
+                    calls[id] = driver.channels.calls_;
+                }
+            }
+        }
+
+        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+        {
+            if (WouldFormCycle(calls, static_cast<ChannelId>(id), calls[id]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static_assert(!DriversFormACycle(), "no driver may call itself, through others or not");
+
+    //  The kernel copies a client's data through its cacheable view, and the USB driver's view is non-cacheable.
+
+    constexpr bool ADriverCallsUsb()
+    {
+        for (const DriverDefinition &driver : DRIVERS)
+        {
+            if ((driver.channels.calls_ & CapabilityFor(ChannelId::USB)) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static_assert(!ADriverCallsUsb(), "the USB channel takes only the kernel's calls");
 
     system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::DRIVER_STARTS>
         driver_starts("drivers", "starts", "EL0 driver processes started, restarts included", 0);
@@ -169,6 +217,7 @@ namespace
             case DriverState::STOPPED:
                 if (wanted)
                 {
+                    slot.next_delay_ = FIRST_RESTART_DELAY;
                     Launch(id, now);
                 }
                 break;

@@ -29,7 +29,7 @@ typedef enum class ChannelId : uint32_t
     COUNT
 } ChannelId;
 
-//  A bit per ChannelId: the channels a service task may serve.  Set when it is forked, held until it exits.
+//  A bit per ChannelId.
 
 using ChannelCapabilities = uint32_t;
 
@@ -41,6 +41,19 @@ constexpr ChannelCapabilities CapabilityFor(ChannelId id)
 {
     return ChannelCapabilities{1} << static_cast<uint32_t>(id);
 }
+
+//  What a service task may do with channels.  Set when it is forked, held until it exits.
+
+struct ChannelGrants
+{
+    ChannelCapabilities serves_ = NO_CHANNEL_CAPABILITIES;
+    ChannelCapabilities calls_ = NO_CHANNEL_CAPABILITIES;
+
+    constexpr bool Any() const
+    {
+        return (serves_ | calls_) != NO_CHANNEL_CAPABILITIES;
+    }
+};
 
 //  The bytes of bulk data a request or reply can carry beside its message: whole pages, at most CHANNEL_DATA_MAX.
 

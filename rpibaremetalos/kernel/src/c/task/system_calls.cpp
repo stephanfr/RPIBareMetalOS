@@ -314,6 +314,103 @@ namespace syscall
         return PostOnChannel(task::TaskImpl::GetTask(), handle, local_message, static_cast<size_t>(length));
     }
 
+    //  request is a USER pointer, written before the wait, so it can't fail once a request or a client's exit is taken.
+
+    int ChannelReceiveFrom(uint32_t handle, uint64_t timeout_microseconds, ChannelRequest *request)
+    {
+        ChannelRequest received = {};
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)request, &received, sizeof(received)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        task::ChannelReceipt receipt;
+
+        const int result = ReceiveFromClients(task::TaskImpl::GetTask(), handle, timeout_microseconds, receipt);
+
+        received.data_length = receipt.data_length_;
+        received.client = receipt.client_;
+        task::CopyToUserSpaceFromKernelSpace((uint64_t)request, &received, sizeof(received));
+
+        return result;
+    }
+
+    //  name, handle and data_size are USER pointers.
+
+    int ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size)
+    {
+        char local_name[CHANNEL_NAME_LENGTH];
+
+        if (!task::CopyStringFromUserSpaceToKernelSpace(local_name, (uint64_t)name, sizeof(local_name)))
+        {
+            return CHANNEL_NOT_FOUND;
+        }
+
+        uint32_t connected_handle = 0;
+        uint64_t channel_data_size = 0;
+
+        const int result = ConnectToChannel(task::TaskImpl::GetTask(), local_name, connected_handle, channel_data_size);
+
+        if (result != CHANNEL_SUCCESS)
+        {
+            return result;
+        }
+
+        //  The caller stays connected: it can connect again for its handle.
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)handle, &connected_handle, sizeof(connected_handle)) ||
+            !task::CopyToUserSpaceFromKernelSpace((uint64_t)data_size, &channel_data_size, sizeof(channel_data_size)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        return CHANNEL_SUCCESS;
+    }
+
+    //  call is a USER pointer, and so are the four in it.  Its last two fields are written before the call as well as
+    //      after, so a bad address is refused before the driver acts on the request.
+
+    int ChannelCall(uint32_t handle, ::ChannelClientCall *call)
+    {
+        ::ChannelClientCall local;
+
+        if (!task::CopyToKernelSpaceFromUserSpace(&local, (uint64_t)call, sizeof(local)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        const uint64_t lengths_address = (uint64_t)call + __builtin_offsetof(::ChannelClientCall, reply_length);
+        uint64_t lengths[2] = {};
+
+        static_assert(__builtin_offsetof(::ChannelClientCall, reply_length) + sizeof(lengths) == sizeof(::ChannelClientCall), "the lengths come last");
+
+        if (!task::CopyToUserSpaceFromKernelSpace(lengths_address, lengths, sizeof(lengths)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        task::ChannelCall channel_call = {.request = local.request,
+                                          .request_length = local.request_length,
+                                          .reply = local.reply,
+                                          .reply_capacity = local.reply_capacity,
+                                          .data_out = local.data_out,
+                                          .data_out_length = local.data_out_length,
+                                          .data_in = local.data_in,
+                                          .data_in_capacity = local.data_in_capacity};
+
+        const int result = CallOnChannel(task::TaskImpl::GetTask(), handle, channel_call, local.timeout_microseconds);
+
+        if (result == CHANNEL_SUCCESS)
+        {
+            lengths[0] = channel_call.reply_length;
+            lengths[1] = channel_call.data_in_length;
+            task::CopyToUserSpaceFromKernelSpace(lengths_address, lengths, sizeof(lengths));
+        }
+
+        return result;
+    }
+
     int InterruptRoute(uint32_t handle, uint32_t channel)
     {
         return RouteUserDeviceInterrupt(task::TaskImpl::GetTask(), handle, channel);
@@ -391,6 +488,9 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelPost, SystemCallCallers::ANY},
     {(void *)syscall::InterruptRoute, SystemCallCallers::ANY},
     {(void *)syscall::DeviceTransfer, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelConnect, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelCall, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

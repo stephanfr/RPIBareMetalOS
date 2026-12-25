@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <atomic>
+#include <memory>
 
 #include "task/basic_wait_queue.h"
 #include "task/tasks.h"
@@ -16,8 +17,8 @@
 
 namespace task
 {
-    //  One kernel call on a channel: a message each way, and optionally bulk data each way through the channel's data
-    //      area.  Call() sets reply_length and data_in_length.
+    //  One call on a channel: a message each way, and optionally bulk data each way through the channel's data area.
+    //      The call sets reply_length and data_in_length.  A process's call has its user addresses here.
 
     struct ChannelCall
     {
@@ -37,7 +38,55 @@ namespace task
         size_t data_in_length = 0;
     };
 
-    //  Kernel callers' requests to the driver process serving the channel, one at a time, and its replies.  Both travel
+    //  A request as its driver receives it, or the client that exited.
+
+    struct ChannelReceipt
+    {
+        size_t data_length_ = 0;
+        uint32_t client_ = CHANNEL_KERNEL_CLIENT;
+    };
+
+    template <typename Policy>
+    class BasicChannel;
+
+    //  A process's right to call one channel.  Its task owns it, and gives it back to the channel when it exits, so
+    //      telling the driver needs no memory then.
+
+    class ChannelConnection
+    {
+    public:
+        explicit ChannelConnection(uint32_t process_id)
+            : process_id_(process_id)
+        {
+        }
+
+        //  A loop, so that freeing a long list doesn't recurse down the kernel stack.
+
+        ~ChannelConnection()
+        {
+            while (next_exited_)
+            {
+                next_exited_ = minstd::move(next_exited_->next_exited_);
+            }
+        }
+
+        ChannelConnection(const ChannelConnection &) = delete;
+        ChannelConnection &operator=(const ChannelConnection &) = delete;
+
+        uint32_t ProcessId() const
+        {
+            return process_id_;
+        }
+
+    private:
+        template <typename Policy>
+        friend class BasicChannel;
+
+        const uint32_t process_id_;
+        minstd::unique_ptr<ChannelConnection> next_exited_;
+    };
+
+    //  Callers' requests to the driver process serving the channel, one at a time, and its replies.  Both travel
     //      in memory shared with the driver (uapi/channels.h): a control page for the messages, then a data area for
     //      bulk data.  The kernel's view of it is set with SetMemory().
     //
@@ -47,6 +96,10 @@ namespace task
     //  The driver can't hang a caller: a call fails at its timeout, or as soon as the driver exits (Unbind()).  A
     //      request the driver took before its caller gave up still holds the channel until the driver replies to it,
     //      and that reply is dropped.  Callers wait their turn, each within its own timeout.
+    //
+    //  A process calls with CallAs() and its connection.  Its waits end if it is killed.  Disconnect() tells the driver
+    //      that it is gone, after its last request.  A connection outlives the driver, so a restarted driver may be told
+    //      of a client it never heard from.
     //
     //  The driver may write its memory at any time, so a reply and its data are untrusted.  Receive() and Reply() are
     //      for the channel's driver alone: the system calls check that the caller serves the channel.  Policy is as for
@@ -94,6 +147,22 @@ namespace task
         };
 
         using WaitQueue = BasicWaitQueue<Policy>;
+        using ConnectionPointer = minstd::unique_ptr<ChannelConnection>;
+
+        struct KernelMemory
+        {
+            static bool CopyFromCaller(void *to, const void *from, size_t length)
+            {
+                memcpy(to, from, length);
+                return true;
+            }
+
+            static bool CopyToCaller(void *to, const void *from, size_t length)
+            {
+                memcpy(to, from, length);
+                return true;
+            }
+        };
 
     public:
         BasicChannel() = default;
@@ -166,6 +235,8 @@ namespace task
 
         void Unbind(uint32_t server)
         {
+            ConnectionPointer exited_clients;       //  freed after the lock is let go
+
             {
                 Locked locked(lock_);
 
@@ -176,6 +247,8 @@ namespace task
 
                 server_.store(NO_SERVER, minstd::memory_order_release);
                 event_.store(false, minstd::memory_order_relaxed);
+
+                exited_clients = TakeExitedClients();
 
                 switch (GetState())
                 {
@@ -197,65 +270,42 @@ namespace task
             claim_queue_.WakeAll();
         }
 
-        //  CHANNEL_SUCCESS, or CHANNEL_NO_SERVER, CHANNEL_SERVER_EXITED, CHANNEL_TIMED_OUT or CHANNEL_TOO_LONG (the
-        //      request or its data).  Data the driver sends back is cut to call.data_in_capacity.
+        //  Once the client can make no more calls.  Its driver, if the channel has one, is told.
 
-        int Call(ChannelCall &call, microseconds timeout)
+        void Disconnect(ConnectionPointer client)
         {
-            call.reply_length = 0;
-            call.data_in_length = 0;
-
-            if ((call.request_length > CHANNEL_MESSAGE_MAX) || (call.data_out_length > data_size_))
-            {
-                return CHANNEL_TOO_LONG;
-            }
-
-            const uint64_t deadline_ticks = Policy::DeadlineAfter(timeout);
-
-            const int claimed = Claim(deadline_ticks);
-
-            if (claimed != CHANNEL_SUCCESS)
-            {
-                return claimed;
-            }
-
-            memcpy(memory_ + CHANNEL_REQUEST_OFFSET, call.request, call.request_length);
-
-            if (call.data_out_length > 0)
-            {
-                memcpy(memory_ + CHANNEL_DATA_OFFSET, call.data_out, call.data_out_length);
-            }
-
-            bool unserved = false;
-
             {
                 Locked locked(lock_);
 
-                unserved = (Server() == NO_SERVER);
+                if (!client || (Server() == NO_SERVER))
+                {
+                    return;
+                }
 
-                if (unserved)
-                {
-                    SetState(State::IDLE);
-                }
-                else
-                {
-                    request_length_ = call.request_length;
-                    request_data_length_ = call.data_out_length;
-                    reply_capacity_ = (call.reply_capacity < CHANNEL_MESSAGE_MAX) ? call.reply_capacity : CHANNEL_MESSAGE_MAX;
-                    data_in_capacity_ = (call.data_in_capacity < data_size_) ? call.data_in_capacity : data_size_;
-                    SetState(State::REQUESTED);
-                }
+                client->next_exited_ = minstd::move(exited_clients_);
+                exited_clients_ = minstd::move(client);
+                client_exited_.store(true, minstd::memory_order_release);
             }
 
-            if (unserved)
-            {
-                claim_queue_.WakeAll();
-                return CHANNEL_NO_SERVER;
-            }
+            driver_queue_.WakeAll();
+        }
 
-            driver_queue_.WakeOne();
+        //  CHANNEL_SUCCESS, or CHANNEL_NO_SERVER, CHANNEL_SERVER_EXITED, CHANNEL_TIMED_OUT or CHANNEL_TOO_LONG (the
+        //      request or its data).  A reply that doesn't fit the call is refused to the driver.
 
-            return AwaitReply(call, deadline_ticks);
+        int Call(ChannelCall &call, microseconds timeout)
+        {
+            return CallWith<KernelMemory>(CHANNEL_KERNEL_CLIENT, call, Policy::DeadlineAfter(timeout), WaitReason::IO);
+        }
+
+        //  A process's call: as above, or CHANNEL_INTERRUPTED if it is being killed, or CHANNEL_BAD_ADDRESS.  Memory copies
+        //      from and to the process, and fails rather than faults on an address that isn't its own.  deadline_ticks is
+        //      0 for none.
+
+        template <typename Memory>
+        int CallAs(const ChannelConnection &client, ChannelCall &call, uint64_t deadline_ticks)
+        {
+            return CallWith<Memory>(client.ProcessId(), call, deadline_ticks, WaitReason::CHANNEL);
         }
 
         //  A call with messages only.
@@ -279,11 +329,6 @@ namespace task
         //  For the driver.  The request's length, with the length of the data it carries in data_length, or
         //      CHANNEL_TIMED_OUT or CHANNEL_REPLY_PENDING.
 
-        int Receive(size_t &data_length)
-        {
-            return ReceiveUntil(0, data_length);
-        }
-
         int Receive(microseconds timeout, size_t &data_length)
         {
             return ReceiveUntil(Policy::DeadlineAfter(timeout), data_length);
@@ -294,6 +339,27 @@ namespace task
             size_t data_length = 0;
 
             return ReceiveUntil(Policy::DeadlineAfter(timeout), data_length);
+        }
+
+        //  deadline_ticks is 0 for none.
+
+        int ReceiveUntil(uint64_t deadline_ticks, size_t &data_length)
+        {
+            ChannelReceipt receipt;
+
+            const int result = ReceiveNext(deadline_ticks, receipt, false);
+
+            data_length = receipt.data_length_;
+
+            return result;
+        }
+
+        //  For a driver with clients: also who sent the request, and CHANNEL_CLIENT_EXITED for each client that is gone.
+        //      The receives above drop those.
+
+        int ReceiveFrom(uint64_t deadline_ticks, ChannelReceipt &receipt)
+        {
+            return ReceiveNext(deadline_ticks, receipt, true);
         }
 
         //  For the driver: the reply is in the control page and its data at the start of the data area.
@@ -354,9 +420,13 @@ namespace task
         minstd::atomic<uint32_t> state_{static_cast<uint32_t>(State::IDLE)};
         minstd::atomic<uint32_t> server_{NO_SERVER};
         minstd::atomic<bool> event_{false};
+        minstd::atomic<bool> client_exited_{false};         //  exited_clients_ isn't empty; written under lock_
+
+        ConnectionPointer exited_clients_;                  //  the driver has yet to be told; under lock_
 
         //  Under lock_, for the call in flight.
 
+        uint32_t request_client_ = CHANNEL_KERNEL_CLIENT;
         size_t request_length_ = 0;
         size_t request_data_length_ = 0;
         size_t reply_capacity_ = 0;
@@ -378,12 +448,77 @@ namespace task
             state_.store(static_cast<uint32_t>(state), minstd::memory_order_release);
         }
 
-        int Claim(uint64_t deadline_ticks)
+        template <typename Memory>
+        int CallWith(uint32_t client, ChannelCall &call, uint64_t deadline_ticks, WaitReason reason)
+        {
+            call.reply_length = 0;
+            call.data_in_length = 0;
+
+            if ((call.request_length > CHANNEL_MESSAGE_MAX) || (call.data_out_length > data_size_))
+            {
+                return CHANNEL_TOO_LONG;
+            }
+
+            const int claimed = Claim(deadline_ticks, reason);
+
+            if (claimed != CHANNEL_SUCCESS)
+            {
+                return claimed;
+            }
+
+            //  CLAIMED keeps every other caller out, and the driver from being given the request.
+
+            if (!Memory::CopyFromCaller(memory_ + CHANNEL_REQUEST_OFFSET, call.request, call.request_length) ||
+                !Memory::CopyFromCaller(memory_ + CHANNEL_DATA_OFFSET, call.data_out, call.data_out_length))
+            {
+                FreeChannel();
+                return CHANNEL_BAD_ADDRESS;
+            }
+
+            bool unserved = false;
+
+            {
+                Locked locked(lock_);
+
+                unserved = (Server() == NO_SERVER);
+
+                if (unserved)
+                {
+                    SetState(State::IDLE);
+                }
+                else
+                {
+                    request_client_ = client;
+                    request_length_ = call.request_length;
+                    request_data_length_ = call.data_out_length;
+                    reply_capacity_ = (call.reply_capacity < CHANNEL_MESSAGE_MAX) ? call.reply_capacity : CHANNEL_MESSAGE_MAX;
+                    data_in_capacity_ = (call.data_in_capacity < data_size_) ? call.data_in_capacity : data_size_;
+                    SetState(State::REQUESTED);
+                }
+            }
+
+            if (unserved)
+            {
+                claim_queue_.WakeAll();
+                return CHANNEL_NO_SERVER;
+            }
+
+            driver_queue_.WakeOne();
+
+            return AwaitReply<Memory>(call, deadline_ticks, reason);
+        }
+
+        int Claim(uint64_t deadline_ticks, WaitReason reason)
         {
             for (;;)
             {
                 const auto outcome = claim_queue_.WaitOnce([this]() { return (Server() == NO_SERVER) || (GetState() == State::IDLE); },
-                                                           WaitReason::IO, deadline_ticks, WaitQueue::Position::TAIL);
+                                                           reason, deadline_ticks, WaitQueue::Position::TAIL);
+
+                if (outcome == WaitQueue::Outcome::INTERRUPTED)
+                {
+                    return CHANNEL_INTERRUPTED;
+                }
 
                 {
                     Locked locked(lock_);
@@ -407,7 +542,8 @@ namespace task
             }
         }
 
-        int AwaitReply(ChannelCall &call, uint64_t deadline_ticks)
+        template <typename Memory>
+        int AwaitReply(ChannelCall &call, uint64_t deadline_ticks, WaitReason reason)
         {
             for (;;)
             {
@@ -416,7 +552,11 @@ namespace task
                                                                const State state = GetState();
                                                                return (state == State::REPLIED) || (state == State::FAILED);
                                                            },
-                                                           WaitReason::IO, deadline_ticks, WaitQueue::Position::TAIL);
+                                                           reason, deadline_ticks, WaitQueue::Position::TAIL);
+
+                const bool interrupted = (outcome == WaitQueue::Outcome::INTERRUPTED);
+                const bool gave_up = interrupted || (outcome == WaitQueue::Outcome::TIMED_OUT);
+                const int gave_up_result = interrupted ? CHANNEL_INTERRUPTED : CHANNEL_TIMED_OUT;
 
                 bool withdrawn = false;
                 bool replied = false;
@@ -436,7 +576,7 @@ namespace task
                         break;
 
                     case State::REQUESTED:
-                        if (outcome != WaitQueue::Outcome::TIMED_OUT)
+                        if (!gave_up)
                         {
                             continue;
                         }
@@ -446,50 +586,64 @@ namespace task
                         break;
 
                     default:
-                        if (outcome != WaitQueue::Outcome::TIMED_OUT)
+                        if (!gave_up)
                         {
                             continue;
                         }
 
                         SetState(State::ABANDONED);
-                        return CHANNEL_TIMED_OUT;
+                        return gave_up_result;
                     }
                 }
 
                 if (withdrawn)
                 {
                     claim_queue_.WakeOne();
-                    return CHANNEL_TIMED_OUT;
+                    return gave_up_result;
                 }
 
                 //  REPLIED and FAILED are left only here, so the reply can't change under the copy but at the driver's
                 //      own hand.
 
-                if (replied)
-                {
-                    memcpy(call.reply, memory_ + CHANNEL_REPLY_OFFSET, call.reply_length);
+                const bool copied = replied && Memory::CopyToCaller(call.reply, memory_ + CHANNEL_REPLY_OFFSET, call.reply_length) &&
+                                    Memory::CopyToCaller(call.data_in, memory_ + CHANNEL_DATA_OFFSET, call.data_in_length);
 
-                    if (call.data_in_length > 0)
-                    {
-                        memcpy(call.data_in, memory_ + CHANNEL_DATA_OFFSET, call.data_in_length);
-                    }
+                FreeChannel();
+
+                if (!replied)
+                {
+                    return CHANNEL_SERVER_EXITED;
                 }
 
-                {
-                    Locked locked(lock_);
-
-                    SetState(State::IDLE);
-                }
-
-                claim_queue_.WakeOne();
-
-                return replied ? CHANNEL_SUCCESS : CHANNEL_SERVER_EXITED;
+                return copied ? CHANNEL_SUCCESS : CHANNEL_BAD_ADDRESS;
             }
         }
 
-        int ReceiveUntil(uint64_t deadline_ticks, size_t &data_length)
+        //  From a state only the caller leaves.
+
+        void FreeChannel()
         {
-            data_length = 0;
+            {
+                Locked locked(lock_);
+
+                SetState(State::IDLE);
+            }
+
+            claim_queue_.WakeOne();
+        }
+
+        //  Under lock_.  Every client that has exited, for the caller to free once it has let go of the lock.
+
+        ConnectionPointer TakeExitedClients()
+        {
+            client_exited_.store(false, minstd::memory_order_release);
+
+            return minstd::move(exited_clients_);
+        }
+
+        int ReceiveNext(uint64_t deadline_ticks, ChannelReceipt &receipt, bool report_exits)
+        {
+            receipt = ChannelReceipt{};
 
             {
                 const State state = GetState();
@@ -502,16 +656,37 @@ namespace task
 
             for (;;)
             {
-                const auto outcome = driver_queue_.WaitOnce([this]() { return (GetState() == State::REQUESTED) || event_.load(minstd::memory_order_acquire); },
+                const auto outcome = driver_queue_.WaitOnce([this]()
+                                                            {
+                                                                return (GetState() == State::REQUESTED) || event_.load(minstd::memory_order_acquire) ||
+                                                                       client_exited_.load(minstd::memory_order_acquire);
+                                                            },
                                                             WaitReason::CHANNEL, deadline_ticks, WaitQueue::Position::TAIL);
+
+                ConnectionPointer gone;         //  freed after the lock is let go
 
                 {
                     Locked locked(lock_);
 
+                    //  Before a request, so that a busy channel can't put them off.
+
+                    if (exited_clients_ && report_exits)
+                    {
+                        gone = minstd::move(exited_clients_);
+                        exited_clients_ = minstd::move(gone->next_exited_);
+                        client_exited_.store(static_cast<bool>(exited_clients_), minstd::memory_order_release);
+
+                        receipt.client_ = gone->process_id_;
+                        return CHANNEL_CLIENT_EXITED;
+                    }
+
+                    gone = TakeExitedClients();
+
                     if (GetState() == State::REQUESTED)
                     {
                         SetState(State::SERVING);
-                        data_length = request_data_length_;
+                        receipt.data_length_ = request_data_length_;
+                        receipt.client_ = request_client_;
                         return static_cast<int>(request_length_);
                     }
                 }

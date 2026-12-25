@@ -7,9 +7,12 @@
 #include <string.h>
 
 #include "devices/log.h"
+#include "heaps.h"
 #include "platform/address_space_layout.h"
 #include "platform/memory_model.h"
+#include "task/channel_graph.h"
 #include "task/task_impl.h"
+#include "task/user_access.h"
 #include "uapi/channels.h"
 #include "uapi/console.h"
 #include "uapi/hw_rng.h"
@@ -51,6 +54,85 @@ namespace
     task::Channel channels[static_cast<uint32_t>(ChannelId::COUNT)];
     task::ChannelListener *listeners[static_cast<uint32_t>(ChannelId::COUNT)] = {};
     uint64_t channel_memory[static_cast<uint32_t>(ChannelId::COUNT)];       //  physical; 0 if it has none
+
+    //  What the process serving each channel may call.  The lock is held across the check for a cycle and the Bind().
+
+    task::KernelWaitPolicy::Lock graph_lock;
+    ChannelCallGraph call_graph = {};
+
+    int BindServer(const task::TaskImpl &task, ChannelId id)
+    {
+        task::KernelWaitPolicy::IRQGuard irqs;
+        int result = CHANNEL_SUCCESS;
+
+        graph_lock.Lock();
+
+        if (WouldFormCycle(call_graph, id, task.GrantedChannels().calls_))
+        {
+            result = CHANNEL_CYCLE;
+        }
+        else if (!channels[static_cast<uint32_t>(id)].Bind(task.ProcessId()))
+        {
+            result = CHANNEL_BUSY;
+        }
+        else
+        {
+            call_graph[static_cast<uint32_t>(id)] = task.GrantedChannels().calls_;
+        }
+
+        graph_lock.Unlock();
+
+        return result;
+    }
+
+    void UnbindServer(ChannelId id, uint32_t process_id)
+    {
+        task::Channel &channel = channels[static_cast<uint32_t>(id)];
+
+        {
+            task::KernelWaitPolicy::IRQGuard irqs;
+
+            graph_lock.Lock();
+
+            if (channel.Server() == process_id)
+            {
+                call_graph[static_cast<uint32_t>(id)] = NO_CHANNEL_CAPABILITIES;
+            }
+
+            graph_lock.Unlock();
+        }
+
+        channel.Unbind(process_id);
+    }
+
+    //  0, for no deadline, only for CHANNEL_WAIT_FOREVER.  Clamped so a value past INT64_MAX can't turn negative.
+
+    uint64_t DeadlineTicks(uint64_t timeout_microseconds)
+    {
+        if (timeout_microseconds == CHANNEL_WAIT_FOREVER)
+        {
+            return 0;
+        }
+
+        const uint64_t clamped = (timeout_microseconds > static_cast<uint64_t>(INT64_MAX)) ? static_cast<uint64_t>(INT64_MAX) : timeout_microseconds;
+
+        return task::KernelWaitPolicy::DeadlineAfter(microseconds(static_cast<int64_t>(clamped)));
+    }
+
+    //  The calling process's memory.
+
+    struct CallerMemory
+    {
+        static bool CopyFromCaller(void *to, const void *from, size_t length)
+        {
+            return task::CopyToKernelSpaceFromUserSpace(to, reinterpret_cast<uint64_t>(from), length);
+        }
+
+        static bool CopyToCaller(void *to, const void *from, size_t length)
+        {
+            return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(to), from, length);
+        }
+    };
 
     size_t MemorySize(ChannelId id)
     {
@@ -147,7 +229,7 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
         return CHANNEL_NOT_FOUND;
     }
 
-    if ((task.GrantedChannels() & CapabilityFor(id)) == 0)
+    if ((task.GrantedChannels().serves_ & CapabilityFor(id)) == 0)
     {
         return CHANNEL_NOT_PERMITTED;
     }
@@ -161,9 +243,11 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
         return CHANNEL_NO_MEMORY;
     }
 
-    if (!channel.Bind(process_id))
+    const int bound = BindServer(task, id);
+
+    if (bound != CHANNEL_SUCCESS)
     {
-        return CHANNEL_BUSY;
+        return bound;
     }
 
     handle = static_cast<uint32_t>(id);
@@ -178,15 +262,20 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
     AddressSpace *space = task.UserAddressSpace();
 
     //  The USB channel's data area is the controller's DMA window: the driver maps it Normal non-cacheable, so the
-    //      controller's writes are visible to it without cache maintenance it has no privilege to do.
+    //      controller's writes are visible to it without cache maintenance it has no privilege to do.  The control page
+    //      is cacheable for every driver, as it is for the kernel, which does no maintenance on it.
 
-    const MemoryAttribute attribute = (id == ChannelId::USB) ? MemoryAttribute::NORMAL_NO_CACHING : MemoryAttribute::NORMAL;
+    const MemoryAttribute data_attribute = (id == ChannelId::USB) ? MemoryAttribute::NORMAL_NO_CACHING : MemoryAttribute::NORMAL;
+    const uint64_t physical = channel_memory[static_cast<uint32_t>(id)];
 
     if ((space == nullptr) ||
-        !space->MapPages(memory, channel_memory[static_cast<uint32_t>(id)], MemorySize(id),
-                         Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, attribute))
+        !space->MapPages(memory, physical, CHANNEL_DATA_OFFSET, Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false,
+                         MemoryAttribute::NORMAL) ||
+        ((data_size != 0) &&
+         !space->MapPages(memory + CHANNEL_DATA_OFFSET, physical + CHANNEL_DATA_OFFSET, data_size,
+                          Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, data_attribute)))
     {
-        channel.Unbind(process_id);
+        UnbindServer(id, process_id);
         return CHANNEL_NO_MEMORY;
     }
 
@@ -202,16 +291,56 @@ int ReceiveOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t timeout_mic
         return CHANNEL_INVALID_HANDLE;
     }
 
-    if (timeout_microseconds == CHANNEL_WAIT_FOREVER)
+    return channel->ReceiveUntil(DeadlineTicks(timeout_microseconds), data_length);
+}
+
+int ReceiveFromClients(task::TaskImpl &task, uint32_t handle, uint64_t timeout_microseconds, task::ChannelReceipt &receipt)
+{
+    task::Channel *channel = ServedChannel(task, handle);
+
+    return (channel != nullptr) ? channel->ReceiveFrom(DeadlineTicks(timeout_microseconds), receipt) : CHANNEL_INVALID_HANDLE;
+}
+
+int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &data_size)
+{
+    ChannelId id;
+
+    if (!FindChannel(name, id))
     {
-        return channel->Receive(data_length);
+        return CHANNEL_NOT_FOUND;
     }
 
-    //  Clamped so a value past INT64_MAX can't turn negative.
+    if ((task.GrantedChannels().calls_ & CapabilityFor(id)) == 0)
+    {
+        return CHANNEL_NOT_PERMITTED;
+    }
 
-    const uint64_t clamped = (timeout_microseconds > static_cast<uint64_t>(INT64_MAX)) ? static_cast<uint64_t>(INT64_MAX) : timeout_microseconds;
+    minstd::unique_ptr<task::ChannelConnection> &connection = task.ConnectedChannels()[static_cast<uint32_t>(id)];
 
-    return channel->Receive(microseconds(static_cast<int64_t>(clamped)), data_length);
+    if (!connection)
+    {
+        connection = make_dynamic_unique<task::ChannelConnection>(task.ProcessId());
+
+        if (!connection)
+        {
+            return CHANNEL_NO_MEMORY;
+        }
+    }
+
+    handle = static_cast<uint32_t>(id);
+    data_size = channels[handle].DataSize();
+
+    return CHANNEL_SUCCESS;
+}
+
+int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call, uint64_t timeout_microseconds)
+{
+    if ((handle >= static_cast<uint32_t>(ChannelId::COUNT)) || !task.ConnectedChannels()[handle])
+    {
+        return CHANNEL_INVALID_HANDLE;
+    }
+
+    return channels[handle].CallAs<CallerMemory>(*task.ConnectedChannels()[handle], call, DeadlineTicks(timeout_microseconds));
 }
 
 int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint64_t data_length)
@@ -253,13 +382,16 @@ int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message,
     return CHANNEL_SUCCESS;
 }
 
-void ReleaseChannels(uint32_t process_id)
+void ReleaseChannels(task::TaskImpl &task)
 {
+    const uint32_t process_id = task.ProcessId();
+
     for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
     {
         const bool served = (process_id != 0) && (channels[id].Server() == process_id);
 
-        channels[id].Unbind(process_id);
+        UnbindServer(static_cast<ChannelId>(id), process_id);
+        channels[id].Disconnect(minstd::move(task.ConnectedChannels()[id]));
 
         if (served && (listeners[id] != nullptr))
         {

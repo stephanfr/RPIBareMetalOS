@@ -459,7 +459,7 @@ namespace task
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkServiceTask(const minstd::string &binary_path, unsigned long arg,
                                                                         const TaskDefinition &task_definition, DeviceCapabilities devices,
-                                                                        ChannelCapabilities channels)
+                                                                        const ChannelGrants &channels)
     {
         return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, devices, channels);
     }
@@ -467,7 +467,7 @@ namespace task
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
                                                                               bool service, DeviceCapabilities devices,
-                                                                              ChannelCapabilities channels)
+                                                                              const ChannelGrants &channels)
     {
         using Result = ValueResult<TaskResultCodes, UUID>;
 
@@ -527,7 +527,7 @@ namespace task
         if (service)
         {
             new_task->device_capabilities_ = devices;
-            new_task->channel_capabilities_ = channels;
+            new_task->channel_grants_ = channels;
         }
 
         //  Add the task to our task map

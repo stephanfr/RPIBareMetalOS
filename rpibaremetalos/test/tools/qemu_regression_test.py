@@ -330,9 +330,11 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check_stage2('test stage2')
 
         # test drivers -- a service process opens the test timer, has its interrupts forwarded, and gives it back on
-        # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Second owners and
+        # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Other processes call that
+        # channel, and one is killed in a call.  Second owners and
         # processes without the capability are refused.  Then the driver manager runs the embedded test-echo driver,
-        # restarts it after two crashes and a kill when it hangs, and kills it to stop it.  Last, the HWRNG entity reads
+        # restarts it after two crashes and a kill when it hangs, and kills it to stop it, then starts, crashes and
+        # stops it again.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
         # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
@@ -342,7 +344,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # successor enumerates the bus again and lists what it listed, and the next read returns what the stick held.
         output = send_command('test drivers', timeout=120)
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel calls OK', 'case 19: channel refused OK', 'driver manager OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
               'sd-card: a read failed when its driver was killed', 'sd-card OK',
@@ -708,9 +710,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('test mutex', output, 'PASS: mutex test')
 
         # list statistics — the kernel counts every user task a fault killed: the eight test usertask cases
-        # above, the case 16 task each of the two test stage2 runs kills, and the two crashes of the test-echo
+        # above, the case 16 task each of the two test stage2 runs kills, and the three crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 8 + 2 + 2
+        expected_user_faults = 8 + 2 + 3
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 
@@ -723,15 +725,17 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
             print(f'\nPASS [list statistics]: tasks.user_faults is {expected_user_faults}')
 
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
-        # killed it again to stop it.  It started the console and sd-card drivers at boot and restarted each after test
+        # killed it again to stop it; then started it once more, restarted it after a crash and killed it to stop it.
+        # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
+        # test drivers also killed a channel client in a call.
         # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
         # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 7 + 2 * usb_driver),
-                                        (49, 'drivers.restarts', 5 + hw_rng + 6 + usb_driver),
-                                        (50, 'tasks.kills', 4 + hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 2 * hw_rng + 7 + 2 * usb_driver),
+                                        (49, 'drivers.restarts', 6 + hw_rng + 6 + usb_driver),
+                                        (50, 'tasks.kills', 6 + hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

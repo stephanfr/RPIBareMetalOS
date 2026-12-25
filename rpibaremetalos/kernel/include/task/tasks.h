@@ -371,11 +371,11 @@ namespace task
         virtual ValueResult<TaskResultCodes, UUID> ForkKernelTask(Runnable *runnable, const TaskDefinition& task_definition) = 0;
         virtual ValueResult<TaskResultCodes, UUID> ForkUserTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition) = 0;
         //  'devices' are the devices it may open (devices/user_device_registry.h), 'channels' the channels it may serve
-        //      (task/channel_registry.h).
+        //      and call (task/channel_registry.h).
 
         virtual ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition,
                                                                    DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
-                                                                   ChannelCapabilities channels = NO_CHANNEL_CAPABILITIES) = 0;
+                                                                   const ChannelGrants &channels = {}) = 0;
 
         //  Kills a user or service task: it exits on its next way back to EL0, which an interrupt forces if it is
         //      running there.  An interruptible wait (IsInterruptible()) ends at once; any other runs to its end

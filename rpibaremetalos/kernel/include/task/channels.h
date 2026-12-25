@@ -8,6 +8,9 @@
 
 #include <stdint.h>
 
+#include <array>
+#include <memory>
+
 #include "task/basic_channel.h"
 #include "task/channel_registry.h"
 #include "task/wait_queue.h"
@@ -17,6 +20,10 @@ namespace task
     class TaskImpl;
 
     using Channel = BasicChannel<KernelWaitPolicy>;
+
+    //  A task's, by ChannelId: empty where it isn't connected.
+
+    using ChannelConnections = minstd::array<minstd::unique_ptr<ChannelConnection>, static_cast<size_t>(ChannelId::COUNT)>;
 
     //  The kernel side of a channel whose driver posts to it, or that has to know when its driver is gone.
 
@@ -62,9 +69,17 @@ bool ServesChannel(const task::TaskImpl &task, uint32_t handle);
 
 int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &memory, uint64_t &data_size);
 int ReceiveOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t timeout_microseconds, size_t &data_length);
+int ReceiveFromClients(task::TaskImpl &task, uint32_t handle, uint64_t timeout_microseconds, task::ChannelReceipt &receipt);
 int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint64_t data_length);
 int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message, size_t length);
 
-//  Unbinds every channel 'process_id' serves, failing the calls it held.  Only once its address space is gone.
+int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &data_size);
 
-void ReleaseChannels(uint32_t process_id);
+//  The addresses in 'call' are the caller's own.
+
+int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call, uint64_t timeout_microseconds);
+
+//  Unbinds every channel 'task' serves, failing the calls it held, and tells the drivers it called that it is gone.  Only
+//      once its address space is gone.
+
+void ReleaseChannels(task::TaskImpl &task);

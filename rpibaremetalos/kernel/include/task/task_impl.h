@@ -283,12 +283,12 @@ namespace task
                 ReleaseUserDevices(user_visible_id_);
             }
 
-            if (channel_capabilities_ != NO_CHANNEL_CAPABILITIES)
+            if (channel_grants_.Any())
             {
-                ReleaseChannels(user_visible_id_);
+                ReleaseChannels(*this);
             }
 
-            if ((device_capabilities_ != NO_DEVICE_CAPABILITIES) || (channel_capabilities_ != NO_CHANNEL_CAPABILITIES))
+            if ((device_capabilities_ != NO_DEVICE_CAPABILITIES) || channel_grants_.Any())
             {
                 NotifyProcessReleased(user_visible_id_);
             }
@@ -428,7 +428,8 @@ namespace task
         uint64_t user_heap_break_ = USER_HEAP_BASE;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, from its fork
-        ChannelCapabilities channel_capabilities_ = NO_CHANNEL_CAPABILITIES;
+        ChannelGrants channel_grants_;
+        ChannelConnections channel_connections_;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
 
@@ -447,9 +448,13 @@ namespace task
 
         DeviceCapabilities GrantedDevices() const { return device_capabilities_; }
 
-        //  The channels it may serve with sc_ChannelOpen.
+        //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
-        ChannelCapabilities GrantedChannels() const { return channel_capabilities_; }
+        const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        //  Used only by the task's own system calls, and by the reaper once it can make no more.
+
+        ChannelConnections &ConnectedChannels() { return channel_connections_; }
 
         bool KillRequested() const { return kill_requested_.load(minstd::memory_order_seq_cst); }
 

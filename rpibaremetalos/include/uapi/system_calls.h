@@ -28,8 +28,11 @@
 #define SYS_CHANNEL_POST_NUMBER     15
 #define SYS_INTERRUPT_ROUTE_NUMBER  16
 #define SYS_DEVICE_TRANSFER_NUMBER  17
+#define SYS_CHANNEL_CONNECT_NUMBER  18
+#define SYS_CHANNEL_CALL_NUMBER     19
+#define SYS_CHANNEL_RECEIVE_FROM_NUMBER 20
 
-#define NUMBER_OF_SYSTEM_CALLS 18
+#define NUMBER_OF_SYSTEM_CALLS 21
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -78,6 +81,12 @@ extern "C"
     int sc_ChannelReceive(uint32_t handle, uint64_t timeout_microseconds, uint64_t *data_length);
     int sc_ChannelReply(uint32_t handle, uint64_t length, uint64_t data_length);
     int sc_ChannelPost(uint32_t handle, const void *message, uint64_t length);
+    int sc_ChannelReceiveFrom(uint32_t handle, uint64_t timeout_microseconds, ChannelRequest *request);
+
+    //  The channel calls, for a client.
+
+    int sc_ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size);
+    int sc_ChannelCall(uint32_t handle, ChannelClientCall *call);
 
 #ifdef __cplusplus
 }
