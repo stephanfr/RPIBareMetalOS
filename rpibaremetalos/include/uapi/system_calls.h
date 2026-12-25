@@ -31,8 +31,10 @@
 #define SYS_CHANNEL_CONNECT_NUMBER  18
 #define SYS_CHANNEL_CALL_NUMBER     19
 #define SYS_CHANNEL_RECEIVE_FROM_NUMBER 20
+#define SYS_DRIVER_TAKE_OVER_NUMBER 21
+#define SYS_DRIVER_HAND_OVER_NUMBER 22
 
-#define NUMBER_OF_SYSTEM_CALLS 21
+#define NUMBER_OF_SYSTEM_CALLS 23
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -42,6 +44,7 @@
 #include <stdint.h>
 
 #include "channels.h"
+#include "driver_swap.h"
 #include "user_devices.h"
 #include "user_statistics.h"
 
@@ -87,6 +90,11 @@ extern "C"
 
     int sc_ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size);
     int sc_ChannelCall(uint32_t handle, ChannelClientCall *call);
+
+    //  Replacing a running driver: see driver_swap.h.
+
+    int sc_DriverTakeOver(void);
+    int sc_DriverHandOver(void);
 
 #ifdef __cplusplus
 }

@@ -324,15 +324,7 @@ bool AddressSpace::MapPages(uint64_t user_va, uint64_t physical_base, uint64_t s
             //      must not keep pointing at it.  The space may be installed (a driver opening a
             //      device), so the walker may have cached them.
 
-            for (uint64_t undo = 0; undo < offset; undo += PAGE_SIZE)
-            {
-                *L3EntryFor(user_va + undo, false) = 0;
-            }
-
-            if (offset != 0)
-            {
-                asm volatile("dsb ishst\n tlbi aside1is, %0\n dsb ish\n isb" ::"r"(static_cast<uint64_t>(asid_) << 48) : "memory");
-            }
+            UnmapPages(user_va, offset);
 
             return false;
         }
@@ -368,6 +360,48 @@ bool AddressSpace::MapPages(uint64_t user_va, uint64_t physical_base, uint64_t s
     {
         owned_[owned_count_++] = OwnedBlock{physical_base, size};
     }
+
+    return true;
+}
+
+void AddressSpace::UnmapPages(uint64_t user_va, uint64_t size)
+{
+    if (size == 0)
+    {
+        return;
+    }
+
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    {
+        uint64_t *entry = L3EntryFor(user_va + offset, false);
+
+        if (entry != nullptr)
+        {
+            *entry = 0;
+        }
+    }
+
+    asm volatile("dsb ishst\n tlbi aside1is, %0\n dsb ish\n isb" ::"r"(static_cast<uint64_t>(asid_) << 48) : "memory");
+}
+
+bool AddressSpace::IsMapped(uint64_t user_va) const
+{
+    const uint64_t *entry = L3EntryFor(user_va);
+
+    return (entry != nullptr) && (*entry != 0);
+}
+
+bool AddressSpace::PrepareTables(uint64_t user_va, uint64_t size)
+{
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    {
+        if (L3EntryFor(user_va + offset, true) == nullptr)
+        {
+            return false;
+        }
+    }
+
+    asm volatile("dsb ishst" ::: "memory");
 
     return true;
 }

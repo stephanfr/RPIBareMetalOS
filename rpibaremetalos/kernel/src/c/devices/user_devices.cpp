@@ -70,9 +70,19 @@ namespace
             return owner_.compare_exchange_strong(expected, process_id, minstd::memory_order_acq_rel) || (expected == process_id);
         }
 
-        void Release(uint32_t process_id)
+        bool Reassign(uint32_t from, uint32_t to)
+        {
+            return owner_.compare_exchange_strong(from, to, minstd::memory_order_acq_rel);
+        }
+
+        void ClearRoute()
         {
             route_.store(NO_ROUTE, minstd::memory_order_release);
+        }
+
+        void Release(uint32_t process_id)
+        {
+            ClearRoute();
 
             uint32_t expected = process_id;
 
@@ -239,7 +249,11 @@ int OpenUserDevice(task::TaskImpl &task, const char *name, uint32_t &handle, uin
 
     UserDevice &device = user_devices[static_cast<uint32_t>(descriptor.id)];
     const uint32_t process_id = task.ProcessId();
-    const bool reopened = device.OwnedBy(process_id);
+    AddressSpace *space = task.UserAddressSpace();
+
+    //  Owned but not mapped: given to it in a driver swap.
+
+    const bool reopened = device.OwnedBy(process_id) && (space != nullptr) && space->IsMapped(DeviceWindow(descriptor.id));
 
     if (!device.Claim(process_id))
     {
@@ -253,8 +267,6 @@ int OpenUserDevice(task::TaskImpl &task, const char *name, uint32_t &handle, uin
     {
         return DEVICE_SUCCESS;
     }
-
-    AddressSpace *space = task.UserAddressSpace();
 
     if ((space == nullptr) ||
         !space->MapPages(registers, descriptor.registers_physical, descriptor.registers_size,
@@ -387,6 +399,56 @@ int TransferUserDevice(task::TaskImpl &task, uint32_t handle, uint64_t offset, u
     }
 
     return DEVICE_SUCCESS;
+}
+
+bool PrepareUserDevices(task::TaskImpl &task)
+{
+    AddressSpace *space = task.UserAddressSpace();
+
+    for (const UserDevice &device : user_devices)
+    {
+        if (device.Present() && ((task.GrantedDevices() & CapabilityFor(device.Descriptor().id)) != 0) &&
+            ((space == nullptr) || !space->PrepareTables(DeviceWindow(device.Descriptor().id), device.Descriptor().registers_size)))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void SurrenderUserDevices(task::TaskImpl &task)
+{
+    for (UserDevice &device : user_devices)
+    {
+        if (!device.Present() || (task.ProcessId() == NO_OWNER) || !device.OwnedBy(task.ProcessId()))
+        {
+            continue;
+        }
+
+        if (device.HasInterrupt())
+        {
+            device.MaskInterrupt();
+        }
+
+        device.ClearRoute();
+        task.UserAddressSpace()->UnmapPages(DeviceWindow(device.Descriptor().id), device.Descriptor().registers_size);
+    }
+}
+
+bool ReassignUserDevices(DeviceCapabilities devices, uint32_t from, uint32_t to)
+{
+    bool reassigned = true;
+
+    for (UserDevice &device : user_devices)
+    {
+        if (device.Present() && ((devices & CapabilityFor(device.Descriptor().id)) != 0) && !device.Reassign(from, to))
+        {
+            reassigned = false;
+        }
+    }
+
+    return reassigned;
 }
 
 void ReleaseUserDevices(uint32_t process_id)

@@ -10,6 +10,7 @@
 #include "heaps.h"
 #include "platform/address_space_layout.h"
 #include "platform/memory_model.h"
+#include "services/driver_manager.h"
 #include "task/channel_graph.h"
 #include "task/task_impl.h"
 #include "task/user_access.h"
@@ -170,6 +171,32 @@ namespace
     {
         return USER_CHANNEL_BASE + (static_cast<uint64_t>(id) * USER_CHANNEL_SLOT);
     }
+
+    //  'action' on the id of each channel in 'capabilities', until one returns false.
+
+    template <typename Action>
+    bool ForEachChannel(ChannelCapabilities capabilities, Action &&action)
+    {
+        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+        {
+            if (((capabilities & CapabilityFor(static_cast<ChannelId>(id))) != 0) && !action(id))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    //  Before each receive.
+
+    void BeginServing(task::Channel &channel)
+    {
+        if (channel.BeginServing())
+        {
+            NotifyDriverServing();
+        }
+    }
 }
 
 void InitializeChannels()
@@ -236,7 +263,11 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
 
     task::Channel &channel = channels[static_cast<uint32_t>(id)];
     const uint32_t process_id = task.ProcessId();
-    const bool reopened = (channel.Server() == process_id);
+    AddressSpace *space = task.UserAddressSpace();
+
+    //  Served but not mapped: given to it in a driver swap.
+
+    const bool reopened = (channel.Server() == process_id) && (space != nullptr) && space->IsMapped(ChannelWindow(id));
 
     if (channel_memory[static_cast<uint32_t>(id)] == 0)
     {
@@ -259,8 +290,6 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
         return CHANNEL_SUCCESS;
     }
 
-    AddressSpace *space = task.UserAddressSpace();
-
     //  The USB channel's data area is the controller's DMA window: the driver maps it Normal non-cacheable, so the
     //      controller's writes are visible to it without cache maintenance it has no privilege to do.  The control page
     //      is cacheable for every driver, as it is for the kernel, which does no maintenance on it.
@@ -275,6 +304,11 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
          !space->MapPages(memory + CHANNEL_DATA_OFFSET, physical + CHANNEL_DATA_OFFSET, data_size,
                           Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, data_attribute)))
     {
+        if (space != nullptr)
+        {
+            space->UnmapPages(memory, CHANNEL_DATA_OFFSET);
+        }
+
         UnbindServer(id, process_id);
         return CHANNEL_NO_MEMORY;
     }
@@ -291,6 +325,8 @@ int ReceiveOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t timeout_mic
         return CHANNEL_INVALID_HANDLE;
     }
 
+    BeginServing(*channel);
+
     return channel->ReceiveUntil(DeadlineTicks(timeout_microseconds), data_length);
 }
 
@@ -298,7 +334,14 @@ int ReceiveFromClients(task::TaskImpl &task, uint32_t handle, uint64_t timeout_m
 {
     task::Channel *channel = ServedChannel(task, handle);
 
-    return (channel != nullptr) ? channel->ReceiveFrom(DeadlineTicks(timeout_microseconds), receipt) : CHANNEL_INVALID_HANDLE;
+    if (channel == nullptr)
+    {
+        return CHANNEL_INVALID_HANDLE;
+    }
+
+    BeginServing(*channel);
+
+    return channel->ReceiveFrom(DeadlineTicks(timeout_microseconds), receipt);
 }
 
 int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &data_size)
@@ -380,6 +423,75 @@ int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message,
     listeners[handle]->Posted(message, length);
 
     return CHANNEL_SUCCESS;
+}
+
+void CloseChannelAdmission(ChannelCapabilities capabilities, microseconds limit)
+{
+    const uint64_t until = task::KernelWaitPolicy::DeadlineAfter(limit);
+
+    ForEachChannel(capabilities, [until](uint32_t id)
+                   {
+                       channels[id].CloseAdmission(until);
+                       return true;
+                   });
+}
+
+void OpenChannelAdmission(ChannelCapabilities capabilities)
+{
+    ForEachChannel(capabilities, [](uint32_t id)
+                   {
+                       channels[id].OpenAdmission();
+                       return true;
+                   });
+}
+
+bool ChannelAdmissionClosed(ChannelCapabilities capabilities)
+{
+    return !ForEachChannel(capabilities, [](uint32_t id) { return !channels[id].AdmissionClosed(); });
+}
+
+bool PrepareChannels(task::TaskImpl &task)
+{
+    AddressSpace *space = task.UserAddressSpace();
+
+    return (space != nullptr) && ForEachChannel(task.GrantedChannels().serves_, [space](uint32_t id)
+                                                {
+                                                    const ChannelId channel = static_cast<ChannelId>(id);
+                                                    return space->PrepareTables(ChannelWindow(channel), MemorySize(channel));
+                                                });
+}
+
+int AwaitIdleChannels(task::TaskImpl &task)
+{
+    int result = CHANNEL_SUCCESS;
+
+    ForEachChannel(task.GrantedChannels().serves_, [&task, &result](uint32_t id)
+                   {
+                       result = (ServedChannel(task, id) != nullptr) ? channels[id].AwaitIdle() : CHANNEL_NOT_SERVING;
+                       return result == CHANNEL_SUCCESS;
+                   });
+
+    return result;
+}
+
+void SurrenderChannels(task::TaskImpl &task)
+{
+    ForEachChannel(task.GrantedChannels().serves_, [&task](uint32_t id)
+                   {
+                       if (ServedChannel(task, id) != nullptr)
+                       {
+                           task.UserAddressSpace()->UnmapPages(ChannelWindow(static_cast<ChannelId>(id)), MemorySize(static_cast<ChannelId>(id)));
+                       }
+
+                       return true;
+                   });
+}
+
+//  call_graph stays as it is: the grants are the same.
+
+bool RebindChannels(ChannelCapabilities capabilities, uint32_t from, uint32_t to)
+{
+    return ForEachChannel(capabilities, [from, to](uint32_t id) { return channels[id].Rebind(from, to); });
 }
 
 void ReleaseChannels(task::TaskImpl &task)

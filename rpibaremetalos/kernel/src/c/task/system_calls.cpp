@@ -12,6 +12,7 @@
 #include "devices/user_devices.h"
 #include "task/channels.h"
 
+#include "services/driver_manager.h"
 #include "services/stats_db/user_statistics.h"
 
 
@@ -423,6 +424,16 @@ namespace syscall
         return TransferUserDevice(task::TaskImpl::GetTask(), handle, offset, reinterpret_cast<uint64_t>(buffer), words, direction);
     }
 
+    int DriverTakeOver()
+    {
+        return TakeOverDriver(task::TaskImpl::GetTask());
+    }
+
+    int DriverHandOver()
+    {
+        return HandOverDriver(task::TaskImpl::GetTask());
+    }
+
     void Exit()
     {
         task::Task::GetTask().Exit();
@@ -491,6 +502,8 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelConnect, SystemCallCallers::ANY},
     {(void *)syscall::ChannelCall, SystemCallCallers::ANY},
     {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
+    {(void *)syscall::DriverTakeOver, SystemCallCallers::ANY},
+    {(void *)syscall::DriverHandOver, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

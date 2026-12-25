@@ -79,6 +79,20 @@ int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, u
 
 int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call, uint64_t timeout_microseconds);
 
+//  The channel half of a driver swap (services/driver_manager.h), for every channel in 'channels', or that the task may
+//      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels will
+//      need.  Surrender, on the old one, unmaps them.  Rebind gives them to the new one, with the same grants as the
+//      old; false if a channel wasn't the old one's or was in use.
+
+void CloseChannelAdmission(ChannelCapabilities channels, microseconds limit);
+void OpenChannelAdmission(ChannelCapabilities channels);
+bool ChannelAdmissionClosed(ChannelCapabilities channels);
+
+bool PrepareChannels(task::TaskImpl &task);
+int AwaitIdleChannels(task::TaskImpl &task);
+void SurrenderChannels(task::TaskImpl &task);
+bool RebindChannels(ChannelCapabilities channels, uint32_t from, uint32_t to);
+
 //  Unbinds every channel 'task' serves, failing the calls it held, and tells the drivers it called that it is gone.  Only
 //      once its address space is gone.
 

@@ -133,3 +133,15 @@ sc_ChannelReceiveFrom:
     mov     w8, #SYS_CHANNEL_RECEIVE_FROM_NUMBER
     svc     #0
     ret
+
+    .globl sc_DriverTakeOver
+sc_DriverTakeOver:
+    mov     w8, #SYS_DRIVER_TAKE_OVER_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_DriverHandOver
+sc_DriverHandOver:
+    mov     w8, #SYS_DRIVER_HAND_OVER_NUMBER
+    svc     #0
+    ret

@@ -286,6 +286,11 @@ static int TestDeviceCalls(unsigned long flags)
 #define CASE_19_EXPECT_CYCLE    0x8             /* forked with the capability to call the channel too */
 #define CASE_19_CHECKS          0x4             /* nobody calls until it reports its start-up checks in the gauge */
 
+#define CASE_19_NEVER_READY     0x10            /* never takes over */
+#define CASE_19_KEEPS_SERVING   0x20            /* won't hand over the first time it is told to quiesce */
+#define CASE_19_DIES_ADOPTING   0x40            /* exits once it has taken over */
+#define CASE_19_SLOW_TO_QUIESCE 0x80            /* takes 300 ms to hand over */
+
 #define ECHO_OP_ECHO            1               /* replies with each byte of the request plus one */
 #define ECHO_OP_SLOW            2               /* sleeps for the little-endian milliseconds in bytes 1-4, then replies */
 #define ECHO_OP_STATUS          3               /* replies with its failure count, then the replies the kernel dropped */
@@ -339,11 +344,29 @@ static void ServeEchoChannel(unsigned long flags)
     uint32_t abandoned = 0;
     uint32_t exited_clients = 0;
     uint32_t last_exited = 0;
+    int kept_serving = 0;
     ChannelRequest from;
+
+    if (flags & CASE_19_NEVER_READY)
+    {
+        for (;;)
+        {
+            sc_Sleep(1000000);
+        }
+    }
+
+    //  Before it takes over: from then on it serves the channel, opened or not.
 
     failures += Check(sc_ChannelOpen("no-such-channel", &channel, &page, &data_size) == CHANNEL_NOT_FOUND, "case 19: FAIL an unknown channel was not refused\n");
     failures += Check(sc_ChannelReceive(0, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a receive on an unopened channel was not refused\n");
     failures += Check(sc_ChannelReply(0x100, 0, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a bad handle was not refused\n");
+
+    failures += Check(sc_DriverTakeOver() == DRIVER_SUCCESS, "case 19: FAIL it could not take over\n");
+
+    if (flags & CASE_19_DIES_ADOPTING)
+    {
+        return;
+    }
 
     if (sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &channel, &page, &data_size) != CHANNEL_SUCCESS)
     {
@@ -361,6 +384,7 @@ static void ServeEchoChannel(unsigned long flags)
     failures += Check(data_size == ECHO_DATA_SIZE, "case 19: FAIL the data area is the wrong size\n");
     failures += Check((page >= S_USER_CHANNEL_BASE) && (page + CHANNEL_DATA_OFFSET + data_size <= S_USER_CHANNEL_TOP),
                       "case 19: FAIL mapped outside the channel memory\n");
+    failures += Check(sc_DriverTakeOver() == DRIVER_SUCCESS, "case 19: FAIL taking over again was refused\n");
     failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a reply with no request was not refused\n");
     failures += Check(sc_ChannelReply(channel, 0, data_size + 1) == CHANNEL_TOO_LONG, "case 19: FAIL a reply with too much data was not refused\n");
     failures += Check(sc_ChannelReceive(channel, 20000, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
@@ -372,6 +396,7 @@ static void ServeEchoChannel(unsigned long flags)
 
     if (flags & CASE_19_CHECKS)
     {
+        failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
         UserGaugeSet(&hello_gauge, CASE_19_REPORT + failures);
     }
@@ -391,6 +416,31 @@ static void ServeEchoChannel(unsigned long flags)
             exited_clients++;
             last_exited = from.client;
             continue;
+        }
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            if (flags & CASE_19_KEEPS_SERVING)
+            {
+                kept_serving = 1;
+                sc_Sleep(10000);
+                continue;
+            }
+
+            if (flags & CASE_19_SLOW_TO_QUIESCE)
+            {
+                sc_Sleep(300000);
+            }
+
+            failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handing over returned\n");
+            continue;
+        }
+
+        if (kept_serving)
+        {
+            failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over to a swap called off\n");
+            flags &= ~(unsigned long)CASE_19_KEEPS_SERVING;
+            kept_serving = 0;
         }
 
         if (length == CHANNEL_TIMED_OUT)

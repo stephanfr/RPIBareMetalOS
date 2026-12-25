@@ -108,6 +108,12 @@ int main(unsigned long arg)
     uint64_t page;
     uint64_t data_size;
 
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        sc_Write("hw-rng driver: it could not take over\n");
+        return 1;
+    }
+
     if (!Open(&rng))
     {
         sc_Write("hw-rng driver: no RNG device on this board\n");
@@ -126,6 +132,12 @@ int main(unsigned long arg)
     for (;;)
     {
         const int length = sc_ChannelReceive(channel, CHANNEL_WAIT_FOREVER, 0);
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            sc_DriverHandOver();
+            continue;
+        }
 
         if (length < 0)
         {

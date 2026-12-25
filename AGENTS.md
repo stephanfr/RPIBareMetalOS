@@ -202,6 +202,9 @@ by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock
   `ChannelGrants`.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  The USB channel takes only the kernel's calls.
+- **A driver that can be replaced while it runs** calls `sc_DriverTakeOver()` before it opens anything, and
+  `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`); mark it `hands_over` in
+  `DRIVERS`.  `SwapDriver()` then replaces it without failing a call.  One with a `before_start` can't take part.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the

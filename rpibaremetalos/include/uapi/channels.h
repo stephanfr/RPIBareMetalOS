@@ -69,6 +69,7 @@
 #define CHANNEL_NO_LISTENER         -16     /* sc_ChannelPost on a channel that takes no posts */
 #define CHANNEL_CLIENT_EXITED       -17     /* not a failure: from sc_ChannelReceiveFrom, a client is gone */
 #define CHANNEL_CYCLE               -18     /* serving it would have the caller's requests come back to itself */
+#define CHANNEL_QUIESCE             -19     /* not a failure: from a receive, the driver is to hand over (driver_swap.h) */
 
 #define CHANNEL_NAME_LENGTH         32      /* including the terminating NUL */
 #define CHANNEL_POST_MAX            512

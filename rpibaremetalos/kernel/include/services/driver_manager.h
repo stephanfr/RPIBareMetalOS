@@ -11,7 +11,18 @@
 //  A restart waits for the reaper to release the dead driver's devices and channels, so the new process can open them.
 //      A driver is stopped or restarted by killing it (TaskManager::KillTask()), so one that hangs at EL0 still goes.
 
+//
+//  SwapDriver() replaces a running driver with a new process, and no call to it fails.  The new one starts and gets ready
+//      while the old one serves; then callers are parked, the old one hands over (uapi/driver_swap.h) and the new one
+//      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
+//      one serves on.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
+
 #include <stdint.h>
+
+namespace task
+{
+    class TaskImpl;
+}
 
 typedef enum class DriverId : uint32_t
 {
@@ -42,6 +53,8 @@ struct DriverStatus
     uint32_t exits;
     uint32_t kills;
     uint32_t last_restart_delay_ms;
+    uint32_t swaps;
+    uint32_t failed_swaps;
 };
 
 //  Forks the manager task, which starts the drivers marked to start at boot.  Once, after the task manager starts.
@@ -54,9 +67,17 @@ void StartDriver(DriverId id);
 void StopDriver(DriverId id);
 
 //  Kills a running driver so it starts again, after the usual delay: for a proxy whose call timed out on a driver that
-//      has presumably hung.
+//      has presumably hung.  Ignored while the driver is being swapped.
 
 void RestartDriver(DriverId id);
+
+//  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running, or isn't one that hands over.
+
+bool SwapDriver(DriverId id);
+
+//  For testing: hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
+
+void SetTestEchoFlags(unsigned long flags);
 
 DriverStatus GetDriverStatus(DriverId id);
 
@@ -65,3 +86,12 @@ const char *ToString(DriverState state);
 //  The reaper has released 'process_id''s resources.
 
 void NotifyProcessReleased(uint32_t process_id);
+
+//  A new driver has let the parked callers in.
+
+void NotifyDriverServing();
+
+//  The system calls of uapi/driver_swap.h, for 'task', the caller.  DRIVER_* results.
+
+int TakeOverDriver(task::TaskImpl &task);
+int HandOverDriver(task::TaskImpl &task);

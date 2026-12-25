@@ -1,0 +1,26 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#pragma once
+
+//  Replacing a running driver without failing a call.  Part of the user ABI (include/uapi): plain C, also included by the
+//      kernel.
+//
+//  The new process starts while the old one serves.  A driver that takes part does what needs no hardware, then calls
+//      sc_DriverTakeOver() before it opens its device and channel: that returns once they are its to open, at once when
+//      it isn't replacing anything.  Its first receive lets the waiting callers in.
+//
+//  The old one's receive returns CHANNEL_QUIESCE once it has replied to its last request.  It finishes its own work,
+//      leaves the device quiet and calls sc_DriverHandOver().  That unmaps its device and channel and doesn't return,
+//      unless the swap was called off first: then nothing has changed, and it receives again.
+//
+//      if (sc_DriverTakeOver() != DRIVER_SUCCESS) { return 1; }
+//      ...sc_DeviceOpen(), sc_ChannelOpen()...
+//      for (;;) { length = sc_ChannelReceive(...); if (length == CHANNEL_QUIESCE) { sc_DriverHandOver(); continue; } ... }
+
+#define DRIVER_SUCCESS              0
+#define DRIVER_NO_SWAP              -1      /* no swap to hand over for: carry on serving */
+#define DRIVER_REPLY_PENDING        -2      /* it holds a request */
+#define DRIVER_NO_MEMORY            -3
+#define DRIVER_INTERRUPTED          -4      /* the process is being killed, so never sees it */

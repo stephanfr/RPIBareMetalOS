@@ -1080,6 +1080,20 @@ namespace cli::commands
     //      syscall boundary has a hole.
     // -------------------------------------------------------------------------
 
+    namespace
+    {
+        //  Whether the MMU, its TLB included, would let EL0 read 'user_va' in the installed address space.
+
+        bool UserReadTranslates(uint64_t user_va)
+        {
+            uint64_t result = 0;
+
+            asm volatile("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(result) : "r"(user_va) : "memory");
+
+            return (result & 1) == 0;
+        }
+    }
+
     void CLITestAddressSpaceCommand::ProcessToken( CommandParser &parser,
                                                    CLISessionContext &context) const
     {
@@ -1194,6 +1208,49 @@ namespace cli::commands
 
                 context << minstd::format(buffer, "  {}: {}\n", fault.label,
                                           mapped ? "mapped" : "refused");
+            }
+        }
+
+        //  A page mapped without ownership, read so that the TLB holds it, then unmapped: the MMU itself must refuse it,
+        //      not only the tables, and it can be mapped again.  IRQs stay off while TTBR0 holds the space.
+
+        {
+            const uint64_t window = USER_CHANNEL_BASE;
+            const uint64_t physical = frame.Physical();
+            constexpr auto READ_WRITE = Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE;
+
+            const bool prepared = space->PrepareTables(window, BYTES_4K) && !space->IsMapped(window);
+            const bool mapped = prepared && space->MapPages(window, physical, BYTES_4K, READ_WRITE, false, false) && space->IsMapped(window);
+            bool walked = false;
+            bool refused = false;
+
+            if (mapped)
+            {
+                task::KernelWaitPolicy::IRQGuard irqs;
+
+                SwitchUserAddressSpace(space->TTBR0Value());
+
+                uint64_t value = 0;
+                asm volatile("ldtr %0, [%1]" : "=r"(value) : "r"(window) : "memory");
+
+                walked = UserReadTranslates(window);
+                space->UnmapPages(window, BYTES_4K);
+                refused = !UserReadTranslates(window) && !space->IsMapped(window);
+
+                SwitchUserAddressSpace(AddressSpace::KernelTTBR0Value());
+            }
+
+            const bool mapped_again = mapped && space->MapPages(window, physical, BYTES_4K, READ_WRITE, false, false);
+
+            if (!walked || !refused || !mapped_again)
+            {
+                context << minstd::format(buffer, "FAIL: unmapping a page -- mapped {}, translated {}, refused once unmapped {}, mapped again {}\n",
+                                          mapped, walked, refused, mapped_again);
+                failures++;
+            }
+            else
+            {
+                context << "  a page unmapped: refused by the MMU\n";
             }
         }
 
@@ -4776,6 +4833,10 @@ namespace cli::commands
         constexpr unsigned long CASE_19_EXPECT_BUSY = 0x2;
         constexpr unsigned long CASE_19_CHECKS = 0x4;
         constexpr unsigned long CASE_19_EXPECT_CYCLE = 0x8;
+        constexpr unsigned long CASE_19_NEVER_READY = 0x10;
+        constexpr unsigned long CASE_19_KEEPS_SERVING = 0x20;
+        constexpr unsigned long CASE_19_DIES_ADOPTING = 0x40;
+        constexpr unsigned long CASE_19_SLOW_TO_QUIESCE = 0x80;
         constexpr int64_t CASE_19_REPORT = 0x1900;
 
         constexpr unsigned long CASE_23 = 23;
@@ -5570,6 +5631,315 @@ namespace cli::commands
 
             return failures;
         }
+
+        //  Echoes back to back from its own task, each with a timeout shorter than a caller may be parked for.
+
+        class EchoStream : public Runnable
+        {
+        public:
+            static constexpr minstd::chrono::milliseconds TIMEOUT{200};
+
+            void Run() override
+            {
+                using minstd::chrono::duration_cast;
+                using minstd::chrono::milliseconds;
+
+                while (!stop_.load(minstd::memory_order_acquire))
+                {
+                    uint8_t request[8] = {ECHO_OP_ECHO, 2, 3, 4, 5, 6, 7, 8};
+                    uint8_t reply[8] = {};
+                    size_t reply_length = 0;
+
+                    const auto started = PhysicalTimer::UptimeSinceBoot();
+                    const int result = GetChannel(ChannelId::TEST_ECHO).Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
+                    const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - started).count());
+
+                    longest_ms_.store((took_ms > longest_ms_.load()) ? took_ms : longest_ms_.load());
+                    calls_.fetch_add(1);
+
+                    if ((result != CHANNEL_SUCCESS) || (reply_length != sizeof(reply)) || (reply[0] != ECHO_OP_ECHO + 1) || (reply[7] != 9))
+                    {
+                        last_failure_.store(result);
+                        failures_.fetch_add(1);
+                    }
+                }
+
+                stopped_.store(true, minstd::memory_order_release);
+            }
+
+            void Reset()
+            {
+                stop_.store(false);
+                stopped_.store(false);
+                calls_.store(0);
+                failures_.store(0);
+                longest_ms_.store(0);
+            }
+
+            void Stop()
+            {
+                stop_.store(true, minstd::memory_order_release);
+
+                while (!stopped_.load(minstd::memory_order_acquire))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            uint32_t Calls() const
+            {
+                return calls_.load();
+            }
+
+            uint32_t Failures() const
+            {
+                return failures_.load();
+            }
+
+            int LastFailure() const
+            {
+                return last_failure_.load();
+            }
+
+            //  Once the call in flight, which may be the one that was parked, has been counted.
+
+            uint32_t TakeLongest()
+            {
+                const uint32_t calls = calls_.load();
+
+                while (!stopped_.load(minstd::memory_order_acquire) && (calls_.load() < calls + 2))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(1));
+                }
+
+                return longest_ms_.exchange(0);
+            }
+
+        private:
+            minstd::atomic<bool> stop_{false};
+            minstd::atomic<bool> stopped_{false};
+            minstd::atomic<uint32_t> calls_{0};
+            minstd::atomic<uint32_t> failures_{0};
+            minstd::atomic<uint32_t> longest_ms_{0};
+            minstd::atomic<int> last_failure_{0};
+        };
+
+        //  Waits for the swap asked for to end, then for the driver to be running.  True if it succeeded.
+
+        bool AwaitSwap(DriverId id, const DriverStatus &before)
+        {
+            for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+            {
+                const DriverStatus status = GetDriverStatus(id);
+
+                if ((status.swaps + status.failed_swaps != before.swaps + before.failed_swaps) && (status.state == DriverState::RUNNING))
+                {
+                    return status.swaps == before.swaps + 1;
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            return false;
+        }
+
+        //  One swap of the test-echo driver, its new process given 'flags'.
+
+        uint32_t CheckSwap(CLISessionContext &context, unsigned long flags, bool expected, bool same_process, const char *label)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+
+            SetTestEchoFlags(flags);
+
+            const bool asked = SwapDriver(DriverId::TEST_ECHO);
+            const bool swapped = asked && AwaitSwap(DriverId::TEST_ECHO, before);
+            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+
+            if (!asked || (swapped != expected) || (after.failed_swaps != before.failed_swaps + (expected ? 0 : 1)) ||
+                ((after.process_id == before.process_id) != same_process))
+            {
+                context << minstd::format(buffer, "  FAIL: {}: asked {}, swapped {}, process {} then {}\n", label, asked, swapped, before.process_id,
+                                          after.process_id);
+                return 1;
+            }
+
+            return 0;
+        }
+
+        //  The test-echo driver swapped while a stream of calls runs: no call may fail, whether the swap succeeds, is called
+        //      off, or fails after the old driver has handed over.
+
+        uint32_t CheckDriverSwap(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            constexpr uint32_t SWAPS = 5;
+
+            if (SwapDriver(DriverId::TEST_ECHO) || SwapDriver(DriverId::CONSOLE))
+            {
+                context << "  FAIL: a swap of a stopped driver, or of one that doesn't hand over, was not refused\n";
+                failures++;
+            }
+
+            SetTestEchoFlags(CASE_19_SLOW_TO_QUIESCE);
+            StartDriver(DriverId::TEST_ECHO);
+
+            if (AwaitManagedEcho(0) == 0)
+            {
+                context << "  FAIL: the driver to swap never started\n";
+                StopDriver(DriverId::TEST_ECHO);
+                return failures + 1;
+            }
+
+            failures += CheckEcho(context, 16);
+
+            static EchoStream stream;
+
+            stream.Reset();
+
+            if (task::GetTaskManager().ForkKernelTask(&stream, "echo stream").Failed())
+            {
+                context << "  FAIL: the stream of echoes could not be forked\n";
+                StopDriver(DriverId::TEST_ECHO);
+                return failures + 1;
+            }
+
+            failures += CheckSwap(context, 0, true, false, "a swap of a driver slow to hand over");
+
+            const uint32_t parked_ms = stream.TakeLongest();
+
+            if (parked_ms < static_cast<uint32_t>(EchoStream::TIMEOUT.count()))
+            {
+                context << minstd::format(buffer, "  FAIL: no call outlasted its timeout in the slow swap: the longest took {} ms\n", parked_ms);
+                failures++;
+            }
+
+            for (uint32_t swap = 0; swap < SWAPS; swap++)
+            {
+                failures += CheckSwap(context, 0, true, false, "a swap");
+            }
+
+            const uint32_t swap_ms = stream.TakeLongest();
+
+            failures += CheckSwap(context, CASE_19_NEVER_READY, false, true, "a new process that is never ready");
+            failures += CheckSwap(context, CASE_19_KEEPS_SERVING, true, false, "a swap to a driver that won't hand over");
+            failures += CheckSwap(context, 0, false, true, "a driver that won't hand over");
+            failures += CheckSwap(context, 0, true, false, "a swap after one was called off");
+
+            const uint32_t called_off_ms = stream.TakeLongest();
+            const DriverStatus before_death = GetDriverStatus(DriverId::TEST_ECHO);
+
+            failures += CheckSwap(context, CASE_19_DIES_ADOPTING, false, false, "a new process that exits once it has taken over");
+
+            if (AwaitManagedEcho(before_death.process_id) == 0)
+            {
+                context << "  FAIL: the driver was not restarted after its successor exited\n";
+                failures++;
+            }
+
+            stream.Stop();
+
+            const uint32_t restart_ms = stream.TakeLongest();
+
+            if (stream.Failures() != 0)
+            {
+                context << minstd::format(buffer, "  FAIL: {} of {} calls failed during the swaps, the last with {}\n", stream.Failures(), stream.Calls(),
+                                          stream.LastFailure());
+                failures++;
+            }
+
+            uint32_t driver_failures = 0;
+            uint32_t abandoned = 0;
+
+            if (!AskEcho(context, ECHO_OP_STATUS, driver_failures, abandoned, "the status after the swaps") || (driver_failures != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: the last driver counted {} failure(s)\n", driver_failures);
+                failures++;
+            }
+
+            context << minstd::format(buffer, "  driver swap: {} calls; longest {} ms in a swap, {} ms in a slow one, {} ms in one called off, {} ms to a restart\n",
+                                      stream.Calls(), swap_ms, parked_ms, called_off_ms, restart_ms);
+
+            //  Stopped during a swap: both processes go, and nobody stays parked.
+
+            SetTestEchoFlags(CASE_19_NEVER_READY);
+
+            const bool asked = SwapDriver(DriverId::TEST_ECHO);
+
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(200));
+            StopDriver(DriverId::TEST_ECHO);
+
+            const uint8_t request[1] = {ECHO_OP_ECHO};
+            uint8_t reply[4] = {};
+            size_t reply_length = 0;
+
+            if (!asked || !AwaitStopped(DriverId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop during a swap\n";
+                failures++;
+            }
+
+            SetTestEchoFlags(0);
+
+            failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_NO_SERVER,
+                             "a call after the driver stopped during a swap");
+
+            if (failures == 0)
+            {
+                context << "  driver swap OK\n";
+            }
+
+            return failures;
+        }
+
+        //  The hw-rng driver swapped, its device with it, while the kernel reads random words.
+
+        uint32_t CheckDeviceSwap(CLISessionContext &context, RandomNumberGeneratorOSEntity &rng)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
+            const bool asked = SwapDriver(DriverId::HW_RNG);
+
+            uint32_t reads = 0;
+            uint32_t failed_reads = 0;
+            uint32_t reads_after = 0;
+
+            while ((reads_after < 10) && (failed_reads == 0) && (reads < 1000000))
+            {
+                uint32_t words[4];
+
+                reads++;
+                failed_reads += rng.Read(words, 4) ? 0 : 1;
+
+                const DriverStatus status = GetDriverStatus(DriverId::HW_RNG);
+
+                reads_after += (status.swaps == before.swaps + 1) ? 1 : 0;
+
+                if (status.failed_swaps != before.failed_swaps)
+                {
+                    break;
+                }
+            }
+
+            const DriverStatus after = GetDriverStatus(DriverId::HW_RNG);
+
+            if (!asked || (failed_reads != 0) || (after.swaps != before.swaps + 1) || (after.process_id == before.process_id) ||
+                (UserDeviceOwner(UserDeviceId::HW_RNG) != after.process_id) || (after.kills != before.kills))
+            {
+                context << minstd::format(buffer, "  FAIL: the hw-rng driver's swap: {} of {} read(s) failed, {} swap(s), process {} then {}\n",
+                                          failed_reads, reads, after.swaps - before.swaps, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << "  hw-rng: its device passed to a new driver, and no read failed\n";
+
+            return 0;
+        }
+
         //  The "HWRNG" entity, through the hw-rng driver where the board has a hardware RNG: reads across the
         //      channel's limit, then the driver killed, reads failing, and the restarted driver serving again.
 
@@ -5620,13 +5990,17 @@ namespace cli::commands
                 return failures;
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
+            DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
 
             if (before.state != DriverState::RUNNING)
             {
                 context << minstd::format(buffer, "  FAIL: the hw-rng driver is {}\n", ToString(before.state));
                 return failures + 1;
             }
+
+            failures += CheckDeviceSwap(context, rng);
+
+            before = GetDriverStatus(DriverId::HW_RNG);
 
             RestartDriver(DriverId::HW_RNG);
 
@@ -6011,7 +6385,8 @@ namespace cli::commands
         context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
-                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckRandomNumberGenerator(context) +
+                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) +
+                                  drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
                                   drivers_test::CheckUsb(context);
 

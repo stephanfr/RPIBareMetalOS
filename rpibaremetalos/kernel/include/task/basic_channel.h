@@ -101,6 +101,10 @@ namespace task
     //      that it is gone, after its last request.  A connection outlives the driver, so a restarted driver may be told
     //      of a client it never heard from.
     //
+    //  To replace the driver without failing a call, CloseAdmission(): the driver finishes the request it has, its receives
+    //      return CHANNEL_QUIESCE, and new callers wait, that time not counting against their timeouts.  Rebind() then gives
+    //      the channel to the new driver, whose first BeginServing() lets the callers in.
+    //
     //  The driver may write its memory at any time, so a reply and its data are untrusted.  Receive() and Reply() are
     //      for the channel's driver alone: the system calls check that the caller serves the channel.  Policy is as for
     //      BasicWaitQueue.
@@ -214,6 +218,7 @@ namespace task
             if (current == NO_SERVER)
             {
                 server_.store(server, minstd::memory_order_release);
+                new_server_ = true;
                 return true;
             }
 
@@ -229,6 +234,136 @@ namespace task
             {
                 driver_queue_.WakeAll();
             }
+        }
+
+        //  From now on callers wait instead of being let in, or refused for want of a driver.  Their timeouts stand still
+        //      until OpenAdmission(), or until 'until_ticks' if that is sooner.  They may wait longer than that, so whoever
+        //      closes admission must see that it opens.
+
+        void CloseAdmission(uint64_t until_ticks)
+        {
+            {
+                Locked locked(lock_);
+
+                if (AdmissionClosed())
+                {
+                    return;
+                }
+
+                closed_at_ = Policy::NowTicks();
+                closed_until_ = (until_ticks > closed_at_) ? until_ticks : closed_at_;
+                new_server_ = false;
+                admission_closed_.store(true, minstd::memory_order_release);
+            }
+
+            driver_queue_.WakeAll();
+        }
+
+        void OpenAdmission()
+        {
+            {
+                Locked locked(lock_);
+
+                if (!AdmissionClosed())
+                {
+                    return;
+                }
+
+                parked_ticks_ = ParkedTicksBy(Policy::NowTicks());
+                admission_closed_.store(false, minstd::memory_order_release);
+            }
+
+            claim_queue_.WakeAll();
+            driver_queue_.WakeAll();
+        }
+
+        bool AdmissionClosed() const
+        {
+            return admission_closed_.load(minstd::memory_order_acquire);
+        }
+
+        //  For the driver, before each receive.  True if that let the callers in: admission was closed, and the driver is
+        //      new since then.
+
+        bool BeginServing()
+        {
+            if (!AdmissionClosed())
+            {
+                return false;
+            }
+
+            {
+                Locked locked(lock_);
+
+                if (!new_server_)
+                {
+                    return false;
+                }
+            }
+
+            OpenAdmission();
+
+            return true;
+        }
+
+        //  For the driver, with admission closed: waits until the last caller has its reply, so that nothing is in flight.
+        //      CHANNEL_SUCCESS, or CHANNEL_REPLY_PENDING, CHANNEL_INTERRUPTED, or CHANNEL_NOT_SERVING if admission is open.
+
+        int AwaitIdle()
+        {
+            for (;;)
+            {
+                const auto outcome = driver_queue_.WaitOnce([this]()
+                                                            {
+                                                                const State state = GetState();
+                                                                return !AdmissionClosed() || (state == State::IDLE) || (state == State::SERVING) ||
+                                                                       (state == State::ABANDONED);
+                                                            },
+                                                            WaitReason::CHANNEL, 0, WaitQueue::Position::TAIL);
+
+                if (outcome == WaitQueue::Outcome::INTERRUPTED)
+                {
+                    return CHANNEL_INTERRUPTED;
+                }
+
+                Locked locked(lock_);
+
+                if (!AdmissionClosed())
+                {
+                    return CHANNEL_NOT_SERVING;
+                }
+
+                switch (GetState())
+                {
+                case State::IDLE:
+                    return CHANNEL_SUCCESS;
+
+                case State::SERVING:
+                case State::ABANDONED:
+                    return CHANNEL_REPLY_PENDING;
+
+                default:
+                    break;
+                }
+            }
+        }
+
+        //  Gives the channel to another driver, with its pending events and the clients whose exits are yet to be told.
+        //      False unless 'from' serves it, admission is closed and nothing is in flight.
+
+        bool Rebind(uint32_t from, uint32_t to)
+        {
+            Locked locked(lock_);
+
+            if ((from == NO_SERVER) || (to == NO_SERVER) || (Server() != from) || !AdmissionClosed() || (GetState() != State::IDLE))
+            {
+                return false;
+            }
+
+            server_.store(to, minstd::memory_order_release);
+            new_server_ = true;
+
+            return true;
         }
 
         //  Fails the call whose request the driver holds.  Nothing if 'server' doesn't serve the channel.
@@ -327,7 +462,7 @@ namespace task
         }
 
         //  For the driver.  The request's length, with the length of the data it carries in data_length, or
-        //      CHANNEL_TIMED_OUT or CHANNEL_REPLY_PENDING.
+        //      CHANNEL_EVENT, CHANNEL_QUIESCE, CHANNEL_TIMED_OUT or CHANNEL_REPLY_PENDING.
 
         int Receive(microseconds timeout, size_t &data_length)
         {
@@ -421,8 +556,16 @@ namespace task
         minstd::atomic<uint32_t> server_{NO_SERVER};
         minstd::atomic<bool> event_{false};
         minstd::atomic<bool> client_exited_{false};         //  exited_clients_ isn't empty; written under lock_
+        minstd::atomic<bool> admission_closed_{false};      //  written under lock_
 
         ConnectionPointer exited_clients_;                  //  the driver has yet to be told; under lock_
+
+        //  Under lock_.
+
+        bool new_server_ = false;           //  bound since admission closed
+        uint64_t closed_at_ = 0;
+        uint64_t closed_until_ = 0;
+        uint64_t parked_ticks_ = 0;         //  how long callers' timeouts have stood still, up to the last opening
 
         //  Under lock_, for the call in flight.
 
@@ -446,6 +589,23 @@ namespace task
         void SetState(State state)
         {
             state_.store(static_cast<uint32_t>(state), minstd::memory_order_release);
+        }
+
+        //  Under lock_.  How long callers' timeouts have stood still, by 'ticks'.
+
+        uint64_t ParkedTicksBy(uint64_t ticks) const
+        {
+            return AdmissionClosed() ? parked_ticks_ + (((ticks < closed_until_) ? ticks : closed_until_) - closed_at_) : parked_ticks_;
+        }
+
+        //  Under lock_.  deadline_ticks, moved by the time parked since 'arrival', which while admission is closed runs to
+        //      closed_until_.
+
+        uint64_t ExtendedDeadline(uint64_t deadline_ticks, uint64_t arrival) const
+        {
+            const uint64_t parked = ParkedTicksBy(UINT64_MAX) - arrival;
+
+            return ((deadline_ticks == 0) || (deadline_ticks > UINT64_MAX - parked)) ? deadline_ticks : deadline_ticks + parked;
         }
 
         template <typename Memory>
@@ -508,11 +668,23 @@ namespace task
             return AwaitReply<Memory>(call, deadline_ticks, reason);
         }
 
-        int Claim(uint64_t deadline_ticks, WaitReason reason)
+        //  Moves deadline_ticks by the time the caller was parked.
+
+        int Claim(uint64_t &deadline_ticks, WaitReason reason)
         {
+            const uint64_t unparked_deadline = deadline_ticks;
+            uint64_t arrival = 0;
+
+            {
+                Locked locked(lock_);
+
+                arrival = ParkedTicksBy(Policy::NowTicks());
+                deadline_ticks = ExtendedDeadline(unparked_deadline, arrival);
+            }
+
             for (;;)
             {
-                const auto outcome = claim_queue_.WaitOnce([this]() { return (Server() == NO_SERVER) || (GetState() == State::IDLE); },
+                const auto outcome = claim_queue_.WaitOnce([this]() { return !AdmissionClosed() && ((Server() == NO_SERVER) || (GetState() == State::IDLE)); },
                                                            reason, deadline_ticks, WaitQueue::Position::TAIL);
 
                 if (outcome == WaitQueue::Outcome::INTERRUPTED)
@@ -520,9 +692,14 @@ namespace task
                     return CHANNEL_INTERRUPTED;
                 }
 
-                {
-                    Locked locked(lock_);
+                Locked locked(lock_);
 
+                const uint64_t waited_until = deadline_ticks;
+
+                deadline_ticks = ExtendedDeadline(unparked_deadline, arrival);
+
+                if (!AdmissionClosed())
+                {
                     if (Server() == NO_SERVER)
                     {
                         return CHANNEL_NO_SERVER;
@@ -535,9 +712,11 @@ namespace task
                     }
                 }
 
-                if (outcome == WaitQueue::Outcome::TIMED_OUT)
+                //  A deadline that moved while the caller waited gets another look.
+
+                if ((outcome == WaitQueue::Outcome::TIMED_OUT) && (deadline_ticks == waited_until))
                 {
-                    return CHANNEL_TIMED_OUT;
+                    return (Server() == NO_SERVER) ? CHANNEL_NO_SERVER : CHANNEL_TIMED_OUT;
                 }
             }
         }
@@ -599,6 +778,7 @@ namespace task
                 if (withdrawn)
                 {
                     claim_queue_.WakeOne();
+                    WakeQuiescingDriver();
                     return gave_up_result;
                 }
 
@@ -630,6 +810,26 @@ namespace task
             }
 
             claim_queue_.WakeOne();
+            WakeQuiescingDriver();
+        }
+
+        //  A driver waiting for the channel to go quiet.
+
+        void WakeQuiescingDriver()
+        {
+            if (AdmissionClosed())
+            {
+                driver_queue_.WakeAll();
+            }
+        }
+
+        //  The driver has seen every request it is going to get until admission opens.
+
+        bool Quiescing() const
+        {
+            const State state = GetState();
+
+            return AdmissionClosed() && ((state == State::IDLE) || (state == State::REPLIED) || (state == State::FAILED));
         }
 
         //  Under lock_.  Every client that has exited, for the caller to free once it has let go of the lock.
@@ -659,7 +859,7 @@ namespace task
                 const auto outcome = driver_queue_.WaitOnce([this]()
                                                             {
                                                                 return (GetState() == State::REQUESTED) || event_.load(minstd::memory_order_acquire) ||
-                                                                       client_exited_.load(minstd::memory_order_acquire);
+                                                                       client_exited_.load(minstd::memory_order_acquire) || Quiescing();
                                                             },
                                                             WaitReason::CHANNEL, deadline_ticks, WaitQueue::Position::TAIL);
 
@@ -688,6 +888,13 @@ namespace task
                         receipt.data_length_ = request_data_length_;
                         receipt.client_ = request_client_;
                         return static_cast<int>(request_length_);
+                    }
+
+                    //  Before an event, which is left for the driver that serves next.
+
+                    if (Quiescing())
+                    {
+                        return CHANNEL_QUIESCE;
                     }
                 }
 
