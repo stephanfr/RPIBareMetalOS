@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  TOOLS: /opt
+  THIRD_PARTY: /opt
+  CPPUTEST_PATH: /opt/cpputest
+  MINIMALCLIB_DIR: /tmp/minimalclib
+  MINIMALSTDLIB_DIR: /tmp/minimalstdlib
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/stephanfr/aarch64-bare-metal-toolchain:15.2.rel1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone minimalclib and minimalstdlib
+        run: |
+          git clone https://github.com/stephanfr/minimalclib.git ${{ env.MINIMALCLIB_DIR }}
+          git clone https://github.com/stephanfr/minimalstdlib.git ${{ env.MINIMALSTDLIB_DIR }}
+
+      - name: Build and check the aarch64 library
+        run: make lib
+
+      - name: Build and run the tests
+        run: make test
+
+      - name: Build and run the tests with the sanitizers
+        run: make asan
+
+      - name: Install OpenSSL, Valgrind and QEMU
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libssl-dev valgrind qemu-user
+
+      - name: Compare with OpenSSL on random inputs
+        run: make comparison ROUNDS=50000 SEED=${{ github.run_number }}
+
+      - name: Check that no branch depends on a secret
+        run: make secrets target-trace
+
+      - name: Run the million X25519 iterations
+        run: make soak
