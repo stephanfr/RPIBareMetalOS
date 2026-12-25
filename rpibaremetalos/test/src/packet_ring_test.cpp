@@ -10,7 +10,7 @@
 
 namespace
 {
-    using minimaltcpip::byte_view;
+    using minstd::byte_view;
     using minimaltcpip::ethernet_frame;
 
     //  The channel's data area, and the driver's side of the rings, as a NIC driver would keep it.

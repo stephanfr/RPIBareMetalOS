@@ -174,13 +174,13 @@ typedef enum class UdpResultCode : uint32_t
     AMBIGUOUS_LINK,  //  a link-local address with no zone, and several links it could be on
 } UdpResultCode;
 
-using UdpPayload = minimaltcpip::byte_buffer<minimaltcpip::network_stack::MAX_UDP_PAYLOAD>;
+using UdpPayload = minstd::byte_buffer<minimaltcpip::network_stack::MAX_UDP_PAYLOAD>;
 using UdpReplyResult = minstd::value_result<UdpResultCode, UdpPayload>;
 
 //  One datagram to 'destination':'port' from an ephemeral port, then the payload of the first datagram back from
 //      there, or an ICMP error about it.  Any task.
 
-UdpReplyResult UdpExchange(const minimaltcpip::ip_address &destination, minimaltcpip::udp_port port, minimaltcpip::byte_view request,
+UdpReplyResult UdpExchange(const minimaltcpip::ip_address &destination, minimaltcpip::udp_port port, minstd::byte_view request,
                            minstd::chrono::milliseconds timeout, minstd::string_view zone = {});
 
 struct UdpBlastResult
@@ -236,7 +236,7 @@ class TcpStream
 public:
     using ConnectResult = minstd::value_result<TcpResultCode, TcpStream>;
     using SendResult = minstd::value_result<TcpResultCode, size_t>;
-    using ReceiveResult = minstd::value_result<TcpResultCode, minimaltcpip::byte_view>;
+    using ReceiveResult = minstd::value_result<TcpResultCode, minstd::byte_view>;
 
     //  Once the handshake has finished.  On a failure or a timeout the connection is closed.
 
@@ -254,7 +254,7 @@ public:
     //  Queues 'data', waiting for room: how much went before the timeout or the end of the connection, which fails
     //      only if none did.
 
-    SendResult Send(minimaltcpip::byte_view data, minstd::chrono::milliseconds timeout);
+    SendResult Send(minstd::byte_view data, minstd::chrono::milliseconds timeout);
 
     //  The oldest bytes received, waiting for some; ENDED once the peer has finished and all it sent has been read.  They
     //      lie in the connection's own buffer: copy what must outlive the next Receive() or the stream.
@@ -284,18 +284,18 @@ private:
 
 constexpr size_t TCP_EXCHANGE_REPLY = 4096;
 
-using TcpReply = minimaltcpip::byte_buffer<TCP_EXCHANGE_REPLY>;
+using TcpReply = minstd::byte_buffer<TCP_EXCHANGE_REPLY>;
 using TcpReplyResult = minstd::pointer_result<TcpResultCode, TcpReply>;
 
 //  Connects to 'remote', sends 'request', finishes, and reads until the peer finishes too: what came back, up to
 //      TCP_EXCHANGE_REPLY bytes, in memory from 'resource'.  All within 'timeout'.  Any task.
 
-TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minimaltcpip::byte_view request, minstd::chrono::milliseconds timeout,
+TcpReplyResult TcpExchange(const minimaltcpip::tcp_endpoint &remote, minstd::byte_view request, minstd::chrono::milliseconds timeout,
                            minstd::pmr::memory_resource &resource, minstd::string_view zone = {});
 
 //  The same with the connection Connect() makes by name.
 
-TcpReplyResult TcpExchange(minstd::string_view name, minimaltcpip::tcp_port port, minimaltcpip::byte_view request,
+TcpReplyResult TcpExchange(minstd::string_view name, minimaltcpip::tcp_port port, minstd::byte_view request,
                            minstd::chrono::milliseconds timeout, minstd::pmr::memory_resource &resource);
 
 struct TcpTransferResult

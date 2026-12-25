@@ -4,13 +4,14 @@
 
 #include "signed_image.h"
 
-#include <bytes.h>
+#include <bytes>
+
 #include <ed25519.h>
 #include <sha2.h>
 
 namespace
 {
-    using minimalcrypto::byte_view;
+    using minstd::byte_view;
     using minimalcrypto::ed25519_public_key;
     using minimalcrypto::ed25519_signature;
     using minimalcrypto::sha512;
@@ -38,7 +39,7 @@ namespace
         }
 
         message[MESSAGE_TAG_SIZE] = type;
-        minimalcrypto::byte_region(message).subregion(MESSAGE_TAG_SIZE + 1).put(digest);
+        minstd::byte_region(message).subregion(MESSAGE_TAG_SIZE + 1).put(digest);
     }
 } // namespace
 

@@ -46,13 +46,15 @@ A pointer is the last resort, used only where nothing else can do the job, and i
   made on the spot as a `minstd::fixed_string<N>` sized for the longest result (`ipv4_address::string_type`), and an
   enum's name as a `minstd::string_view` of a literal.  Never `const char *`, and never a `char[]` parameter (it
   decays to a pointer and its size is never checked).
-- **Bytes are a buffer.**  Take bytes to read as a `byte_view`.  Bytes an object owns live in a `byte_buffer<N>`,
+- **Bytes are a buffer.**  The types are minimalstdlib's `<bytes>`.  Take bytes to read as a `byte_view`.  Bytes an object owns live in a `byte_buffer<N>`,
   exposed read-only through its `view()`.  A function that produces bytes returns them, owned, by value
   (`dhcp_message::to_bytes()`, `dns_query::to_bytes()`), and never writes through a caller's `uint8_t *`.
 - **Reads and writes are bounds-checked by the type.**  Read with `byte_view`'s `operator[]`, `be16()`, `be32()`,
   `first()` and `subview()`, which give zeros or an empty view past the end.  Build with `byte_buffer`'s `append*()`,
   which cut off what doesn't fit, and patch with `put_be16()`, which only rewrites bytes already written.  No pointer
   arithmetic, no `memcpy` to a computed address.
+- **Compare bytes with `equal_bytes()`,** which stops at the first difference, so never for a secret or an authentication
+  tag: minimalcrypto's own types compare those with `==`.
 - **An invariant is a type.**  A value that must be valid (a normalized host name, a parsed address) is a class only a
   validating factory can make (`dns_name::parse()`), not a `const char *` with a precondition in a comment.
 - **Something that may be absent is a result, not a null pointer.**  Return `reference_result<Code, T>` for a

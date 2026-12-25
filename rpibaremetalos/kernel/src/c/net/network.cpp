@@ -20,14 +20,15 @@
 #include "task/wait_queue.h"
 
 #include <array>
+#include <bytes>
 #include <chacha20.h>
 
 namespace
 {
     using minimaltcpip::arp_cache;
     using minimaltcpip::attached_interface;
-    using minimaltcpip::byte_buffer;
-    using minimaltcpip::byte_view;
+    using minstd::byte_buffer;
+    using minstd::byte_view;
     using minimaltcpip::control_block_id;
     using minimaltcpip::interface_group;
     using minimaltcpip::ip_address;
@@ -448,7 +449,7 @@ namespace
     {
         const uint64_t serial = GetPlatformInfo().GetBoardSerialNumber();
         const minimaltcpip::mac_address mac = nic.address();
-        const minimalcrypto::byte_view address(mac.bytes());
+        const byte_view address = mac.bytes();
         minimalcrypto::chacha20_key::array_type key = {};
         minimalcrypto::chacha20_nonce::array_type nonce = {};
         stack_key::bytes_type secret = {};
@@ -460,10 +461,10 @@ namespace
 
         //  The address fills the block counter, then the nonce.
 
-        minimalcrypto::byte_region(nonce).put(address.subview(sizeof(uint32_t)));
+        minstd::byte_region(nonce).put(address.subview(sizeof(uint32_t)));
 
         minimalcrypto::chacha20(minimalcrypto::chacha20_key(key), minimalcrypto::chacha20_nonce(nonce), address.le32(0))
-            .apply(minimalcrypto::byte_region(secret));
+            .apply(minstd::byte_region(secret));
 
         return secret;
     }

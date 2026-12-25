@@ -24,8 +24,8 @@ namespace cli::commands
     {
         using minimaltcpip::arp_cache;
         using minimaltcpip::arp_packet;
-        using minimaltcpip::byte_buffer;
-        using minimaltcpip::byte_view;
+        using minstd::byte_buffer;
+        using minstd::byte_view;
         using minimaltcpip::dhcp_client;
         using minimaltcpip::dhcp_message;
         using minimaltcpip::dns_name;
@@ -869,7 +869,7 @@ namespace cli::commands
                 return;
             }
 
-            const minimaltcpip::byte_view received = (*reply)->view();
+            const minstd::byte_view received = (*reply)->view();
             minstd::fixed_string<TCP_SHOWN + 1> shown;
 
             for (size_t i = 0; (i < received.length()) && (i < TCP_SHOWN); i++)

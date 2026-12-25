@@ -115,7 +115,7 @@ public:
             return Result::PROTOCOL_ERROR;
         }
 
-        frame = minimaltcpip::ethernet_frame(minimaltcpip::byte_view(slot + PACKET_RING_FRAME_OFFSET, slot_length));
+        frame = minimaltcpip::ethernet_frame(minstd::byte_view(slot + PACKET_RING_FRAME_OFFSET, slot_length));
 
         rx_tail_++;
         __atomic_store_n(Index(PACKET_RING_RX_TAIL_OFFSET), rx_tail_, __ATOMIC_RELEASE);

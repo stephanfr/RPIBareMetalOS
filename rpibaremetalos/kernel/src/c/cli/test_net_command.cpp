@@ -25,8 +25,8 @@ namespace cli::commands
     {
         using minimaltcpip::address_claim;
         using minimaltcpip::arp_cache;
-        using minimaltcpip::byte_buffer;
-        using minimaltcpip::byte_view;
+        using minstd::byte_buffer;
+        using minstd::byte_view;
         using minimaltcpip::dhcp_client;
         using minimaltcpip::ethernet_frame;
         using minimaltcpip::ethernet_header;
@@ -769,7 +769,7 @@ namespace cli::commands
 
         bool Echoed(const TcpReplyResult &reply, byte_view request)
         {
-            return reply && ((*reply)->view() == request);
+            return reply && equal_bytes((*reply)->view(), request);
         }
 
         bool PeerCounters(Session &session, TestNicReply &reply)
@@ -1001,7 +1001,7 @@ namespace cli::commands
 
                 const UdpReplyResult reply = UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
 
-                if (!session.Check(reply && (reply->view() == datagram.view()), "a UDP echo didn't come back intact"))
+                if (!session.Check(reply && equal_bytes(reply->view(), datagram.view()), "a UDP echo didn't come back intact"))
                 {
                     session.context << minstd::format(buffer, "  udp echo {} of {} bytes: {}, {} bytes back\n", i, length, ToString(reply.result_code()),
                                                       reply ? reply->length() : 0);
@@ -1042,7 +1042,7 @@ namespace cli::commands
 
             const UdpReplyResult echoed = UdpExchange(PEER_ADDRESS, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
 
-            if (session.Check(echoed && (echoed->view() == datagram.view()) && (Count(Counter::IP_REASSEMBLED) == reassembled + 1),
+            if (session.Check(echoed && equal_bytes(echoed->view(), datagram.view()) && (Count(Counter::IP_REASSEMBLED) == reassembled + 1),
                               "a fragmented datagram didn't come back whole"))
             {
                 session.context << "  udp echo in two fragments, the last first: reassembled intact\n";
@@ -1668,7 +1668,7 @@ namespace cli::commands
 
                 const UdpReplyResult answer = UdpExchange(PEER6, minimaltcpip::udp_port(TEST_NIC_ECHO_PORT), datagram.view(), PING_TIMEOUT);
 
-                echoed += (answer && (answer->view() == datagram.view())) ? 1 : 0;
+                echoed += (answer && equal_bytes(answer->view(), datagram.view())) ? 1 : 0;
             }
 
             if (session.Check(echoed == 5, "a UDP echo over IPv6 didn't come back intact"))
