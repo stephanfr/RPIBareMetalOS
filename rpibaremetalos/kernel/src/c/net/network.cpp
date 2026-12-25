@@ -448,23 +448,22 @@ namespace
     {
         const uint64_t serial = GetPlatformInfo().GetBoardSerialNumber();
         const minimaltcpip::mac_address mac = nic.address();
-        minstd::array<uint8_t, 32> key = {};
-        minimaltcpip::chacha20_data data;
+        const minimalcrypto::byte_view address(mac.bytes());
+        minimalcrypto::chacha20_key::array_type key = {};
+        minimalcrypto::chacha20_nonce::array_type nonce = {};
+        stack_key::bytes_type secret = {};
 
         for (size_t i = 0; i < sizeof(serial); i++)
         {
             key[i] = static_cast<uint8_t>(serial >> (8 * i));
         }
 
-        data.append(mac.bytes());
+        //  The address fills the block counter, then the nonce.
 
-        const minimaltcpip::chacha20_output hash = minimaltcpip::chacha20_block(key, data);
-        stack_key::bytes_type secret;
+        minimalcrypto::byte_region(nonce).put(address.subview(sizeof(uint32_t)));
 
-        for (size_t i = 0; i < secret.size(); i++)
-        {
-            secret[i] = hash[i];
-        }
+        minimalcrypto::chacha20(minimalcrypto::chacha20_key(key), minimalcrypto::chacha20_nonce(nonce), address.le32(0))
+            .apply(minimalcrypto::byte_region(secret));
 
         return secret;
     }

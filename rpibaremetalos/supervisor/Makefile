@@ -48,7 +48,7 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) \
 CRYPTO_ROOT := ../crypto
 include $(CRYPTO_ROOT)/crypto.mk
 
-OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.c,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
 
 #  Auto-generated header dependency files (one .d per .o), same mechanism as the kernel:
 #  -MMD emits them, the -include at the bottom pulls them back in so editing a header
@@ -76,7 +76,7 @@ BIN := $(IMAGE_DIR)/supervisor.bin
 
 SUPERVISOR_LD_FLAGS := -nostdlib --no-warn-rwx-segments
 
-.PHONY: all clean echo
+.PHONY: all clean echo FORCE
 
 all: $(BIN)
 
@@ -96,17 +96,20 @@ $(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(KEYS_STAMP) $(foreach key,$(SIGNING_KE
 	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
 	mv $@.partial $@
 
-$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.c $(CRYPTO_ROOT)/crypto.mk | $(BUILD_DIRS)
-	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only $(CRYPTO_C_FLAGS) -fstack-usage -MMD -MP -g3 -c $< -o $@
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk | $(BUILD_DIRS)
+	$(CC) $(CRYPTO_INCLUDES) $(INCLUDE_DIRS) $(CPP_FLAGS) -mgeneral-regs-only $(CRYPTO_FLAGS) -fstack-usage -MMD -MP -g3 -c $< -o $@
 
 $(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c $(SIGNING_KEYS_HEADER) | $(BUILD_DIRS)
 	$(CC) $(STUB_INCLUDES) $(C_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -Og -c $< -o $@	#  EL3 doesn't save the kernel's FP/SIMD registers
 
+$(MINIMALCRYPTO_LIB): FORCE
+	$(BUILD_MINIMALCRYPTO)
+
 $(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/supervisor_config.h | $(BUILD_DIRS)
 	$(CPREPROCESSOR) -P -Iinclude -I../include $< -o $@
 
-$(ELF): $(OBJ) $(LINKER_SCRIPT) | $(BUILD_DIRS)
-	$(LD) $(SUPERVISOR_LD_FLAGS) -T $(LINKER_SCRIPT) -o $@ $(OBJ)
+$(ELF): $(OBJ) $(MINIMALCRYPTO_LIB) $(LINKER_SCRIPT) | $(BUILD_DIRS)
+	$(LD) $(SUPERVISOR_LD_FLAGS) -T $(LINKER_SCRIPT) -o $@ $(OBJ) $(MINIMALCRYPTO_LIB)
 
 $(BIN): $(ELF)
 	$(OBJCOPY) -O binary $< $@

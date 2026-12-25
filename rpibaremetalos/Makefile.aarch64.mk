@@ -124,14 +124,16 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsub
 CRYPTO_ROOT := crypto
 include $(CRYPTO_ROOT)/crypto.mk
 
-CRYPTO_OBJ := $(patsubst $(CRYPTO_ROOT)/src/%.c,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+CRYPTO_OBJ := $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
 OBJ += $(CRYPTO_OBJ)
 
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS)
-LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
-LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
+#  minimalcrypto first: minimaltcpip has a chacha20.h of its own.
+
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS)
+LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
+LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -140,7 +142,7 @@ LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimal
 #  and the kernel relinks only when an archive's timestamp actually moves.
 
 DEPS_ROOT := ../deps
-DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip
+DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip minimalcrypto
 DEP_LIBS := $(foreach lib,$(DEP_LIB_NAMES),$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
 
 LINKER_SCRIPT_TEMPLATE=kernel/link.template.ld
@@ -294,6 +296,10 @@ SUPERVISOR_ROOT    := supervisor
 SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image/supervisor.elf
 SUPERVISOR_BIN     := $(SUPERVISOR_ROOT)/image/supervisor.bin
 
+#  Built once here, so that these builds only find it up to date.
+
+supervisor hypervisor hypervisor-update-test hypervisor-audit-test: | $(DEPS_ROOT)/minimalcrypto/lib/aarch64/libminimalcrypto.a
+
 .PHONY: supervisor
 supervisor:
 	$(MAKE) -C $(SUPERVISOR_ROOT)
@@ -380,14 +386,14 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 		mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
 	fi
 
-$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.c $(CRYPTO_ROOT)/crypto.mk | checkdirs
-	$(CC) -I$(CRYPTO_ROOT)/include $(INCLUDE_DIRS) $(C_FLAGS) $(CRYPTO_C_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -c $< -o $@
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk | checkdirs
+	$(CC) $(CRYPTO_INCLUDES) $(INCLUDE_DIRS) $(CPP_FLAGS) $(CRYPTO_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -c $< -o $@
 
 #  EL2 and EL3 have no libc to call, and no .bss.
 
 .PHONY: check_crypto_self_contained
-check_crypto_self_contained: $(CRYPTO_OBJ)
-	@$(LD) -r $(CRYPTO_OBJ) -o $(BUILD_ROOT)/crypto/all.elf
+check_crypto_self_contained: $(CRYPTO_OBJ) $(DEPS_ROOT)/minimalcrypto/lib/aarch64/libminimalcrypto.a
+	@$(LD) -r $(CRYPTO_OBJ) $(MINIMALCRYPTO_LIB) -o $(BUILD_ROOT)/crypto/all.elf
 	@if $(OBJCOPY:objcopy=nm) $(BUILD_ROOT)/crypto/all.elf | grep -E ' [UbBdDC] '; then \
 	    echo "ERROR: the signature check calls a library or has writable data (above)"; exit 1; \
 	fi

@@ -6,7 +6,7 @@ Naming follows the layer a type lives in.  The libraries under `deps/` are stand
 shaped, so they use `snake_case`.  The OS under `rpibaremetalos/` uses CamelCase for its own
 domain types -- 167 CamelCase types to 7 snake_case, and all 50+ enums CamelCase.
 
-### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, fat32filesystem, minimaltcpip, baremetalbase)
+### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, minimalcrypto, fat32filesystem, minimaltcpip, baremetalbase)
 
 - **Primary type names** (classes, structs, enums, aliases) use lowercase `snake_case` (e.g., `block_header`, `lru_cache`, `binary_semaphore_array`).
 - **Type aliases** should be descriptive and follow the same convention, often ending in `_type` or `_allocator_type` when it clarifies intent (e.g., `cache_entry_type`, `map_entry_allocator_type`).
@@ -159,8 +159,9 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 - **`supervisor/`** -- EL3, the armstub.  It checks the signatures of `hypervisor.bin` and `kernel8.img` in memory and
   starts neither if one is bad: the green LED then blinks 2 for the hypervisor or 3 for the kernel, with no console
   output.  It trusts the keys it was built with, so copy all three files to a board together.
-- **`crypto/`** -- signature checking (SHA-512, Ed25519, the signed-image header) for EL1, EL2 and EL3, the tool that
-  signs images, and the committed test key.  C that calls nothing and uses no FP/SIMD, compiled by each component.
+- **`crypto/`** -- the signed-image header and its check for EL1, EL2 and EL3, the tool that signs images, and the
+  committed test key.  It calls only `deps/minimalcrypto`, uses no FP/SIMD and is compiled by each component.  Cryptographic
+  primitives come from that library: don't write one here.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),
   `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share).
 - **`include/`** -- only what components share: `uapi/` (the kernel/userland ABI), `hypervisor_config.h` and the

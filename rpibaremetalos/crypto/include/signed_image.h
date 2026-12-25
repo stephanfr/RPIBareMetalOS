@@ -27,11 +27,11 @@
 #define SIGNED_IMAGE_TYPE_KERNEL 2
 #define SIGNED_IMAGE_TYPE_DRIVER 3
 
+#define SIGNING_PUBLIC_KEY_SIZE 32 //  Ed25519
+
 #ifndef __ASSEMBLER__
 
 #include <stdint.h>
-
-#include "ed25519.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -52,7 +52,7 @@ extern "C"
     typedef struct SigningKey
     {
         uint8_t key_id;
-        uint8_t public_key[ED25519_PUBLIC_KEY_SIZE];
+        uint8_t public_key[SIGNING_PUBLIC_KEY_SIZE];
     } SigningKey;
 
     //  What a verifier accepts.  'minimum_version' retires images known to be bad: a signature doesn't expire.

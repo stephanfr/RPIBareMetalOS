@@ -7,22 +7,28 @@
 #include <chrono>
 #include <format>
 
+#include <ed25519.h>
+#include <sha2.h>
+
 #include "asm_globals.h"
 #include "devices/physical_timer.h"
-#include "ed25519.h"
-#include "sha512.h"
 
 namespace cli::commands
 {
     namespace signature_test
     {
+        using minimalcrypto::byte_view;
+        using minimalcrypto::ed25519_public_key;
+        using minimalcrypto::ed25519_signature;
+        using minimalcrypto::sha512;
+
         //  RFC 8032, section 7.1, "TEST SHA(abc)": the message is the SHA-512 of "abc".
 
-        constexpr uint8_t PUBLIC_KEY[ED25519_PUBLIC_KEY_SIZE] =
+        constexpr uint8_t PUBLIC_KEY[ed25519_public_key::SIZE] =
             {0xec, 0x17, 0x2b, 0x93, 0xad, 0x5e, 0x56, 0x3b, 0xf4, 0x93, 0x2c, 0x70, 0xe1, 0x24, 0x50, 0x34,
              0xc3, 0x54, 0x67, 0xef, 0x2e, 0xfd, 0x4d, 0x64, 0xeb, 0xf8, 0x19, 0x68, 0x34, 0x67, 0xe2, 0xbf};
 
-        constexpr uint8_t SIGNATURE[ED25519_SIGNATURE_SIZE] =
+        constexpr uint8_t SIGNATURE[ed25519_signature::SIZE] =
             {0xdc, 0x2a, 0x44, 0x59, 0xe7, 0x36, 0x96, 0x33, 0xa5, 0x2b, 0x1b, 0xf2, 0x77, 0x83, 0x9a, 0x00,
              0x20, 0x10, 0x09, 0xa3, 0xef, 0xbf, 0x3e, 0xcb, 0x69, 0xbe, 0xa2, 0x18, 0x6c, 0x26, 0xb5, 0x89,
              0x09, 0x35, 0x1f, 0xc9, 0xac, 0x90, 0xb3, 0xec, 0xfd, 0xfb, 0xc7, 0xc6, 0x64, 0x31, 0xe0, 0x30,
@@ -35,26 +41,21 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             constexpr uint8_t ABC[] = {'a', 'b', 'c'};
-            uint8_t message[SHA512_DIGEST_SIZE];
-            Sha512 hash;
-
-            Sha512Init(&hash);
-            Sha512Update(&hash, ABC, sizeof(ABC));
-            Sha512Final(&hash, message);
+            const ed25519_public_key public_key(PUBLIC_KEY);
+            const ed25519_signature signature(SIGNATURE);
+            const sha512::digest_type message = sha512().update(ABC).finish();
 
             uint32_t accepted = 0;
             const auto start = PhysicalTimer::Now();
 
             for (uint32_t i = 0; i < TIMED_VERIFIES; i++)
             {
-                accepted += Ed25519Verify(SIGNATURE, PUBLIC_KEY, message, sizeof(message));
+                accepted += minimalcrypto::verify(public_key, message, signature) ? 1 : 0;
             }
 
             const int64_t each_us = minstd::chrono::duration_cast<minstd::chrono::microseconds>(PhysicalTimer::Now() - start).count() / TIMED_VERIFIES;
 
-            message[0] ^= 1;
-
-            const bool forged = Ed25519Verify(SIGNATURE, PUBLIC_KEY, message, sizeof(message)) != 0;
+            const bool forged = minimalcrypto::verify(public_key, sha512().update(byte_view(ABC).first(2)).finish(), signature);
 
             context << minstd::format(buffer, "  Ed25519: {} of {} valid signatures accepted, {} us each; a changed message {}\n", accepted, TIMED_VERIFIES,
                                       each_us, forged ? "ACCEPTED" : "refused");
@@ -67,14 +68,9 @@ namespace cli::commands
         void ReportHashSpeed(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            uint8_t digest[SHA512_DIGEST_SIZE];
-            Sha512 hash;
-
             const auto start = PhysicalTimer::Now();
 
-            Sha512Init(&hash);
-            Sha512Update(&hash, reinterpret_cast<const uint8_t *>(&__start), TIMED_HASH_BYTES);
-            Sha512Final(&hash, digest);
+            (void)sha512().update(byte_view(reinterpret_cast<const uint8_t *>(&__start), TIMED_HASH_BYTES)).finish();
 
             const int64_t elapsed_us = minstd::chrono::duration_cast<minstd::chrono::microseconds>(PhysicalTimer::Now() - start).count();
 

@@ -36,6 +36,7 @@ written in C++20 / C17 / AArch64 assembly. It is cross-compiled from a Linux x86
 │   ├── minimalclib/                ← minimal C runtime library (no OS dependencies)
 │   ├── minimalstdio/               ← minimal stdio (printf, etc.)
 │   ├── minimalstdlib/              ← minimal C++ stdlib (containers, etc.)
+│   ├── minimalcrypto/              ← cryptography (SHA-2, Ed25519, X25519, ChaCha20, Poly1305); EL1, EL2 and EL3
 │   ├── fat32filesystem/            ← FAT32 filesystem driver
 │   ├── minimaltcpip/               ← TCP/IP stack (ARP, IPv4, IPv6, ICMP, UDP, TCP, DHCP, DHCPv6, DNS)
 │   └── baremetalbase/              ← base hardware abstraction

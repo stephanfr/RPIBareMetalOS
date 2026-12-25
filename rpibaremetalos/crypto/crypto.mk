@@ -4,18 +4,29 @@
 
 #
 #  Signature checking for the kernel, the hypervisor and the supervisor.  Each compiles the sources itself, after setting
-#      CRYPTO_ROOT to this directory, with CRYPTO_C_FLAGS after its own C flags: at EL2 and EL3 this code may use no
-#      FP/SIMD and call no library.
+#      CRYPTO_ROOT to this directory, with CRYPTO_INCLUDES first and CRYPTO_FLAGS after its own C++ flags, and links
+#      MINIMALCRYPTO_LIB: at EL2 and EL3 this code may use no FP/SIMD and call no other library.
 #
 #  A build trusts SIGNING_KEYS, public keys as 'id:file' each, and signs its images with SIGNING_KEY under
 #      SIGNING_KEY_ID.  Both default to the committed test key, for which anyone can sign: the hypervisor's banner says so.
 #      A release sets all three, with absolute paths, and RELEASE=1, which refuses the test key.
 #
 
-CRYPTO_SRC := $(wildcard $(CRYPTO_ROOT)/src/*.c)
+CRYPTO_SRC := $(wildcard $(CRYPTO_ROOT)/src/*.cpp)
 CRYPTO_HEADERS := $(wildcard $(CRYPTO_ROOT)/include/*.h)
 
-CRYPTO_C_FLAGS := -O2 -fno-builtin -fno-tree-loop-distribute-patterns
+CRYPTO_FLAGS := -O2 -fno-builtin -fno-tree-loop-distribute-patterns
+
+CRYPTO_DEPS_ROOT := $(CRYPTO_ROOT)/../../deps
+MINIMALCRYPTO_DIR := $(CRYPTO_DEPS_ROOT)/minimalcrypto
+MINIMALCRYPTO_LIB := $(MINIMALCRYPTO_DIR)/lib/aarch64/libminimalcrypto.a
+
+CRYPTO_INCLUDES := -I$(CRYPTO_ROOT)/include $(foreach lib,minimalcrypto minimalstdlib minimalclib,-I$(CRYPTO_DEPS_ROOT)/$(lib)/include)
+
+#  For the builds that can run on their own.  Only the archive: the library's checks, which the kernel's build runs, write
+#      files that two builds at once would share.
+
+BUILD_MINIMALCRYPTO = $(MAKE) -C $(MINIMALCRYPTO_DIR) lib/aarch64/libminimalcrypto.a
 
 SIGNING_TOOL := $(CRYPTO_ROOT)/tools/signing_tool.py
 TEST_SIGNING_KEY := $(CRYPTO_ROOT)/keys/test_signing_key.pem

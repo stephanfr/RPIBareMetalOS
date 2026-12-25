@@ -31,7 +31,7 @@ OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) \
 CRYPTO_ROOT := ../crypto
 include $(CRYPTO_ROOT)/crypto.mk
 
-OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.c,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
 
 DEPS := $(OBJ:.o=.d)
 
@@ -77,7 +77,7 @@ NM := $(GCC_AARCH64_BARE_METAL_TOOLS_PATH)aarch64-none-elf-nm
 
 HYPERVISOR_LD_FLAGS := -nostdlib --no-warn-rwx-segments
 
-.PHONY: all clean echo check_self_contained
+.PHONY: all clean echo check_self_contained FORCE
 
 all: $(BIN) $(UPDATE_TEST_IMAGES) check_self_contained
 
@@ -91,17 +91,20 @@ $(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(FLAGS_STAMP) $(foreach key,$(SIGNING_K
 	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
 	mv $@.partial $@
 
-$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.c $(CRYPTO_ROOT)/crypto.mk $(FLAGS_STAMP) | $(BUILD_DIRS)
-	$(CC) $(HYP_INCLUDES) $(HYP_C_FLAGS) $(CRYPTO_C_FLAGS) -fstack-usage -MMD -MP -g3 -c $< -o $@
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk $(FLAGS_STAMP) | $(BUILD_DIRS)
+	$(CC) $(CRYPTO_INCLUDES) $(INCLUDE_DIRS) $(CPP_FLAGS) -mgeneral-regs-only $(CRYPTO_FLAGS) -fstack-usage -MMD -MP -g3 -c $< -o $@
 
 $(BUILD_ROOT)/c/%.o: $(SRC_ROOT)/c/%.c $(FLAGS_STAMP) $(SIGNING_KEYS_HEADER) | $(BUILD_DIRS)
 	$(CC) $(HYP_INCLUDES) $(HYP_C_FLAGS) $(HYP_DEFINES) -fstack-usage -MMD -MP -g3 -c $< -o $@
 
+$(MINIMALCRYPTO_LIB): FORCE
+	$(BUILD_MINIMALCRYPTO)
+
 $(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) ../include/hypervisor_config.h $(FLAGS_STAMP) | $(BUILD_DIRS)
 	$(CPREPROCESSOR) -P -Iinclude -I../include $(HYP_DEFINES) $< -o $@
 
-$(ELF): $(OBJ) $(LINKER_SCRIPT) | $(BUILD_DIRS)
-	$(LD) $(HYPERVISOR_LD_FLAGS) -T $(LINKER_SCRIPT) -o $@ $(OBJ)
+$(ELF): $(OBJ) $(MINIMALCRYPTO_LIB) $(LINKER_SCRIPT) | $(BUILD_DIRS)
+	$(LD) $(HYPERVISOR_LD_FLAGS) -T $(LINKER_SCRIPT) -o $@ $(OBJ) $(MINIMALCRYPTO_LIB)
 
 $(UNSIGNED_BIN): $(ELF)
 	$(OBJCOPY) -O binary $< $@
