@@ -24,6 +24,7 @@
 #include "nvram.h"
 #include "scan.h"
 #include "sdio.h"
+#include "start_information.h"
 #include "system_calls.h"
 #include "user_string.h"
 #include "wifi.h"
@@ -1061,8 +1062,10 @@ static void TakeInterruptSnapshot(InterruptSnapshot *snapshot)
     snapshot->card_interrupts = (uint32_t)enable | ((uint32_t)pending << 8);
 }
 
-extern "C" int main(unsigned long arg)
+extern "C" int main(const StartInformation *start)
 {
+    const uint64_t arg = start->argument_;
+
     uint32_t device;
     uint32_t channel;
     uint64_t registers;

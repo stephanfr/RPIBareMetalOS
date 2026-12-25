@@ -10,8 +10,9 @@
 //
 //  Image, devices, heap and stack live inside a 64GB window, L1 slots 256..319; with demand paging untouched VA costs
 //      nothing, so it is sized generously, and it can grow to 256GB (slot 511) without change.  Low to high: the
-//      image is fixed (the flat binary links there, see user/user.template.ld); a driver's devices are mapped above
-//      it, in the device windows, and its channels' memory above those; the heap grows up to the guard;
+//      image is fixed (the flat binary links there, see user/user.template.ld); above it is the page of start
+//      information (start_information.h); a driver's devices are mapped above that, in the device windows, and its
+//      channels' memory above those; the heap grows up to the guard;
 //      the guard is never mapped, so a wild pointer faults instead of clobbering; the stack grows down from the
 //      top of the window.
 //
@@ -24,7 +25,8 @@
 #define S_USER_SPACE_BASE      0x0000004000000000                               /* 256GB, L1 index 256 */
 #define S_USER_SPACE_SIZE      0x0000001000000000                               /* 64GB window */
 #define S_USER_IMAGE_OFFSET    0x00400000                                       /* 4MB: user.ld links here */
-#define S_USER_DEVICE_OFFSET   0x0C000000                                       /* 192MB: the image ends below it */
+#define S_USER_START_OFFSET    0x0BE00000                                       /* 190MB: the image ends below it */
+#define S_USER_DEVICE_OFFSET   0x0C000000                                       /* 192MB */
 #define S_USER_DEVICE_SIZE     0x02000000                                       /* 32MB of device windows */
 #define S_USER_DEVICE_SLOT     0x00100000                                       /* 1MB per device, at its id's slot */
 #define S_USER_CHANNEL_OFFSET  0x0E000000                                       /* 224MB: above the device windows */
@@ -36,6 +38,7 @@
 
 #define S_USER_SPACE_TOP       (S_USER_SPACE_BASE + S_USER_SPACE_SIZE)
 #define S_USER_IMAGE_BASE      (S_USER_SPACE_BASE + S_USER_IMAGE_OFFSET)        /* header+text RO+X, then .stats, data+bss RW+XN */
+#define S_USER_START_BASE      (S_USER_SPACE_BASE + S_USER_START_OFFSET)        /* start information, one page, RO+XN */
 #define S_USER_DEVICE_BASE     (S_USER_SPACE_BASE + S_USER_DEVICE_OFFSET)       /* sc_DeviceOpen maps devices here */
 #define S_USER_DEVICE_TOP      (S_USER_DEVICE_BASE + S_USER_DEVICE_SIZE)
 #define S_USER_CHANNEL_BASE    (S_USER_SPACE_BASE + S_USER_CHANNEL_OFFSET)      /* sc_ChannelOpen maps channel memory here */

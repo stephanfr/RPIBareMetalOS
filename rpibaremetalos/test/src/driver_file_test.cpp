@@ -92,7 +92,7 @@ namespace
         const DriverFileResult opened = OpenDriverFile(byte_view(file), expected, KEYS);
 
         CheckCode(DriverFileResultCodes::SUCCESS, CodeOf(opened));
-        CHECK_EQUAL(1u, opened->version_);
+        CHECK_EQUAL(byte_view(file).le32(DRIVER_FILE_RECORD_OFFSET + offsetof(DriverRecord, version_)), opened->version_);
         CHECK_EQUAL(CapabilityFor(UserDeviceId::SD_CARD), opened->grants_.devices_);
         CHECK_EQUAL(CapabilityFor(ChannelId::SD_CARD), opened->grants_.channels_.serves_);
         CHECK_EQUAL(NO_CHANNEL_CAPABILITIES, opened->grants_.channels_.calls_);
@@ -127,7 +127,7 @@ namespace
         CheckOpen(DriverFileResultCodes::NOT_SIGNED, sizeof(file) - 1);
         CheckOpen(DriverFileResultCodes::NOT_SIGNED, 0);
 
-        expected.minimum_version_ = 2;
+        expected.minimum_version_ = OpenDriverFile(byte_view(file), expected, KEYS)->version_ + 1;
         CheckOpen(DriverFileResultCodes::TOO_OLD);
     }
 

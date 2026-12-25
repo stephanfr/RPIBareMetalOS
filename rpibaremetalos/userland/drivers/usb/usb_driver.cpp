@@ -6,6 +6,7 @@
 //      controller and declared the channel's data area as its DMA window before starting this driver.
 
 #include "dwc2_host.h"
+#include "start_information.h"
 #include "system_calls.h"
 #include "usb.h"
 #include "usb_bus.h"
@@ -191,8 +192,10 @@ namespace
     }
 } // namespace
 
-extern "C" int main(unsigned long arg)
+extern "C" int main(const StartInformation *start)
 {
+    const uint64_t arg = start->argument_;
+
     uint32_t device;
     uint32_t channel;
     uint64_t registers;

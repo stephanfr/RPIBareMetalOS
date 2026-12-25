@@ -180,7 +180,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 `sdhci_clock_test.cpp` do.
 
 - **Driver logic is C++, protocol code may stay C.**  C++ at EL0 has no exceptions, RTTI, heap or libstdc++
-  (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C
+  (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, takes the
+  `StartInformation` page (`include/uapi/start_information.h`), and `crt0.S` runs global constructors before it.  A C
   header called from C++ carries `extern "C"` guards.
 - **Hardware differences are subclasses, chosen once.**  The kernel names the controller in the driver's argument;
   a factory (`SdhciHost::Create`) turns it into the controller's object, and nothing after asks which it is.  A

@@ -6,6 +6,7 @@
 //      enabled the device at boot to seed its own generators, so normally there is nothing to set up.
 
 #include "hw_rng.h"
+#include "start_information.h"
 #include "system_calls.h"
 
 #define BCM2835_RNG_CTRL            0x00
@@ -99,9 +100,9 @@ static int ReadWord(const Rng *rng, uint32_t *word)
     return 0;
 }
 
-int main(unsigned long arg)
+int main(const StartInformation *start)
 {
-    (void)arg;
+    (void)start;
 
     Rng rng;
     uint32_t channel;

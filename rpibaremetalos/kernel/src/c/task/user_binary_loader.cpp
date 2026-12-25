@@ -254,7 +254,7 @@ namespace task
             const uint64_t data_size = header->data_size_;
             const uint64_t bss_size = header->bss_size_;
             const uint64_t data_span = RoundUpToPage(data_size + bss_size);
-            const uint64_t image_span = layout.device_base - layout.image_base;
+            const uint64_t image_span = layout.start_base - layout.image_base;
 
             //  Each size is bounded on its own before any sum, so the sums cannot wrap.
 

@@ -5,11 +5,10 @@
 //  The EL0 side of the address-space tests.  Built as a fixed-address flat binary linked
 //      at S_USER_IMAGE_BASE (see user/user.template.ld) and loaded by LoadUserBinary().
 //
-//  main() receives ONE unsigned long in x0 -- there is no argv/envp yet -- so the case
-//      number and its payload are packed into it:
+//  The case number and its payload are packed into the start information's one argument:
 //
-//      case    = arg & 0xFF
-//      payload = arg >> 8
+//      case    = argument & 0xFF
+//      payload = argument >> 8
 //
 //  Cases:
 //
@@ -41,10 +40,13 @@
 //                                                         -> permission fault (UXN)
 //      23 -> a client of the test-echo channel, which a case 19 process serves; payload holds CASE_23_* flags.  Reports
 //                0x2300 + its failure count as case 18 does
-
+//      24 -> checks its start information; the public statistic holds the first bytes of its random numbers.  Reports
+//                0x2400 + its failure count as case 18 does (a service)
+//      25 -> write the start information       -> permission fault (RO)
 
 #include <stdint.h>
 
+#include "start_information.h"
 #include "system_calls.h"
 #include "user_address_space.h"
 
@@ -128,6 +130,7 @@ static int WaitForTheKernel(const char *timeout_message)
 
 //  Cases 18 and 19: sets the gauge to 'report', then waits up to 10 s for the kernel to set it to 2.
 
+#define CASE_24_REPORT          0x2400LL
 #define CASE_18_REPORT          0x1800LL
 #define CASE_18_EXPECT_DENIED   0x1             /* forked without the capability */
 #define CASE_18_EXPECT_BUSY     0x2             /* forked while another process owns the timer */
@@ -950,10 +953,49 @@ static long long TestFPRegisters(uint64_t seed)
     return (failures < CASE_20_MAX_FAILURES) ? failures : CASE_20_MAX_FAILURES;
 }
 
-int main(unsigned long arg)
+//  payload: the board type to expect.
+
+static int TestStartInformation(const StartInformation *start, uint32_t board_type)
 {
-    const unsigned long test_case = arg & 0xFF;
-    const unsigned long payload = arg >> 8;
+    uint64_t first = 0;
+    uint8_t all = 0;
+    int failures = 0;
+
+    for (int i = 0; i < START_RANDOM_SIZE; i++)
+    {
+        all |= start->random_[i];
+        first = (i < 8) ? ((first << 8) | start->random_[i]) : first;
+    }
+
+    failures += Check((uint64_t)start == S_USER_START_BASE, "case 24: FAIL the page is elsewhere\n");
+    failures += Check(start->size_ == sizeof(StartInformation), "case 24: FAIL wrong size\n");
+    failures += Check(start->abi_version_ == USER_ABI_VERSION, "case 24: FAIL wrong ABI version\n");
+    failures += Check(start->board_type_ == board_type, "case 24: FAIL wrong board type\n");
+    failures += Check(all != 0, "case 24: FAIL no random numbers\n");
+    failures += Check(start->heap_limit_ == S_USER_HEAP_TOP - S_USER_HEAP_BASE, "case 24: FAIL wrong heap limit\n");
+    failures += Check(start->stack_limit_ == S_USER_STACK_SIZE, "case 24: FAIL wrong stack limit\n");
+
+    //  The kernel fills in no more than it says, and leaves nothing of what the page held before.
+
+    const uint8_t *page = (const uint8_t *)start;
+    uint8_t rest = 0;
+
+    for (uint32_t i = start->size_; i < 4096; i++)
+    {
+        rest |= page[i];
+    }
+
+    failures += Check(rest == 0, "case 24: FAIL the rest of the page isn't zero\n");
+
+    UserGaugeSet(&hello_public, (long long)first);
+
+    return failures;
+}
+
+int main(const StartInformation *start)
+{
+    const unsigned long test_case = start->argument_ & 0xFF;
+    const unsigned long payload = start->argument_ >> 8;
 
     switch (test_case)
     {
@@ -1419,6 +1461,23 @@ int main(unsigned long arg)
 
             sc_Write(failures == 0 ? "case 23: channel client OK\n" : "case 23: channel client WRONG\n");
             ReportToTheKernel(CASE_23_REPORT + failures);
+            break;
+        }
+
+        case 24:
+        {
+            const int failures = TestStartInformation(start, (uint32_t)payload);
+
+            sc_Write(failures == 0 ? "case 24: start information OK\n" : "case 24: start information WRONG\n");
+            ReportToTheKernel(CASE_24_REPORT + failures);
+            break;
+        }
+
+        case 25:
+        {
+            sc_Write("case 25: writing the start information\n");
+            *(volatile uint64_t *)&start->argument_ = 0;
+            sc_Write("case 25: NOT KILLED\n");
             break;
         }
 

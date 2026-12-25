@@ -37,6 +37,7 @@
 
 #include "platform/mmu_manager.h"
 
+#include "services/secure_random.h"
 #include "services/uuid.h"
 #include "services/stats_db/stats_db.h"
 
@@ -212,6 +213,8 @@ void InitializePlatform()
                                                       serial ^ 0x6A09E667F3BCC908ULL));
     }
 
+    SeedSecureRandom(*hw_rng);
+
     //  Seed UUID generation before entities/tasks are created on additional cores.
 
     UUID::SeedRNG(88172645463325252ULL);
@@ -289,6 +292,11 @@ void InitializePlatform()
         GetOSEntityRegistry().AddEntity(tee);
 
         SetStandardStreams(tee_ptr, &serial_console);
+    }
+
+    if (!hardware_rng_present)
+    {
+        printf("WARNING: no hardware random number generator: random numbers, keys included, can be guessed\n");
     }
 
     ReportConsoleSetting(console_setting, console_lookup.Failed() ? 0 : console_lookup->LineSpeed());

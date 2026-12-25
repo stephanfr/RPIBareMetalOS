@@ -10,7 +10,7 @@
 #include "heaps.h"
 #include "net/ring_network_interface.h"
 #include "platform/platform_info.h"
-#include "platform/platform_sw_rngs.h"
+#include "services/secure_random.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
 #include "task/io_doorbell.h"
@@ -477,19 +477,11 @@ minimaltcpip::stack_time StackNow()
 
 bool InitializeNetwork()
 {
-    //  From the kernel's general generator, which isn't a secure source.  A secure one would change only this.
+    stack_key::bytes_type random;
 
-    byte_buffer<stack_key::LENGTH> random;
+    SecureRandom(minstd::byte_region(random));
 
-    while (random.remaining() > 0)
-    {
-        const uint64_t number = GetGeneralRNG()();
-
-        random.append_be32(static_cast<uint32_t>(number >> 32));
-        random.append_be32(static_cast<uint32_t>(number));
-    }
-
-    const stack_key::parse_result key = stack_key::from_bytes(random.view());
+    const stack_key::parse_result key = stack_key::from_bytes(byte_view(random));
 
     if (!key)
     {

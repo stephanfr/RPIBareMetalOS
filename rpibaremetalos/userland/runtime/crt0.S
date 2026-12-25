@@ -15,7 +15,7 @@
     .section .text.start, "ax"
     .globl  _start
 _start:
-    mov     x19, x0                     //  main's argument, kept across the C++ constructors
+    mov     x19, x0                     //  the start information, kept across the C++ constructors
     adrp    x20, __init_array_start
     add     x20, x20, :lo12:__init_array_start
     adrp    x21, __init_array_end

@@ -10,6 +10,7 @@
 //      killed mid-burst, and its handling of a hostile one.
 
 #include "packet_ring.h"
+#include "start_information.h"
 #include "system_calls.h"
 
 #define POLL_US             1000        /* while generating, or while a TCP timer runs */
@@ -2518,9 +2519,9 @@ static void Serve(TestNic *nic)
     sc_ChannelReply(nic->channel, sizeof(reply), 0);
 }
 
-int main(unsigned long arg)
+int main(const StartInformation *start)
 {
-    (void)arg;
+    (void)start;
 
     //  Static: GCC 13 zero-fills a stack struct this size with 16-byte stores at an 8-byte-aligned address, which
     //      fault under strict alignment.

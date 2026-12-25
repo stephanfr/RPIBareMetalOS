@@ -1705,6 +1705,100 @@ namespace cli::commands
 
             return true;
         }
+
+        //  Case 24 -- each process checks its own start information; two of them must have been given different random
+        //      numbers, whose first bytes each puts in its public statistic.
+
+        bool RunStartInformationCase(CLISessionContext &context, int64_t &random)
+        {
+            constexpr int64_t REPORT = 0x2400;
+            constexpr int64_t REPORT_END = REPORT + 0x100;
+            constexpr int64_t GO = 2;
+            constexpr uint32_t POLL_MS = 50;
+            constexpr uint32_t MAX_POLLS = 200;                 //  10 s
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
+            minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name("start information");
+
+            const uint64_t board_type = static_cast<uint64_t>(GetPlatformInfo().GetBoardType());
+            auto forked = context.task_manager_.ForkServiceTask(binary, 24 | (board_type << 8), task::TaskDefinition{task_name});
+
+            if (forked.Failed())
+            {
+                context << minstd::format(buffer, "FAIL: ForkServiceTask(start information) -- {}\n", task::ErrorMessage(forked.ResultCode()));
+                return false;
+            }
+
+            uint32_t process_id = 0;
+
+            if (auto task = context.task_manager_.FindTask(forked.Value()))
+            {
+                process_id = static_cast<task::TaskImpl &>(*task).ProcessId();
+            }
+
+            system_stats::SystemStatisticsDB &db = system_stats::GetSystemStatisticsDB();
+            int64_t report = 0;
+
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && (report == 0); poll++)
+            {
+                const auto gauge = system_stats::FindUserStatistic(db, process_id, "hello", "gauge");
+                const auto numbers = system_stats::FindUserStatistic(db, process_id, "hello", "public");
+
+                if (gauge.Successful() && numbers.Successful())
+                {
+                    const auto value = gauge->Get();
+                    const auto number = numbers->Get();
+
+                    if (value.Successful() && number.Successful() && (*value >= REPORT) && (*value < REPORT_END))
+                    {
+                        report = *value;
+                        random = *number;
+                        gauge->Visit([](const system_stats::UserStatistic &stat) { stat.SetValue(GO); });
+                    }
+                }
+
+                if (report == 0)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            if (auto task = context.task_manager_.FindTask(forked.Value()))
+            {
+                task->Join();
+            }
+
+            if (report != REPORT)
+            {
+                context << minstd::format(buffer, "FAIL: start information -- {}, {} failure(s)\n", (report == 0) ? "no report" : "reported",
+                                          (report == 0) ? 0 : report - REPORT);
+                return false;
+            }
+
+            return true;
+        }
+
+        bool CheckStartInformation(CLISessionContext &context)
+        {
+            int64_t first = 0;
+            int64_t second = 0;
+
+            if (!RunStartInformationCase(context, first) || !RunStartInformationCase(context, second))
+            {
+                return false;
+            }
+
+            if (first == second)
+            {
+                context << "FAIL: two processes were given the same random numbers\n";
+                return false;
+            }
+
+            context << "  start information: each process got its own random numbers\n";
+
+            return true;
+        }
     }
 
     //  Harmless at EL0 if EL0 could run it, so the case that calls it is killed only by the kernel map.
@@ -1735,6 +1829,7 @@ namespace cli::commands
             {"case 14 (not a service)",   14, "its statistics are private data, never registered"},
             {"case 21 (clone)",           21, "refused -- only the kernel may clone a task"},
             {"case 22 (kernel code)",     22 | (KernelVirtualAddressToPhysical((uint64_t)&OnlyReturns) << 8), "KILLED -- permission fault executing kernel code"},
+            {"case 25 (write start page)", 25, "KILLED -- permission fault writing the read-only start information"},
         };
 
         uint32_t failures = 0;
@@ -1786,6 +1881,13 @@ namespace cli::commands
         context << "-- case 12 (user statistics)\n";
 
         if (!CheckUserStatistics(context))
+        {
+            failures++;
+        }
+
+        context << "-- case 24 (start information, x2)\n";
+
+        if (!CheckStartInformation(context))
         {
             failures++;
         }

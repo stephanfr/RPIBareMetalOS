@@ -17,12 +17,10 @@
 
 #include <stdint.h>
 
+#include "start_information.h"
+
 #define DRIVER_RECORD_MAGIC         0x56524452  /* "RDRV" */
 #define DRIVER_NAME_LENGTH          32          /* including the terminating NUL, as channel and device names are */
-
-//  Raised when a driver built for the old value would no longer run.
-
-#define USER_ABI_VERSION            1
 
 #define DRIVER_FILE_RECORD_OFFSET   0x80        /* SIGNED_IMAGE_HEADER_SIZE */
 #define DRIVER_FILE_IMAGE_OFFSET    0x1000

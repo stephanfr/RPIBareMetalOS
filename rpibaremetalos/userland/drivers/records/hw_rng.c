@@ -8,7 +8,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 1,
+    .version_ = 2,
     .name_ = "hw-rng",
     .devices_ = {DEVICE_NAME_BCM2835_RNG, DEVICE_NAME_IPROC_RNG200},
     .serves_ = {CHANNEL_NAME_HW_RNG},

@@ -437,7 +437,7 @@ namespace task
 
         AddressSpace *address_space_ = nullptr;                 //  USER_TASK or SERVICE_TASK only; null = empty TTBR0
         minstd::fixed_string<128> binary_path_;                 //  set by ForkUserTask, read by MoveToUserSpace
-        unsigned long user_arg_ = 0;                            //  the single argument a user task receives in x0
+        unsigned long user_arg_ = 0;                            //  what a user task finds in its start information
         uint64_t user_heap_break_ = USER_HEAP_BASE;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0

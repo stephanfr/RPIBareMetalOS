@@ -12,6 +12,7 @@
 //  It never writes to the console itself: its own output would wait on itself.
 
 #include "console.h"
+#include "start_information.h"
 #include "system_calls.h"
 
 #define PL011_DR                0x00
@@ -133,9 +134,9 @@ static void TransmitOutput(Console *console)
     SetTransmitInterrupt(console, console->tail != head);
 }
 
-int main(unsigned long arg)
+int main(const StartInformation *start)
 {
-    (void)arg;
+    (void)start;
 
     Console console = {0};
     uint32_t device;

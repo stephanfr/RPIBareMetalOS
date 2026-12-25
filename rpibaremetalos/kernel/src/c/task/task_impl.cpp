@@ -7,6 +7,7 @@
 #include "task/task_impl.h"
 #include "task/task_manager_impl.h"
 
+#include "task/start_information.h"
 #include "task/user_binary_loader.h"
 
 #include "devices/log.h"
@@ -245,8 +246,15 @@ namespace task
             return entry.ResultCode();
         }
 
+        const TaskResultCodes start_information = MapStartInformation(*address_space_, arg);
+
+        if (start_information != Result::SUCCESS)
+        {
+            return start_information;
+        }
+
         regs.pc = (void *)entry.Value();
-        regs.regs[0] = arg;
+        regs.regs[0] = USER_START_BASE;
         regs.pstate = PSR_MODE_EL0t;
 
         //  USER stack: nothing is mapped.  SP starts at USER_STACK_TOP and the first push

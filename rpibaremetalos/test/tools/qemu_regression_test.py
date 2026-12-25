@@ -662,6 +662,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # and none of them is registered, so the system calls do not find them.
         check('test usertask', output, 'case 14: statistics private to an ordinary process')
 
+        # Cases 24 and 25: a process's start information is right, read-only and has random numbers of its own.
+        check('test usertask', output, 'case 24: start information OK', 'start information: each process got its own random numbers')
+
         if 'case 14: FAIL' in output:
             print('\nFAIL [test usertask]: case 14 reported a failure')
             failures += 1
@@ -716,10 +719,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('test mutex', timeout=60)
         check('test mutex', output, 'PASS: mutex test')
 
-        # list statistics — the kernel counts every user task a fault killed: the eight test usertask cases
+        # list statistics — the kernel counts every user task a fault killed: the nine test usertask cases
         # above, the case 16 task each of the two test stage2 runs kills, and the three crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 8 + 2 + 3
+        expected_user_faults = 9 + 2 + 3
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 

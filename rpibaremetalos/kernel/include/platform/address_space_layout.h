@@ -43,6 +43,7 @@ constexpr uint64_t USER_SPACE_L1_INDEX_END   = (USER_SPACE_TOP - 1) >> 30;      
 //      the stack grows DOWN from stack_top.
 
 constexpr uint64_t USER_IMAGE_BASE   = S_USER_IMAGE_BASE;                                                           //  +4MB    header+text RO+X, then data+bss RW+XN
+constexpr uint64_t USER_START_BASE   = S_USER_START_BASE;                                                           //  +190MB  start information, one page, RO+XN
 constexpr uint64_t USER_DEVICE_BASE  = S_USER_DEVICE_BASE;                                                          //  +192MB  device windows, Device-nGnRE
 constexpr uint64_t USER_DEVICE_TOP   = S_USER_DEVICE_TOP;
 constexpr uint64_t USER_DEVICE_SLOT  = S_USER_DEVICE_SLOT;
@@ -55,7 +56,8 @@ constexpr uint64_t USER_STACK_BOTTOM = S_USER_STACK_BOTTOM;                     
 constexpr uint64_t USER_GUARD_BOTTOM = S_USER_GUARD_BOTTOM;                                                         //  [guard_bottom, stack_bottom) unmapped
 constexpr uint64_t USER_HEAP_TOP     = S_USER_HEAP_TOP;                                                             //  exclusive heap ceiling
 
-static_assert(USER_IMAGE_BASE < USER_DEVICE_BASE,      "image must sit below the device windows");
+static_assert(USER_IMAGE_BASE < USER_START_BASE,       "image must sit below the start information");
+static_assert(USER_START_BASE + BYTES_4K <= USER_DEVICE_BASE, "start information must sit below the device windows");
 static_assert(USER_DEVICE_TOP <= USER_CHANNEL_BASE,    "device windows must sit below the channel memory");
 static_assert(USER_CHANNEL_TOP <= USER_HEAP_BASE,      "channel memory must sit below the heap");
 static_assert((USER_CHANNEL_BASE % USER_CHANNEL_SLOT) == 0, "channel slots must be slot-aligned");

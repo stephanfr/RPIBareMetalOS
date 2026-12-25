@@ -10,6 +10,7 @@
 #include "sd_card.h"
 #include "sd_host.h"
 #include "sdhci.h"
+#include "start_information.h"
 #include "system_calls.h"
 
 namespace
@@ -595,8 +596,10 @@ namespace
     }
 } // namespace
 
-extern "C" int main(unsigned long arg)
+extern "C" int main(const StartInformation *start)
 {
+    const uint64_t arg = start->argument_;
+
     uint32_t device;
     uint32_t channel;
     uint64_t page;
