@@ -364,8 +364,11 @@ EL1_SynchronousException:
 	and		x24, x24, #0x3F										//	Isolate the exception class - there is another field in the register if FEAT_LS64 is implemented
 	cmp		x24, #ESR_ELx_EC_SVC64								//	If the exception is from SVC in 64-bit state, then
 	b.eq	EL1_SyscallDispatcher								//		branch to the syscall dispatcher
-	cmp		x24, #ESR_ELx_EC_DABT_CUR						//	Check for Data Abort at EL1 (MMIO probe fault)
+	cmp		x24, #ESR_ELx_EC_DABT_CUR						//	Check for an abort at EL1 (probe fault)
+	b.eq	EL1_ProbeFault
+	cmp		x24, #ESR_ELx_EC_IABT_CUR
 	b.ne	EL1_SynchronousFault
+EL1_ProbeFault:
 	adrp	x0, __device_probe_in_progress
 	ldr		w1, [x0, :lo12:__device_probe_in_progress]
 	cbz		w1, EL1_SynchronousFault						//	not probing - treat as real fault
@@ -373,8 +376,12 @@ EL1_SynchronousException:
 	adrp	x0, __device_probe_faulted
 	mov		w1, #1
 	str		w1, [x0, :lo12:__device_probe_faulted]
-	ldr		x0, [sp, #16 * 16]								//	step ELR_EL1 past the faulting load
+	ldr		x0, [sp, #16 * 15]								//	a probed call returns to its caller
+	cmp		x24, #ESR_ELx_EC_IABT_CUR
+	b.eq	EL1_ProbeResume
+	ldr		x0, [sp, #16 * 16]								//	step ELR_EL1 past the faulting load or store
 	add		x0, x0, #4
+EL1_ProbeResume:
 	str		x0, [sp, #16 * 16]
 	KernelExit EL1
 EL1_SynchronousFault:

@@ -20,6 +20,8 @@
 //"																			"
 //"*************************************************************************"
 
+#include "os_memory_config.h"
+
 /*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++}
 {			MMU HELPER ROUTINES PROVIDE BY RPi-SmartStart API			    }
 {++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*/
@@ -138,6 +140,62 @@ EnableMMUTables:
 
 	ret
 .ltorg
+
+
+//	void ReplaceEarlyPageTables(uint64_t empty_ttbr0, uint64_t kernel_ttbr1);
+//
+//	The early tables map the kernel in 2 MB blocks and the final ones partly in 4 KB pages.  A TLB may not hold both sizes
+//		for one address, so TTBR1 goes through the empty table while this runs from the early identity map in TTBR0.
+.align	4
+.globl ReplaceEarlyPageTables
+
+ReplaceEarlyPageTables:
+	cbz     x0, ParkCore
+	cbz     x1, ParkCore
+
+	dsb     sy                          //	the new tables visible to the table walker
+
+	ldr     x3, =S_KERNEL_VA_BASE
+	adr     x4, 1f
+	sub     x4, x4, x3
+	br      x4
+
+1:                                      //	low: no stack and no kernel address until 2
+	msr     ttbr1_el1, x0
+	isb
+	tlbi    vmalle1
+	dsb     nsh
+	isb
+	msr     ttbr1_el1, x1
+	isb
+
+	adr     x4, 2f
+	add     x4, x4, x3
+	br      x4
+
+2:
+	msr     ttbr0_el1, x0
+	isb
+	tlbi    vmalle1
+	dsb     nsh
+	isb
+	ret
+.ltorg
+
+
+//	void ForbidWritableExecution();
+.align	4
+.globl ForbidWritableExecution
+
+ForbidWritableExecution:
+	mrs     x0, sctlr_el1
+	orr     x0, x0, #(1 << 19)          //	WXN
+	msr     sctlr_el1, x0
+	isb
+	tlbi    vmalle1                     //	WXN may be cached in the TLB
+	dsb     nsh
+	isb
+	ret
 
 
 //	void SwitchUserAddressSpace(uint64_t ttbr0_value);   ASID in [63:48], PHYSICAL L1 in [47:0]

@@ -207,6 +207,14 @@ The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds 
 `-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
 `__asm__`.
 
+## Kernel Memory Permissions
+
+Nothing in the kernel is both writable and executable.  Code is read-only, `.rodata` is read-only and never executes, and
+all other memory never executes, on every core (`SCTLR_EL1.WXN`).  A write to a `const` object faults and stops the
+kernel, so don't cast `const` away to write.  A new linker section goes on the right side of `__rodata_start` and
+`__rodata_end` (`kernel/link.template.ld`), as the page tables follow those symbols (`platform_mmu.h`).  `test wxn`
+checks it.
+
 ## Floating Point and SIMD
 
 FP/SIMD is on at EL0 and EL1 all the time.  `float`, `double` and SIMD work in all kernel and library code, interrupt

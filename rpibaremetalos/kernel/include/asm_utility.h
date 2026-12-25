@@ -11,6 +11,15 @@ extern "C"
 {
     void EnableMMUTables(uint64_t map1to1, uint64_t virtalmap);
 
+    //  Core 0 only, once, with interrupts masked and the early tables in use.  Both are PHYSICAL.
+
+    void ReplaceEarlyPageTables(uint64_t empty_ttbr0, uint64_t kernel_ttbr1);
+
+    //  From here on this core executes nothing it could write (SCTLR_EL1.WXN).  Not under the early tables, where the
+    //      kernel's code is writable.
+
+    void ForbidWritableExecution();
+
     //  Installs a task's TTBR0.  ASID in [63:48], PHYSICAL L1 base in [47:0].  The ASID is
     //      what makes this cheap -- no TLB maintenance is needed on the switch itself.
 

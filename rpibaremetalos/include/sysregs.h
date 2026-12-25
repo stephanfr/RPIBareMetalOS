@@ -50,6 +50,7 @@
 #define ESR_ELx_EC_MASK			0x3F    //  EC[5:0], after shifting right by ESR_ELx_EC_SHIFT
 #define ESR_ELx_EC_SVC64		0x15    //  SVC instruction executed in AArch64 state
 #define ESR_ELx_EC_IABT_LOW		0x20    //  Instruction Abort from a LOWER exception level (EL0 -> EL1)
+#define ESR_ELx_EC_IABT_CUR		0x21    //  Instruction Abort taken without a change in exception level (EL1 -> EL1)
 #define ESR_ELx_EC_DABT_LOW		0x24    //  Data Abort from a LOWER exception level (EL0 -> EL1)
 #define ESR_ELx_EC_DABT_CUR		0x25    //  Data Abort taken without a change in exception level (EL1 -> EL1)
 

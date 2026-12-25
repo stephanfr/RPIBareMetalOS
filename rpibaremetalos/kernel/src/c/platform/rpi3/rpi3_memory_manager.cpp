@@ -110,7 +110,7 @@ RPI3BPlusMemoryManager::RPI3BPlusMemoryManager()
     kernel_page_table_[0] = (0x8000000000000000) | KernelVirtualAddressToPhysical((uintptr_t)&Stage2map1to1_[0]) | 3;
     kernel_page_table_[1] = (0x8000000000000000) | KernelVirtualAddressToPhysical((uintptr_t)&Stage2map1to1_[512]) | 3;
 
-    RestrictExecution();
+    RestrictPermissions();
 
     //  Add the standard reserved regions (kernel, stack, etc.) and add the reserved region for the GPU window
     

@@ -423,20 +423,9 @@ el1_spin:
     dc      civac, x11
     dsb     sy
     ldr     x1, [x11]                                           //  TTBR1: the kernel linear map
-    cbnz    x1, use_page_tables_on_secondary_core
+    cbz     x1, ParkCore                                        //  never the early tables: their code is writable
 
-    //  Core 0 has not published yet: fall back to the early table in BOTH TTBRs.  Never
-    //      mix the early table with a board's final table -- they give the VideoCore/DMA
-    //      block different attributes (cached vs NORMAL_NO_CACHING), and the architecture
-    //      does not keep two attribute sets on one physical page coherent.
-
-    adrp    x1, __early_l1_page_table
-    add     x1, x1, :lo12:__early_l1_page_table
-
-use_page_tables_on_secondary_core:
-
-    //  TTBR0 gets the SAME table as TTBR1 here -- BOTH paths above leave that table in x1
-    //      -- which identity-maps this core's low PC.  The final TTBR0 (the all-zero
+    //  TTBR0 gets the SAME table as TTBR1 here, which identity-maps this core's low PC.  The final TTBR0 (the all-zero
     //      __empty_user_page_table) is installed further down, AFTER the jump to the high
     //      VA: installing it now would unmap the very next instruction this core fetches.  Core 0 needs no such dance -- it
     //      reaches EnableMMUTables from MMUManager::Initialize(), already running high.
@@ -468,9 +457,7 @@ secondary_running_at_high_va:
     ldr     x12, [x12]
     msr     ttbr0_el1, x12
     isb
-    tlbi    vmalle1
-    dsb     nsh
-    isb
+    bl      ForbidWritableExecution                             //  also drops the identity map from the TLB
 
     adr     x9, __exception_vectors
     msr     VBAR_EL1, x9

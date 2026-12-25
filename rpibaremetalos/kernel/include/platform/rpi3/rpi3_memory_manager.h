@@ -17,16 +17,6 @@ class RPI3BPlusMemoryManager : public AARCH64PlatformMemoryManager
 public:
     RPI3BPlusMemoryManager();
 
-    void EnableMMU() override
-    {
-        //  Publishes the kernel and boot-TTBR0 table bases for the secondary cores.  Both
-        //      arguments below are PHYSICAL (R1).
-
-        PublishBootPageTableBases((uint64_t)&kernel_page_table_[0]);
-
-        EnableMMUTables(__boot_ttbr0_base, KernelVirtualAddressToPhysical((uint64_t)&kernel_page_table_[0]));
-    }
-
     void *DMAUncachedMemoryBase() const override
     {
         return (void *)PhysicalToKernelVirtualAddress(dma_block_ * level1_blocksize_);

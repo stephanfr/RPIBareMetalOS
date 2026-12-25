@@ -76,10 +76,8 @@ void MMUManager::Initialize()
             ParkCore();
     }
 
-    // Flush platform_memory_manager_ and the MMU manager object to DRAM.
-    // Secondary cores start with D-cache disabled and read directly from DRAM in
-    // EnableMMUForCore() — if these writes are still in core 0's L2 cache, the
-    // secondary core sees null and parks.
+    // Flush to DRAM: secondary cores read __strict_alignment_enabled in EnableMMUTables
+    // with their D-cache still off.
 
     asm volatile("dc civac, %0" :: "r"(&platform_memory_manager_) : "memory");
     asm volatile("dc civac, %0" :: "r"(&__strict_alignment_enabled) : "memory");
@@ -96,13 +94,7 @@ void MMUManager::Initialize()
     asm volatile("dsb sy" ::: "memory");
 
     // The MMU is already active (early tables from SetupEarlyPageTables/EnableMMUTables in start.S).
-    // This call atomically swaps TTBR0 to the final platform-specific tables and invalidates
-    // all TLB entries.  Safe because both early and final tables are 1:1 identity maps.
+    // This call moves to the final platform-specific tables.
 
     platform_memory_manager_->EnableMMU();
-}
-
-extern "C" void EnableMMUForCore()
-{
-    MMUManager::Instance().EnableMMU();
 }

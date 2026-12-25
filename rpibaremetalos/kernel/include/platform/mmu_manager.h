@@ -10,8 +10,6 @@
 
 #include "asm_utility.h"
 
-extern "C" void EnableMMUForCore();
-
 class MMUManager
 {
 public:
@@ -64,8 +62,6 @@ public:
     }
 
 private:
-    friend void EnableMMUForCore();
-
     static inline MMUManager *platform_memory_manager_ = nullptr;
 
     virtual void EnableMMU() = 0;

@@ -43,12 +43,16 @@ SECTIONS
         __text_end = .;
     } > OS_RAM_VIRT
 
-    .rodata : AT(ADDR(.rodata) - S_KERNEL_VA_BASE) {
-        . = ALIGN(4);
+    /*   .text, .rodata and the rest have different page permissions (platform_mmu.h), so no two share a page. */
+
+    .rodata ALIGN(4096) : AT(ADDR(.rodata) - S_KERNEL_VA_BASE) {
+        __rodata_start = .;
         *(.rodata .rodata.* .gnu.linkonce.r*)
+        . = ALIGN(4096);
+        __rodata_end = .;
     } > OS_RAM_VIRT
 
-    .data : AT(ADDR(.data) - S_KERNEL_VA_BASE) {
+    .data ALIGN(4096) : AT(ADDR(.data) - S_KERNEL_VA_BASE) {
         . = ALIGN(4);
         *(.data .data.* .gnu.linkonce.d*)
     } > OS_RAM_VIRT
@@ -164,5 +168,9 @@ SECTIONS
 
    /DISCARD/ : { *(.comment) *(.gnu*) *(.note*) *(.eh_frame*) }
 }
+
+ASSERT((__start & 0xFFF) == 0, "the kernel image must start on a page")
+ASSERT(__rodata_start >= __text_end, "read-only data must follow the code")
+ASSERT(ADDR(.data) >= __rodata_end, "writable data must follow the read-only data")
 
 __bss_size_in_double_words = (__bss_end - __bss_start) >> 3;

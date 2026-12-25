@@ -208,7 +208,7 @@ RPI5MemoryManager::RPI5MemoryManager()
         kernel_page_table_[rp1_index] = rp1_block_descriptor.Raw64;
     }
 
-    RestrictExecution();
+    RestrictPermissions();
 
     //  Add the standard reserved regions (kernel, stack, etc.) -- no GPU window to reserve on RPi5, since the GPU-addressable window is already reserved above.
     

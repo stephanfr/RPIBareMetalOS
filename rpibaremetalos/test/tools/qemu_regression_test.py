@@ -926,6 +926,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('test signature', timeout=60)
         check('test signature', output, 'PASS: signature test', '20 of 20 valid signatures accepted')
 
+        # test wxn -- on every core, writes to kernel code and read-only data fault, and so do calls into kernel data.
+        output = send_command('test wxn', timeout=30)
+        check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores')
+
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
         # disturb the exact checks above.

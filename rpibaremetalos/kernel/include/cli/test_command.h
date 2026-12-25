@@ -284,7 +284,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<20>
+    //  test wxn: kernel code is read-only and kernel data never executes, on every core
+
+    class CLITestWXNCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestWXNCommand instance;
+
+        CLITestWXNCommand()
+            : CLICommandExecutor("wxn")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<21>
     {
     public:
         static const CLITestCommand instance;
@@ -309,7 +324,8 @@ namespace cli::commands
                                         CLITestWiFiCommand::instance,
                                         CLITestFPSIMDCommand::instance,
                                         CLITestSignatureCommand::instance,
-                                        CLITestMailboxCommand::instance})
+                                        CLITestMailboxCommand::instance,
+                                        CLITestWXNCommand::instance})
         {
         }
     };

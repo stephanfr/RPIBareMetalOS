@@ -224,6 +224,19 @@ protected:
         asm volatile("dsb sy" ::: "memory");
     }
 
+    //  Core 0's move from the early tables.  Secondary cores take the published ones in start.S.
+
+    void EnableMMU() override
+    {
+        PublishBootPageTableBases((uint64_t)&kernel_page_table_[0]);
+
+        const uint64_t kernel_table = KernelVirtualAddressToPhysical((uint64_t)&kernel_page_table_[0]);
+
+        ReplaceEarlyPageTables(__boot_ttbr0_base, kernel_table);
+        EnableMMUTables(__boot_ttbr0_base, kernel_table); //  for strict alignment, decided since the first call
+        ForbidWritableExecution();
+    }
+
     //  Normal non-cacheable, for memory something else reads and writes uncached: the DMA block (the VideoCore) and
     //      the hypervisor pool (EL2, MMU off).  A cacheable mapping would let speculative reads bring stale lines back.
 
@@ -239,33 +252,66 @@ protected:
         };
     }
 
-    //  Last in every board's constructor: whatever mapped a block, EL0 executes none of them and EL1 only those holding
-    //      kernel code.  The kernel's data in those same 2 MB blocks stays executable at EL1.
+    //  Last in every board's constructor: whatever mapped a block, no EL executes it.  Then the kernel's own image gets
+    //      its page permissions.
 
-    void RestrictExecution()
+    void RestrictPermissions()
     {
-        const uint64_t first_code_block = KernelVirtualAddressToPhysical((uint64_t)&__start) / level1_blocksize_;
-        const uint64_t last_code_block = (KernelVirtualAddressToPhysical((uint64_t)&__text_end) - 1) / level1_blocksize_;
-
         for (uint64_t i = 0; i < number_of_pagetable_entries_; i++)
         {
-            if (Stage2map1to1_[i].EntryType == TableType::BLOCK_TABLE)
-            {
-                Stage2map1to1_[i].UXN = 1;
-                Stage2map1to1_[i].PXN = ((i < first_code_block) || (i > last_code_block)) ? 1 : 0;
-            }
+            ForbidExecution(Stage2map1to1_[i].Raw64);
 
             //  The first level holds tables, and on the Pi 5 1 GB device blocks too.
 
-            VMSAv8_64_DESCRIPTOR first_level;
-            first_level.Raw64 = kernel_page_table_[i];
+            ForbidExecution(kernel_page_table_[i]);
+        }
 
-            if (first_level.EntryType == TableType::BLOCK_TABLE)
+        MapKernelImageByPage();
+    }
+
+    static void ForbidExecution(uint64_t &raw_descriptor)
+    {
+        VMSAv8_64_DESCRIPTOR descriptor;
+        descriptor.Raw64 = raw_descriptor;
+
+        if (descriptor.EntryType == TableType::BLOCK_TABLE)
+        {
+            descriptor.UXN = 1;
+            descriptor.PXN = 1;
+            raw_descriptor = descriptor.Raw64;
+        }
+    }
+
+    //  The 2 MB blocks holding code or read-only data go through a page table each, placed after the board's own tables:
+    //      code read-only and executable, read-only data read-only, and the rest of those blocks as before.
+
+    void MapKernelImageByPage()
+    {
+        const uint64_t code = KernelVirtualAddressToPhysical((uint64_t)&__start);
+        const uint64_t read_only_data = KernelVirtualAddressToPhysical((uint64_t)&__rodata_start);
+        const uint64_t writable = KernelVirtualAddressToPhysical((uint64_t)&__rodata_end);
+
+        const uint64_t pages_per_block = level1_blocksize_ / level2_blocksize_;
+        VMSAv8_64_DESCRIPTOR *pages = Stage2map1to1_ + number_of_pagetable_entries_;
+
+        for (uint64_t block = code / level1_blocksize_; block <= (writable - 1) / level1_blocksize_; block++)
+        {
+            VMSAv8_64_DESCRIPTOR page = Stage2map1to1_[block];
+            page.EntryType = TableType::PAGE_TABLE;
+
+            for (uint64_t i = 0; i < pages_per_block; i++)
             {
-                first_level.UXN = 1;
-                first_level.PXN = 1;
-                kernel_page_table_[i] = first_level.Raw64;
+                const uint64_t address = (block * level1_blocksize_) + (i * level2_blocksize_);
+                const bool read_only = (address >= code) && (address < writable);
+
+                page.Address = address / level2_blocksize_;
+                page.S2AP = read_only ? Stage2AccessPermission::EL1_READ_ONLY : Stage2AccessPermission::EL1_READ_WRITE;
+                page.PXN = (read_only && (address < read_only_data)) ? 0 : 1;
+                pages[i] = page;
             }
+
+            Stage2map1to1_[block].Raw64 = KernelVirtualAddressToPhysical((uintptr_t)pages) | TableType::PAGE_TABLE;
+            pages += pages_per_block;
         }
     }
 
