@@ -14,6 +14,7 @@
 
 #include "uapi/channels.h"
 #include "uapi/console.h"
+#include "uapi/filesystem.h"
 #include "uapi/hw_rng.h"
 #include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
@@ -29,6 +30,7 @@ typedef enum class ChannelId : uint32_t
     TEST_NIC,
     WIFI,
     USB,
+    FILESYSTEM,
 
     COUNT
 } ChannelId;
@@ -64,6 +66,8 @@ constexpr minstd::string_view ChannelName(ChannelId id)
         return CHANNEL_NAME_WIFI;
     case ChannelId::USB:
         return CHANNEL_NAME_USB;
+    case ChannelId::FILESYSTEM:
+        return CHANNEL_NAME_FILESYSTEM;
     case ChannelId::COUNT:
         break;
     }
@@ -118,6 +122,9 @@ constexpr size_t ChannelDataSize(ChannelId id)
 
     case ChannelId::USB:
         return USB_DATA_SIZE;
+
+    case ChannelId::FILESYSTEM:
+        return FILESYSTEM_DATA_SIZE;
 
     default:
         return 0;

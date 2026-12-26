@@ -115,9 +115,10 @@ namespace
 
     minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
 
-    constexpr ExpectedDriver Expected(minstd::string_view name, DeviceCapabilities devices, ChannelId serves)
+    constexpr ExpectedDriver Expected(minstd::string_view name, DeviceCapabilities devices, ChannelId serves,
+                                      ChannelCapabilities calls = NO_CHANNEL_CAPABILITIES)
     {
-        return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves)}}};
+        return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves), .calls_ = calls}}};
     }
 
     constexpr DriverDefinition DRIVERS[] = {
@@ -128,6 +129,7 @@ namespace
         {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, nullptr},
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", nullptr, WiFiDriverArgument, nullptr, CycleWiFiPower},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
+        {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD)), "drivers/filesystem.drv", nullptr, nullptr, nullptr, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");

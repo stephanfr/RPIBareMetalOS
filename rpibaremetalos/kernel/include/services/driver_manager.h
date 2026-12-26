@@ -48,6 +48,7 @@ typedef enum class DriverId : uint32_t
     TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
+    FILESYSTEM,             //  the SD card's files; for now only `test filesystem` starts it
 
     COUNT
 } DriverId;

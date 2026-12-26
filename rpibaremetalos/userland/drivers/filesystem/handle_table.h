@@ -1,0 +1,140 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <result>
+#include <utility>
+
+enum class handle_result_code : uint32_t
+{
+    SUCCESS = 0,
+    BAD_HANDLE,
+    STALE_HANDLE,
+    TOO_MANY,
+};
+
+//  What the clients of a service have open, by handle.  A handle is good for the client it was given to, and names one Item
+//      ever: it carries the service's instance, a number that differs at each start, and its slot's generation.
+//
+//      [ instance: 32 ][ generation: 24 ][ slot: 8 ]
+
+template <typename Item, size_t CAPACITY, size_t MAX_PER_CLIENT>
+class HandleTable
+{
+private:
+    static_assert((CAPACITY <= 256) && (MAX_PER_CLIENT <= CAPACITY));
+
+    struct Slot
+    {
+        Item item_;
+        uint32_t client_ = 0;
+        uint32_t generation_ = 0;
+        bool used_ = false;
+    };
+
+public:
+    using add_result = minstd::value_result<handle_result_code, uint64_t>;
+    using find_result = minstd::reference_result<handle_result_code, Item>;
+
+    explicit HandleTable(uint32_t instance)
+        : instance_(instance)
+    {
+    }
+
+    //  'item' is left as it was unless this succeeds.
+
+    add_result Add(uint32_t client, Item &&item)
+    {
+        size_t free = CAPACITY;
+        size_t held = 0;
+
+        for (size_t i = 0; i < CAPACITY; i++)
+        {
+            if (!slots_[i].used_)
+            {
+                free = (free == CAPACITY) ? i : free;
+            }
+            else if (slots_[i].client_ == client)
+            {
+                held++;
+            }
+        }
+
+        if ((free == CAPACITY) || (held >= MAX_PER_CLIENT))
+        {
+            return minstd::unexpected(handle_result_code::TOO_MANY);
+        }
+
+        Slot &slot = slots_[free];
+
+        slot.item_ = minstd::move(item);
+        slot.client_ = client;
+        slot.generation_ = (slot.generation_ + 1) & GENERATION_MASK;
+        slot.used_ = true;
+
+        return HandleFor(free);
+    }
+
+    find_result Find(uint32_t client, uint64_t handle)
+    {
+        if (static_cast<uint32_t>(handle >> 32) != instance_)
+        {
+            return minstd::unexpected(handle_result_code::STALE_HANDLE);
+        }
+
+        const size_t index = handle & SLOT_MASK;
+
+        if ((index >= CAPACITY) || !slots_[index].used_ || (slots_[index].client_ != client) || (HandleFor(index) != handle))
+        {
+            return minstd::unexpected(handle_result_code::BAD_HANDLE);
+        }
+
+        return slots_[index].item_;
+    }
+
+    handle_result_code Remove(uint32_t client, uint64_t handle)
+    {
+        const find_result found = Find(client, handle);
+
+        if (found)
+        {
+            Free(slots_[handle & SLOT_MASK]);
+        }
+
+        return found.result_code();
+    }
+
+    void RemoveAllOf(uint32_t client)
+    {
+        for (Slot &slot : slots_)
+        {
+            if (slot.used_ && (slot.client_ == client))
+            {
+                Free(slot);
+            }
+        }
+    }
+
+private:
+    static constexpr uint64_t SLOT_MASK = 0xFF;
+    static constexpr uint32_t GENERATION_MASK = 0xFFFFFF;
+
+    const uint32_t instance_;
+    Slot slots_[CAPACITY];
+
+    uint64_t HandleFor(size_t index) const
+    {
+        return (static_cast<uint64_t>(instance_) << 32) | (static_cast<uint64_t>(slots_[index].generation_) << 8) | index;
+    }
+
+    static void Free(Slot &slot)
+    {
+        slot.item_ = Item();
+        slot.used_ = false;
+    }
+};

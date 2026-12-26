@@ -299,7 +299,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<21>
+    //  test filesystem: the filesystem service's answers against the kernel's own (kernel/src/c/cli/test_filesystem_command.cpp)
+
+    class CLITestFilesystemCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestFilesystemCommand instance;
+
+        CLITestFilesystemCommand()
+            : CLICommandExecutor("filesystem")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<22>
     {
     public:
         static const CLITestCommand instance;
@@ -325,7 +340,8 @@ namespace cli::commands
                                         CLITestFPSIMDCommand::instance,
                                         CLITestSignatureCommand::instance,
                                         CLITestMailboxCommand::instance,
-                                        CLITestWXNCommand::instance})
+                                        CLITestWXNCommand::instance,
+                                        CLITestFilesystemCommand::instance})
         {
         }
     };

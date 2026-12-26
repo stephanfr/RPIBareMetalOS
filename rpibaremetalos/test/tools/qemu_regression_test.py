@@ -369,6 +369,14 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('list drivers')
         check('list drivers', output, 'Rollbacks', 'sd-card')
 
+        # test filesystem -- the EL0 filesystem service reads the same files and directories as the kernel's own FAT32,
+        # refuses bad requests, and is killed and swapped with files open.
+        output = send_command('test filesystem', timeout=60)
+        check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
+              '/drivers: ', 'bad requests refused', 'files open at once, and one more refused',
+              "after a restart an open file's handle is stale, and the file opens again",
+              'the service swapped, and the file opens again')
+
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
         # and the driver restarted.  Then the IPv4 stack over it: a static address another host has, refused, and one
@@ -754,6 +762,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
+        # test filesystem started its service, killed it to restart it, swapped it and stopped it: 3 starts, a restart, 3 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
@@ -762,9 +771,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3),
-                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 3),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 1),
+                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 3), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

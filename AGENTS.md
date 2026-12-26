@@ -165,7 +165,8 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
   committed test key.  It calls only `deps/minimalcrypto`, uses no FP/SIMD and is compiled by each component.  Cryptographic
   primitives come from that library: don't write one here.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),
-  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share).
+  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver or service, and `lib/` for what drivers
+  share), `library/` (heap, logging and random numbers for a program that links the libraries under `deps/`).
 - **`include/`** -- only what components share: `uapi/` (the kernel/userland ABI), `hypervisor_config.h` and the
   low-level headers the supervisor and hypervisor also read.  A header only the kernel uses goes in `kernel/include/`.
 
@@ -190,6 +191,11 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   a factory (`SdhciHost::Create`) turns it into the controller's object, and nothing after asks which it is.  A
   controller that behaves differently overrides a virtual of the standard one (`sdhci_controllers.cpp`); one that
   doesn't uses the standard class.
+
+- **A service is a driver without a device**, such as `userland/drivers/filesystem/`, and may link the libraries under
+  `deps/`.  Only such a program is compiled with kernel headers, for the interfaces a library shares with the kernel, and
+  its makefile rule names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
+  `ProgramHeap`, as the OS's allocators mask interrupts.  Nothing constructed before `main()` may need the library's setup.
 
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list

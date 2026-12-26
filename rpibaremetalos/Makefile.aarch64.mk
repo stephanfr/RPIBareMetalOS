@@ -231,7 +231,7 @@ DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/l
 #      in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
 
 BUNDLE_DRIVERS := console sd_card
-CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
+CARD_DRIVERS := hw_rng test_nic wifi usb filesystem test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
@@ -300,6 +300,30 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	done
 	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
+
+#  The filesystem service links the OS's libraries, so it has objects of its own: fat32filesystem without its locks, which
+#      a program of one thread doesn't need, the kernel's plain code that library calls, and userland/library.  Only such a
+#      program sees kernel headers, for the library's interface; EL0 can use no kernel state through them.
+
+FILESYSTEM_SRC := $(wildcard $(DRIVERS_DIR)/filesystem/*.cpp) $(USERLAND_DIR)/library/library_support.cpp $(RUNTIME_DIR)/cxx_runtime.cpp \
+                  $(wildcard ../deps/fat32filesystem/src/*.cpp) \
+                  $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp
+FILESYSTEM_OBJECTS := $(USER_BUILD)/filesystem_objects
+FILESYSTEM_OBJ := $(addprefix $(FILESYSTEM_OBJECTS)/,$(notdir $(FILESYSTEM_SRC:.cpp=.o)))
+FILESYSTEM_FLAGS := -DFILESYSTEM_LOCKING=0 -DPROGRAM_HEAP_SIZE=0x400000
+
+vpath %.cpp $(sort $(dir $(FILESYSTEM_SRC)))
+
+$(FILESYSTEM_OBJ): $(FILESYSTEM_OBJECTS)/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) $(FILESYSTEM_FLAGS) -I$(DRIVERS_DIR)/filesystem -I$(USERLAND_DIR)/library $(INCLUDE_DIRS) -MMD -MP -c $< -o $@
+
+$(USER_BUILD)/filesystem_driver.bin: $(FILESYSTEM_OBJ) $(USER_RUNTIME) $(USER_LD) $(DEP_LIBS)
+	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_BUILD)/filesystem_driver.elf $(USER_RUNTIME) $(FILESYSTEM_OBJ) \
+		$(foreach lib,minimalstdio minimalstdlib minimalclib,$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
+	$(OBJCOPY) -O binary $(USER_BUILD)/filesystem_driver.elf $@
+
+-include $(FILESYSTEM_OBJ:.o=.d)
 
 #  test-echo is hello.bin, run as a driver.
 
