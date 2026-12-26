@@ -59,7 +59,8 @@ namespace
         ExpectedDriver expected = {.name_ = "net",
                                    .most_ = {.devices_ = CapabilityFor(UserDeviceId::HW_RNG) | CapabilityFor(UserDeviceId::USB),
                                              .channels_ = {.serves_ = CapabilityFor(ChannelId::TEST_ECHO),
-                                                           .calls_ = CapabilityFor(ChannelId::WIFI) | CapabilityFor(ChannelId::HW_RNG)}}};
+                                                           .calls_ = CapabilityFor(ChannelId::WIFI) | CapabilityFor(ChannelId::HW_RNG)},
+                                             .max_heap_ = 0x10000}};
 
         void setup() override
         {
@@ -158,6 +159,26 @@ namespace
         Set(record.serves_[0], "");
         Set(record.calls_[0], CHANNEL_NAME_TEST_ECHO);
         CheckRefused(DriverFileResultCodes::GRANT_NOT_ALLOWED);
+    }
+
+    TEST(DriverRecordTests, AHeapUpToTheDriversMostInWholePagesIsGranted)
+    {
+        CHECK_EQUAL(0u, Check()->max_heap_);
+
+        for (const uint64_t size : {uint64_t{0x1000}, uint64_t{0x10000}})
+        {
+            record.max_heap_ = size;
+            CHECK_EQUAL(size, Check()->max_heap_);
+        }
+
+        for (const uint64_t size : {uint64_t{0x11000}, uint64_t{0x100000000}, uint64_t{0xFFFFFFFFFFFFF000}})
+        {
+            record.max_heap_ = size;
+            CheckRefused(DriverFileResultCodes::GRANT_NOT_ALLOWED);
+        }
+
+        record.max_heap_ = 0x1001;
+        CheckRefused(DriverFileResultCodes::MALFORMED);
     }
 
     TEST(DriverRecordTests, AnUnknownDeviceOrChannelIsRefused)

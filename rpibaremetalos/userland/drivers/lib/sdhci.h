@@ -160,11 +160,6 @@ public:
         return transfer_aborts_;
     }
 
-    void ClearTransferAborts() override
-    {
-        transfer_aborts_ = 0;
-    }
-
 protected:
     SdhciHost(uint32_t device, uint64_t registers, uint32_t host_clock_hz);
     ~SdhciHost() = default;

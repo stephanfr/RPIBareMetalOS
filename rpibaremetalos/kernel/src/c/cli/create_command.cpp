@@ -4,12 +4,10 @@
 
 #include "cli/create_command.h"
 
-#include "os_entity.h"
-
-#include "filesystem/filesystems.h"
+#include "filesystem/card_volume.h"
 
 #include <format>
-#include <list>
+#include <string_view>
 
 namespace cli::commands
 {
@@ -20,99 +18,43 @@ namespace cli::commands
 
     const CLICreateCommand CLICreateCommand::instance;
 
-    //  Command to change the current filesystem
-
-    void CLICreateDirectoryCommand::ProcessToken(CommandParser &parser,
-                                                 CLISessionContext &context) const
+    void CLICreateDirectoryCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        const char *new_directory = parser.NextToken();
+        const char *name = parser.NextToken();
 
-        if (new_directory == nullptr)
+        if (name == nullptr)
         {
             context.output_stream_ << "Incomplete Command\n";
             return;
         }
 
-        //  Insure the filesystem is still mounted
+        const VolumeResultCode created = context.current_volume_.CreateDirectory(context.PathTo(minstd::string_view(name)));
 
-        auto filesystem_entity = GetOSEntityRegistry().GetEntityById(context.current_filesystem_id_);
-
-        if (filesystem_entity.Failed())
+        if (created != VolumeResultCode::SUCCESS)
         {
-            context.output_stream_ << "Filesystem not available\n";
-            return;
-        }
-
-        auto &filesystem = static_cast<filesystems::Filesystem &>(filesystem_entity);
-
-        //  Get the current directory
-
-        auto directory = filesystem.GetDirectory(context.current_directory_path_);
-
-        if (directory.Failed())
-        {
-            context.output_stream_ << minstd::format(buffer, "Unable to open current directory: '{}'\n", context.current_directory_path_);
-            return;
-        }
-
-        //  Create the new directory
-
-        auto new_directory_result = directory->CreateDirectory(minstd::fixed_string<MAX_FILENAME_LENGTH>(new_directory));
-
-        if (new_directory_result.Failed())
-        {
-            context.output_stream_ << minstd::format(buffer, "Unable to create directory '{}'\n", new_directory);
-            return;
+            context << minstd::format(buffer, "Unable to create directory '{}': {}\n", name, ToString(created));
         }
     }
 
-    //  Command to change the current directory
-
-    void CLICreateFileCommand::ProcessToken(CommandParser &parser,
-                                            CLISessionContext &context) const
+    void CLICreateFileCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        const char *new_file = parser.NextToken();
+        const char *name = parser.NextToken();
 
-        if (new_file == nullptr)
+        if (name == nullptr)
         {
             context.output_stream_ << "Incomplete Command\n";
             return;
         }
 
-        //  Insure the filesystem is still mounted
+        const VolumeResultCode created = context.current_volume_.CreateFile(context.PathTo(minstd::string_view(name)));
 
-        auto filesystem_entity = GetOSEntityRegistry().GetEntityById(context.current_filesystem_id_);
-
-        if (filesystem_entity.Failed())
+        if (created != VolumeResultCode::SUCCESS)
         {
-            context.output_stream_ << "Filesystem not available\n";
-            return;
-        }
-
-        auto &filesystem = static_cast<filesystems::Filesystem &>(filesystem_entity);
-
-        //  Get the current directory
-
-        auto directory = filesystem.GetDirectory(context.current_directory_path_);
-
-        if (directory.Failed())
-        {
-            context.output_stream_ << minstd::format(buffer, "Unable to open current directory: '{}'\n", context.current_directory_path_);
-            return;
-        }
-
-        //  Create the new directory
-
-        auto new_file_result = directory->OpenFile(minstd::fixed_string<MAX_FILENAME_LENGTH>(new_file), filesystems::FileModes::CREATE);
-
-        if(new_file_result.Failed())
-        {
-            context.output_stream_ << minstd::format(buffer, "Unable to create file '{}'\n", new_file);
-            return;
+            context << minstd::format(buffer, "Unable to create file '{}': {}\n", name, ToString(created));
         }
     }
 } // namespace cli

@@ -347,7 +347,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 2 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 3 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -363,19 +363,37 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # driver swap -- the SD card's driver again, from its file on the card it serves, and a name that isn't a driver's.
         output = send_command('driver swap sd-card', timeout=30)
-        check('driver swap', output, "Driver 'sd-card' swapped: version 3")
+        check('driver swap', output, "Driver 'sd-card' swapped: version 4")
         output = send_command('driver swap nothing')
         check('driver swap', output, "There is no driver 'nothing'")
         output = send_command('list drivers')
         check('list drivers', output, 'Rollbacks', 'sd-card')
 
-        # test filesystem -- the EL0 filesystem service reads the same files and directories as the kernel's own FAT32,
-        # refuses bad requests, and is killed and swapped with files open, once under a kernel reader.
+        # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
+        # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
+        # open, once under a kernel reader, and the SD card's driver is killed under a write.
         output = send_command('test filesystem', timeout=60)
         check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
-              '/drivers: ', 'bad requests refused', '  32 files open at once, and one more refused',
+              'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
+              "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',
               "after a restart an open file's handle is stale, and the file opens again",
               'the service swapped, and the file opens again', "a kernel reader's 24576 bytes are the same across a restart")
+
+        # The CLI's file commands, which are the service's clients.  They leave nothing behind.
+        for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
+                                   ('create file cli_test/first.txt',), ('change directory cli_test',),
+                                   ('rename file first.txt a_longer_name.txt',), ('list directory', 'for /cli_test', 'a_longer_name.txt'),
+                                   ('delete file first.txt', "Unable to delete file 'first.txt': not found"),
+                                   ('change filesystem "RPI BOOT"', "Filesystem changed to 'RPI BOOT'"),
+                                   ('delete directory cli_test', 'the directory is not empty'),
+                                   ('delete file cli_test/a_longer_name.txt',), ('rename directory cli_test cli_test_2',),
+                                   ('delete directory cli_test_2',), ('list directory cli_test_2', 'not found')):
+            output = send_command(command)
+            if expected:
+                check(command, output, *expected)
+            elif 'Unable' in output or 'not found' in output:
+                print(f'\nFAIL [{command}]: {output.strip()}')
+                failures += 1
 
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
@@ -585,7 +603,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # The WiFi firmware, when `make wifi-firmware` has put it on the image: the boot partition's /firmware, which the
         # kernel loads it from on a Pi 4 or Pi 5, lists with its long names.  `hypervisor update` opens a file the way
-        # the WiFi task does (filesystems::OpenOnBootPartition), so the NVRAM, which is no hypervisor, is found and
+        # the WiFi task does (BootFile), so the NVRAM, which is no hypervisor, is found and
         # rejected, and the running hypervisor stays as it was.
         if os.path.exists(os.path.join(os.path.dirname(sdimage), 'firmware', 'brcmfmac43455-sdio.bin')):
             output = send_command('list directory firmware')
@@ -762,8 +780,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
-        # The filesystem service started at boot, and test filesystem killed it twice to restart it and swapped it: 4 starts,
-        # 2 restarts, 3 kills.
+        # The filesystem service started at boot, and test filesystem killed it three times to restart it and swapped it, and
+        # killed the sd-card driver once: 6 starts, 4 restarts, 5 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
@@ -772,9 +790,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 4),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 2),
-                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 3), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 6),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
+                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 5), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -788,8 +806,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # are correctness canaries that must stay zero -- a nonzero value means a double free or a
         # stray pointer freed a page the kernel did not own.  (The console wraps the 82-column
         # listing lines, so the value lands on the line after the name; \s+ spans that.)
-        def stat_value(stat_id: int, kind: str, name: str) -> int | None:
-            m = re.search(rf'^\s*0\s+{stat_id}\s+{kind}\s+{re.escape(name)}\s+(\d+)\s*$',
+        def stat_value(stat_id: int, kind: str, name: str, process: str = '0') -> int | None:
+            m = re.search(rf'^\s*{process}\s+{stat_id}\s+{kind}\s+{re.escape(name)}\s+(\d+)\s*$',
                           output, re.MULTILINE)
             return int(m.group(1)) if m else None
 
@@ -827,9 +845,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # but it can never exceed it.  Each core's run list keeps its idle task forever, so its
         # depth never reaches zero.  dropped_zombies is a correctness canary that must stay zero
         # -- a nonzero value means a zombie leaked its stack and address space.
-        def expect_stat(stat_id: int, kind: str, name: str, ok, describe: str) -> None:
+        def expect_stat(stat_id: int, kind: str, name: str, ok, describe: str, process: str = '0') -> None:
             nonlocal failures
-            value = stat_value(stat_id, kind, name)
+            value = stat_value(stat_id, kind, name, process)
             if value is None or not ok(value):
                 print(f'\nFAIL [list statistics]: {name} {describe}, got {value}')
                 failures += 1
@@ -874,31 +892,24 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         expect_stat(18, 'counter', 'mmu.demand_page_faults', lambda v: v > 0, '> 0')
         expect_stat(19, 'counter', 'mmu.demand_page_failures', lambda v: v == 0, '== 0')
 
-        # The SD card metrics.  Mounting the filesystem and loading every user binary read the
-        # card, so reads and blocks_read must have moved, and the time spent must be nonzero.
-        # The run never writes, so the write statistics need only be present.  io_failures and
-        # last_io_failure are correctness canaries: test drivers fails at most one read by
-        # killing the driver in it, and any other failure means a read gave up after all its
-        # retries; transfer_aborts means a data command hit an error at all.  The card must
-        # have come up, so there was at least one reset.
-        expect_stat(21, 'counter', 'emmc.reads', lambda v: v > 0, '> 0')
-        expect_stat(22, 'counter', 'emmc.writes', lambda v: v >= 0, 'present')
-        expect_stat(23, 'counter', 'emmc.blocks_read', lambda v: v >= stat_value(21, 'counter', 'emmc.reads'), '>= reads')
-        expect_stat(24, 'counter', 'emmc.blocks_written', lambda v: v >= 0, 'present')
-        expect_stat(25, 'counter', 'emmc.io_failures', lambda v: v == killed_reads, f'== {killed_reads}')
-        expect_stat(26, 'timestamp', 'emmc.last_io_failure', lambda v: (v > 0) == (killed_reads > 0), 'set only by that failure')
-        expect_stat(27, 'counter', 'emmc.command_retries', lambda v: v >= 0, 'present')
-        expect_stat(28, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0')
-        expect_stat(29, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(28, 'counter', 'emmc.io_time_us'), 'in 1..io_time_us')
-        expect_stat(30, 'counter', 'emmc.controller_waits', lambda v: v >= 0, 'present')
-        # The driver reports its resets to its next caller, which may be the filesystem service, and these are the kernel's.
-        expect_stat(31, 'counter', 'emmc.card_resets', lambda v: v >= 0, 'present')
-        expect_stat(32, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0')
+        # The SD card metrics are the driver's own, since its process started: test filesystem was the last to kill it, and
+        # wrote the card after that.  io_failures and last_io_failure are correctness canaries: any failure means a request
+        # gave up after all its retries; transfer_aborts means a data command hit an error at all.
+        sd_card = r'[1-9]\d*'
+        expect_stat(1, 'counter', 'emmc.reads', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(2, 'counter', 'emmc.writes', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(3, 'counter', 'emmc.blocks_read', lambda v: v >= stat_value(1, 'counter', 'emmc.reads', sd_card), '>= reads', sd_card)
+        expect_stat(4, 'counter', 'emmc.blocks_written', lambda v: v >= stat_value(2, 'counter', 'emmc.writes', sd_card), '>= writes', sd_card)
+        expect_stat(5, 'counter', 'emmc.io_failures', lambda v: v == 0, '== 0', sd_card)
+        expect_stat(6, 'timestamp', 'emmc.last_io_failure', lambda v: v == 0, 'never set', sd_card)
+        expect_stat(7, 'counter', 'emmc.command_retries', lambda v: v >= 0, 'present', sd_card)
+        expect_stat(8, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(9, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(8, 'counter', 'emmc.io_time_us', sd_card), 'in 1..io_time_us', sd_card)
+        expect_stat(10, 'counter', 'emmc.card_resets', lambda v: v == 1, '== 1', sd_card)
+        expect_stat(11, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0', sd_card)
         # High speed unless the command line keeps the card at default speed
-        if 'sd_speed=default' in extra_cmdline:
-            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 25000, '== 25000')
-        else:
-            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 50000, '== 50000')
+        khz = 25000 if 'sd_speed=default' in extra_cmdline else 50000
+        expect_stat(12, 'gauge', 'emmc.bus_clock_khz', lambda v: v == khz, f'== {khz}', sd_card)
 
         # test net's frames: 10,300 echoed out and back, 10,000 generated plus at least 500 of the killed burst, and
         # the frames it tried to send with the link down or the driver broken.  Over the static configuration the stack

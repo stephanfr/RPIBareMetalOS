@@ -12,9 +12,25 @@
 #include "sdhci.h"
 #include "start_information.h"
 #include "system_calls.h"
+#include "user_statistics.h"
 
 namespace
 {
+    //  Since this process started.  The times are from a request's arrival to its reply.
+
+    USER_COUNTER_STATISTIC(reads, USER_STATISTIC_PUBLIC, 1, "emmc", "reads", "Read requests completed", 0);
+    USER_COUNTER_STATISTIC(writes, USER_STATISTIC_PUBLIC, 2, "emmc", "writes", "Write requests completed", 0);
+    USER_COUNTER_STATISTIC(blocks_read, USER_STATISTIC_PUBLIC, 3, "emmc", "blocks_read", "Blocks read by completed requests", 0);
+    USER_COUNTER_STATISTIC(blocks_written, USER_STATISTIC_PUBLIC, 4, "emmc", "blocks_written", "Blocks written by completed requests", 0);
+    USER_COUNTER_STATISTIC(io_failures, USER_STATISTIC_PUBLIC, SD_CARD_IO_FAILURES_STATISTIC, "emmc", "io_failures", "Read or write requests that failed", 0);
+    USER_TIMESTAMP_STATISTIC(last_io_failure, USER_STATISTIC_PUBLIC, 6, "emmc", "last_io_failure", "Tick of the most recent failed request");
+    USER_COUNTER_STATISTIC(command_retries, USER_STATISTIC_PUBLIC, 7, "emmc", "command_retries", "Data commands issued again after an error", 0);
+    USER_COUNTER_STATISTIC(io_time_us, USER_STATISTIC_PUBLIC, 8, "emmc", "io_time_us", "Microseconds spent on requests", 0);
+    USER_GAUGE_STATISTIC(max_io_time_us, USER_STATISTIC_PUBLIC, 9, "emmc", "max_io_time_us", "Longest request, in microseconds", 0);
+    USER_COUNTER_STATISTIC(card_resets, USER_STATISTIC_PUBLIC, 10, "emmc", "card_resets", "Attempts to reset the card and bring it up", 0);
+    USER_COUNTER_STATISTIC(transfer_aborts, USER_STATISTIC_PUBLIC, 11, "emmc", "transfer_aborts", "Data commands abandoned, resetting the lines", 0);
+    USER_GAUGE_STATISTIC(bus_clock_khz, USER_STATISTIC_PUBLIC, 12, "emmc", "bus_clock_khz", "The card's clock: about 50000 at high speed", 0);
+
     constexpr uint32_t CMD_SEND_CID = CMD_INDEX(2) | CMD_RESPONSE_136 | CMD_CRC;
     constexpr uint32_t CMD_APP_SET_BUS_WIDTH = CMD_INDEX(6) | CMD_RESPONSE_48 | CMD_CRC;
     constexpr uint32_t CMD_IO_SET_OP_COND = CMD_INDEX(5) | CMD_RESPONSE_136;
@@ -99,17 +115,9 @@ namespace
             return host_.ClockHz(high_speed_ ? SDHCI_CLOCK_HIGH_SPEED_HZ : SDHCI_CLOCK_DEFAULT_SPEED_HZ) / 1000;
         }
 
-        //  The counts since the last call, which zeroes them.
-
-        void TakeCounts(volatile SDCardReply &reply)
+        uint32_t TransferAborts() const
         {
-            reply.command_retries = command_retries_;
-            reply.transfer_aborts = host_.TransferAborts();
-            reply.card_resets = card_resets_;
-
-            command_retries_ = 0;
-            host_.ClearTransferAborts();
-            card_resets_ = 0;
+            return host_.TransferAborts();
         }
 
     private:
@@ -123,9 +131,6 @@ namespace
         bool high_speed_ = false;
         const char *speed_note_ = nullptr;
         char speed_note_text_[320] = {};
-
-        uint32_t command_retries_ = 0;
-        uint32_t card_resets_ = 0;
 
         int IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms)
         {
@@ -503,7 +508,7 @@ namespace
     {
         for (int attempt = 0; attempt < CARD_RESET_ATTEMPTS; attempt++)
         {
-            card_resets_++;
+            UserCounterIncrement(&card_resets, 1);
 
             if (ResetCard() == OK)
             {
@@ -535,7 +540,7 @@ namespace
         {
             if (attempt > 0)
             {
-                command_retries_++;
+                UserCounterIncrement(&command_retries, 1);
             }
 
             if (host_.IssueCommand(command, address, 5000, SdhciData{buffer, SD_CARD_BLOCK_SIZE, count}) == OK)
@@ -562,6 +567,44 @@ namespace
         return (Initialize() == OK) ? TryDataCommand(write, buffer, block, count) : result;
     }
 
+    uint64_t Ticks()
+    {
+        uint64_t ticks;
+
+        __asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+
+        return ticks;
+    }
+
+    void Record(const SdCard &card, bool write, uint32_t blocks, bool succeeded, uint64_t ticks)
+    {
+        uint64_t ticks_per_second;
+
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(ticks_per_second));
+
+        const int64_t elapsed_us = static_cast<int64_t>((ticks * 1000000) / ticks_per_second);
+
+        UserCounterIncrement(&io_time_us, elapsed_us);
+
+        if (elapsed_us > UserStatisticGet(&max_io_time_us))
+        {
+            UserGaugeSet(&max_io_time_us, elapsed_us);
+        }
+
+        UserGaugeSet(&bus_clock_khz, card.BusClockKhz());
+        UserGaugeSet(&transfer_aborts, card.TransferAborts());
+
+        if (!succeeded)
+        {
+            UserCounterIncrement(&io_failures, 1);
+            UserTimestampStamp(&last_io_failure);
+            return;
+        }
+
+        UserCounterIncrement(write ? &writes : &reads, 1);
+        UserCounterIncrement(write ? &blocks_written : &blocks_read, blocks);
+    }
+
     int Serve(SdCard &card, uint64_t page, uint32_t length, uint64_t data_length, uint32_t &transferred)
     {
         const volatile SDCardRequest *request = reinterpret_cast<const volatile SDCardRequest *>(page + CHANNEL_REQUEST_OFFSET);
@@ -585,7 +628,10 @@ namespace
             return SD_CARD_BAD_REQUEST;
         }
 
+        const uint64_t started = Ticks();
         const int result = card.DataCommand(write, reinterpret_cast<uint32_t *>(page + CHANNEL_DATA_OFFSET), block, count);
+
+        Record(card, write, count, result == SD_CARD_SUCCESS, Ticks() - started);
 
         if (result == SD_CARD_SUCCESS)
         {
@@ -689,8 +735,6 @@ extern "C" int main(const StartInformation *start)
 
         reply->result = result;
         reply->blocks = transferred;
-        reply->bus_clock_khz = card.BusClockKhz();
-        card.TakeCounts(*reply);
 
         sc_ChannelReply(channel, sizeof(SDCardReply), read ? static_cast<uint64_t>(transferred) * SD_CARD_BLOCK_SIZE : 0);
     }

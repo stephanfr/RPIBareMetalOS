@@ -20,7 +20,7 @@ namespace cli::commands
         using minstd::chrono::milliseconds;
 
         constexpr milliseconds POLL(20);
-        constexpr milliseconds LIMIT(10000);
+        constexpr milliseconds LIMIT(35000);                //  longer than the driver manager gives a swap
 
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 

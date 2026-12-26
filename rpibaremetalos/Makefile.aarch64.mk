@@ -132,8 +132,8 @@ DEPS := $(OBJ:.o=.d)
 #  minimalcrypto first: minimaltcpip has a chacha20.h of its own.
 
 INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include -I$(BUILD_ROOT)/generated $(INCLUDE_DIRS)
-LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
-LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
+LDFLAGS += -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
+LDLIBS = -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -310,7 +310,7 @@ FILESYSTEM_SRC := $(wildcard $(DRIVERS_DIR)/filesystem/*.cpp) $(USERLAND_DIR)/li
                   $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp
 FILESYSTEM_OBJECTS := $(USER_BUILD)/filesystem_objects
 FILESYSTEM_OBJ := $(addprefix $(FILESYSTEM_OBJECTS)/,$(notdir $(FILESYSTEM_SRC:.cpp=.o)))
-FILESYSTEM_FLAGS := -DFILESYSTEM_LOCKING=0 -DPROGRAM_HEAP_SIZE=0x400000
+FILESYSTEM_FLAGS := -DFILESYSTEM_LOCKING=0
 
 vpath %.cpp $(sort $(dir $(FILESYSTEM_SRC)))
 

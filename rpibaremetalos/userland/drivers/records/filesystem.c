@@ -8,8 +8,9 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 2,
+    .version_ = 3,
     .name_ = "filesystem",
     .serves_ = {CHANNEL_NAME_FILESYSTEM},
     .calls_ = {CHANNEL_NAME_SD_CARD},
+    .max_heap_ = 0x400000,
 };

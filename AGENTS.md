@@ -201,7 +201,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
   - its channel in `channel_registry.h`;
-  - its record, naming the devices it opens and the channels it serves and calls.  Raise `version_` with each change;
+  - its record, naming the devices it opens, the channels it serves and calls, and `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
   - its entry in `DRIVERS` (`driver_manager.cpp`), with the most its record may ask for.  The kernel refuses a file that asks
     for more, belongs to another driver or isn't signed by a key it trusts, and the driver stays down (`REFUSED`);
   - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
@@ -213,8 +213,10 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  While a
   driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
-- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), through the filesystem service.  Only the CLI's file
-  commands still use the kernel's own FAT32.  The driver manager's task may not read files: it restarts the service.
+- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and its CLI works on volumes with `CardVolume`
+  (`filesystem/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
+  The driver manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
+  have been made.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would

@@ -143,7 +143,7 @@ bool AwaitBundleDrivers();
 
 //  Drivers on the boot partition can start.
 
-void NotifyBootFilesystemMounted();
+void NotifyBootFilesystemServed();
 
 //  A new driver has let the parked callers in.
 

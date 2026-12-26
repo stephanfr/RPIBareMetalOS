@@ -42,7 +42,7 @@ ValueResult<BlockIOResultCodes, uint32_t> SdCardDevice::ReadFromBlock(uint8_t *b
 {
     using Result = ValueResult<BlockIOResultCodes, uint32_t>;
 
-    const BlockIOResultCodes result = Read(buffer, block_number, blocks_to_read);
+    const BlockIOResultCodes result = Transfer(false, buffer, block_number, blocks_to_read);
 
     return (result == BlockIOResultCodes::SUCCESS) ? Result::Success(blocks_to_read) : Result::Failure(result);
 }
@@ -52,14 +52,18 @@ ValueResult<BlockIOResultCodes, uint32_t> SdCardDevice::ReadFromCurrentOffset(ui
     return ReadFromBlock(buffer, static_cast<uint32_t>(offset_in_blocks_), blocks_to_read);
 }
 
-//  The kernel still writes the card's volumes, and two writers would corrupt them.
-
-ValueResult<BlockIOResultCodes, uint32_t> SdCardDevice::WriteBlock(uint8_t *, uint32_t, uint32_t)
+ValueResult<BlockIOResultCodes, uint32_t> SdCardDevice::WriteBlock(uint8_t *buffer, uint32_t block_number, uint32_t blocks_to_write)
 {
-    return ValueResult<BlockIOResultCodes, uint32_t>::Failure(BlockIOResultCodes::FAILURE);
+    using Result = ValueResult<BlockIOResultCodes, uint32_t>;
+
+    const BlockIOResultCodes result = Transfer(true, buffer, block_number, blocks_to_write);
+
+    return (result == BlockIOResultCodes::SUCCESS) ? Result::Success(blocks_to_write) : Result::Failure(result);
 }
 
-BlockIOResultCodes SdCardDevice::Read(uint8_t *buffer, uint32_t block, uint32_t count)
+//  A driver that exits during a call may have written the blocks: writing them again does no harm.
+
+BlockIOResultCodes SdCardDevice::Transfer(bool write, uint8_t *buffer, uint32_t block, uint32_t count)
 {
     while (count > 0)
     {
@@ -68,7 +72,7 @@ BlockIOResultCodes SdCardDevice::Read(uint8_t *buffer, uint32_t block, uint32_t 
 
         for (uint32_t attempt = 0; attempt < ATTEMPTS; attempt++)
         {
-            const int call = ReadOnce(buffer, block, blocks, result);
+            const int call = TransferOnce(write, buffer, block, blocks, result);
 
             if (call == CHANNEL_TIMED_OUT)
             {
@@ -93,9 +97,9 @@ BlockIOResultCodes SdCardDevice::Read(uint8_t *buffer, uint32_t block, uint32_t 
     return BlockIOResultCodes::SUCCESS;
 }
 
-int SdCardDevice::ReadOnce(uint8_t *buffer, uint32_t block, uint32_t count, BlockIOResultCodes &result)
+int SdCardDevice::TransferOnce(bool write, uint8_t *buffer, uint32_t block, uint32_t count, BlockIOResultCodes &result)
 {
-    const SDCardRequest request = {.operation = SD_CARD_READ, .block = block, .count = count};
+    const SDCardRequest request = {.operation = static_cast<uint32_t>(write ? SD_CARD_WRITE : SD_CARD_READ), .block = block, .count = count};
     const uint64_t bytes = static_cast<uint64_t>(count) * SD_CARD_BLOCK_SIZE;
     SDCardReply reply = {};
 
@@ -105,8 +109,18 @@ int SdCardDevice::ReadOnce(uint8_t *buffer, uint32_t block, uint32_t count, Bloc
     call.request_length = sizeof(request);
     call.reply = &reply;
     call.reply_capacity = sizeof(reply);
-    call.data_in = buffer;
-    call.data_in_capacity = bytes;
+
+    if (write)
+    {
+        call.data_out = buffer;
+        call.data_out_length = bytes;
+    }
+    else
+    {
+        call.data_in = buffer;
+        call.data_in_capacity = bytes;
+    }
+
     call.timeout_microseconds = CALL_TIMEOUT_BASE_US + (CALL_TIMEOUT_PER_BLOCK_US * count);
 
     const int outcome = sc_ChannelCall(channel_, &call);
@@ -117,9 +131,9 @@ int SdCardDevice::ReadOnce(uint8_t *buffer, uint32_t block, uint32_t count, Bloc
     }
     else if (reply.result == SD_CARD_IO_FAILED)
     {
-        result = BlockIOResultCodes::EMMC_READ_FAILED;
+        result = BlockIOResultCodes::EMMC_DATA_COMMAND_MAX_RETRIES;
     }
-    else if ((reply.result != SD_CARD_SUCCESS) || (reply.blocks != count) || (call.data_in_length != bytes))
+    else if ((reply.result != SD_CARD_SUCCESS) || (reply.blocks != count) || (!write && (call.data_in_length != bytes)))
     {
         result = BlockIOResultCodes::SD_DRIVER_FAILED;
     }

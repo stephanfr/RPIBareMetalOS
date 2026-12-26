@@ -11,7 +11,6 @@
 #include <mutex>
 
 #include "devices/console_proxy.h"
-#include "devices/emmc.h"
 #include "devices/physical_timer.h"
 #include "devices/usb_chip.h"
 #include "devices/usb_proxy.h"
@@ -23,6 +22,7 @@
 #include "task/channels.h"
 #include "task/embedded_images.h"
 #include "uapi/hw_rng.h"
+#include "uapi/sd_card.h"
 #include "task/tasks.h"
 #include "task/runnable.h"
 #include "heaps.h"
@@ -1427,12 +1427,12 @@ namespace cli::commands
     {
         //  -1 if the statistic is not registered.
 
-        int64_t ReadKernelStatistic(system_stats::KernelStatisticId id)
+        int64_t ReadStatistic(uint32_t process_id, uint32_t id)
         {
             int64_t value = -1;
 
-            system_stats::GetSystemStatisticsDB().Visit(system_stats::SystemStatistic::KERNEL_PROCESS_ID,
-                                                       system_stats::KernelStatistic(id),
+            system_stats::GetSystemStatisticsDB().Visit(process_id,
+                                                       id,
                                                        [&value](const system_stats::SystemStatistic &statistic)
                                                        {
                                                            const auto read = statistic.GetValue<int64_t>();
@@ -1444,6 +1444,16 @@ namespace cli::commands
                                                        });
 
             return value;
+        }
+
+        int64_t ReadKernelStatistic(system_stats::KernelStatisticId id)
+        {
+            return ReadStatistic(system_stats::SystemStatistic::KERNEL_PROCESS_ID, static_cast<uint32_t>(id));
+        }
+
+        int64_t ReadSDCardFailures()
+        {
+            return ReadStatistic(GetDriverStatus(DriverId::SD_CARD).process_id, SD_CARD_IO_FAILURES_STATISTIC);
         }
 
         //  Forks runnable pinned to core, or reports the failure.  The id is valid only on success.
@@ -1678,7 +1688,9 @@ namespace cli::commands
 
             //  The Reaper releases the task after its zombie grace period, then frees the region once
             //      no reader is in the database.  The handles outlive the statistics and must say so.
-            //      Every user task has been joined by now, so every region must go.
+            //      Every user task has been joined by now, so every region but the SD card driver's must go.
+
+            constexpr uint32_t DRIVERS_REGIONS = 1;
 
             bool removed = false;
             bool freed = false;
@@ -1686,7 +1698,7 @@ namespace cli::commands
             for (uint32_t poll = 0; (poll < MAX_POLLS) && !(removed && freed); poll++)
             {
                 removed = !gauge.Exists() && !counter.Exists() && !stamp.Exists();
-                freed = (system_stats::UserStatisticsRegion::LiveRegions() == 0);
+                freed = (system_stats::UserStatisticsRegion::LiveRegions() == DRIVERS_REGIONS);
 
                 if (!(removed && freed))
                 {
@@ -2477,7 +2489,6 @@ namespace cli::commands
                 {system_stats::KernelStatisticId::MEMORY_ALLOC_FAILURES, "memory.alloc_failures"},
                 {system_stats::KernelStatisticId::MEMORY_INVALID_RELEASES, "memory.invalid_releases"},
                 {system_stats::KernelStatisticId::MMU_DEMAND_PAGE_FAILURES, "mmu.demand_page_failures"},
-                {system_stats::KernelStatisticId::EMMC_IO_FAILURES, "emmc.io_failures"},
             };
 
             constexpr uint32_t NUM_CANARY_STATISTICS = sizeof(CANARY_STATISTICS) / sizeof(CANARY_STATISTICS[0]);
@@ -2800,6 +2811,7 @@ namespace cli::commands
             canary_before[i] = ReadKernelStatistic(soak::CANARY_STATISTICS[i].id_);
         }
 
+        const int64_t sd_card_failures_before = ReadSDCardFailures();
         const int64_t heap_allocations_before = ReadKernelStatistic(system_stats::KernelStatisticId::HEAP_DYNAMIC_ALLOCATIONS);
         const int64_t zombies_before = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_ZOMBIES);
         const int64_t preemptions_before = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_PREEMPTIVE_SWITCHES);
@@ -2868,6 +2880,12 @@ namespace cli::commands
                 context << minstd::format(buffer, "  FAIL: {} moved from {} to {}\n", soak::CANARY_STATISTICS[i].name_, canary_before[i], after);
                 failures++;
             }
+        }
+
+        if (const int64_t after = ReadSDCardFailures(); after != sd_card_failures_before)
+        {
+            context << minstd::format(buffer, "  FAIL: emmc.io_failures moved from {} to {}\n", sd_card_failures_before, after);
+            failures++;
         }
 
         const int64_t preemptions = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_PREEMPTIVE_SWITCHES) - preemptions_before;
@@ -4192,6 +4210,44 @@ namespace cli::commands
     //      also prints a "HYP S2 FAULT" line from EL2.
     // -------------------------------------------------------------------------
 
+    namespace
+    {
+        //  Reads the card's blocks from its driver, with no filesystem between.  False if any call fails.
+
+        bool ReadSDCard(uint8_t *buffer, uint32_t block, uint32_t count)
+        {
+            constexpr minstd::chrono::milliseconds CALL_TIMEOUT(20000);
+
+            while (count > 0)
+            {
+                const uint32_t blocks = minstd::min(count, static_cast<uint32_t>(SD_CARD_MAX_BLOCKS));
+                const size_t bytes = static_cast<size_t>(blocks) * SD_CARD_BLOCK_SIZE;
+                const SDCardRequest request = {.operation = SD_CARD_READ, .block = block, .count = blocks};
+                SDCardReply reply = {};
+                task::ChannelCall call;
+
+                call.request = &request;
+                call.request_length = sizeof(request);
+                call.reply = &reply;
+                call.reply_capacity = sizeof(reply);
+                call.data_in = buffer;
+                call.data_in_capacity = bytes;
+
+                if ((GetChannel(ChannelId::SD_CARD).Call(call, CALL_TIMEOUT) != CHANNEL_SUCCESS) || (call.reply_length != sizeof(reply)) ||
+                    (reply.result != SD_CARD_SUCCESS) || (reply.blocks != blocks) || (call.data_in_length != bytes))
+                {
+                    return false;
+                }
+
+                buffer += bytes;
+                block += blocks;
+                count -= blocks;
+            }
+
+            return true;
+        }
+    } // namespace
+
     namespace stage2_test
     {
         using hypervisor_test::CheckResult;
@@ -4729,15 +4785,11 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            ExternalMassMediaController &sd_card = GetExternalMassMediaController();
-
             const auto start = PhysicalTimer::Now();
 
             for (uint32_t block = 0; block < SD_READ_BLOCKS; block += SD_READ_CHUNK_BLOCKS)
             {
-                const auto read = sd_card.ReadFromBlock(chunk, block, SD_READ_CHUNK_BLOCKS);
-
-                if (read.Failed() || (*read != SD_READ_CHUNK_BLOCKS))
+                if (!ReadSDCard(chunk, block, SD_READ_CHUNK_BLOCKS))
                 {
                     context << minstd::format(buffer, "  FAIL: SD read of blocks {}-{} failed\n", block, block + SD_READ_CHUNK_BLOCKS - 1);
                     failures++;
@@ -4958,6 +5010,7 @@ namespace cli::commands
         constexpr uint8_t ECHO_OP_HANG = 8;
         constexpr uint8_t ECHO_OP_WHO = 9;
         constexpr uint8_t ECHO_OP_EXITS = 10;
+        constexpr uint8_t ECHO_OP_HEAP = 11;
 
         constexpr int64_t REPORT_MASK = ~int64_t{0xFF};
         constexpr int64_t CASE_GO = 2;
@@ -5975,6 +6028,15 @@ namespace cli::commands
                 failures++;
             }
 
+            uint32_t got_heap = 1;
+            uint32_t unused = 0;
+
+            if (!AskEcho(context, ECHO_OP_HEAP, got_heap, unused, "for heap") || (got_heap != 0))
+            {
+                context << "  FAIL: a driver whose record allows no heap got some\n";
+                failures++;
+            }
+
             context << minstd::format(buffer, "  driver swap: {} calls; longest {} ms in a swap, {} ms in a slow one, {} ms in one called off, {} ms to a restart\n",
                                       stream.Calls(), swap_ms, parked_ms, called_off_ms, restart_ms);
 
@@ -6356,14 +6418,19 @@ namespace cli::commands
 
         //  The sd-card driver swapped while the card is read: every read succeeds and returns what the card held.
 
-        uint32_t CheckSDCardSwap(CLISessionContext &context, ExternalMassMediaController &sd_card, const uint8_t *reference, uint8_t *data, uint32_t blocks)
+        uint32_t CheckSDCardSwap(CLISessionContext &context, const uint8_t *reference, uint8_t *data, uint32_t blocks)
         {
             using minstd::chrono::duration_cast;
             using minstd::chrono::milliseconds;
 
             constexpr uint32_t READS_AFTER = 10;
             constexpr size_t BLOCK_SIZE = 512;
-            constexpr milliseconds SWAP_WAIT(10000);
+
+            //  Longer than the driver manager gives a swap.  The new driver's file is read from the same card, in turn with these
+            //      reads: with sd.img's 512-byte clusters, some 90 calls that each wait for one of them.
+
+            constexpr milliseconds SWAP_WAIT(35000);
+
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
@@ -6381,7 +6448,7 @@ namespace cli::commands
                    (PhysicalTimer::UptimeSinceBoot() - started < SWAP_WAIT))
             {
                 const auto read_started = PhysicalTimer::UptimeSinceBoot();
-                const bool read = sd_card.ReadFromBlock(data, 0, blocks).Successful() && (memcmp(data, reference, blocks * BLOCK_SIZE) == 0);
+                const bool read = ReadSDCard(data, 0, blocks) && (memcmp(data, reference, blocks * BLOCK_SIZE) == 0);
                 const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - read_started).count());
 
                 reads++;
@@ -6447,8 +6514,6 @@ namespace cli::commands
                 return 1;
             }
 
-            ExternalMassMediaController &sd_card = GetExternalMassMediaController();
-
             uint8_t *long_read = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
             uint8_t *reference = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
 
@@ -6460,14 +6525,14 @@ namespace cli::commands
 
             uint32_t failures = 0;
 
-            if (sd_card.ReadFromBlock(reference, 0, LONG_READ_BLOCKS).Failed())
+            if (!ReadSDCard(reference, 0, LONG_READ_BLOCKS))
             {
                 context << "  FAIL: the SD card read before the kill failed\n";
                 failures++;
             }
             else
             {
-                failures += CheckSDCardSwap(context, sd_card, reference, long_read, CHECK_BLOCKS);
+                failures += CheckSDCardSwap(context, reference, long_read, CHECK_BLOCKS);
             }
 
             const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
@@ -6487,7 +6552,7 @@ namespace cli::commands
                 for (uint32_t read = 0; intact && (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
                      read++)
                 {
-                    killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
+                    killed_read_failed = !ReadSDCard(long_read, 0, LONG_READ_BLOCKS);
                     intact = killed_read_failed || (memcmp(long_read, reference, LONG_READ_BLOCKS * BLOCK_SIZE) == 0);
                 }
 
@@ -6495,7 +6560,7 @@ namespace cli::commands
 
                 //  Read into the long read's buffer, which the failed read left part written.
 
-                const auto next_read = sd_card.ReadFromBlock(long_read, 0, CHECK_BLOCKS);
+                const bool next_read = ReadSDCard(long_read, 0, CHECK_BLOCKS);
                 const DriverStatus after = GetDriverStatus(DriverId::SD_CARD);
 
                 //  Reported after the manager's lines about the exit and the new driver's own, so they don't interleave.
@@ -6514,7 +6579,7 @@ namespace cli::commands
                     failures++;
                 }
 
-                if (next_read.Failed() || (memcmp(long_read, reference, CHECK_BLOCKS * BLOCK_SIZE) != 0))
+                if (!next_read || (memcmp(long_read, reference, CHECK_BLOCKS * BLOCK_SIZE) != 0))
                 {
                     context << "  FAIL: the SD card read after the restart failed or differs\n";
                     failures++;

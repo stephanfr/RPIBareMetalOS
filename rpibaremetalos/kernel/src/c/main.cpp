@@ -43,7 +43,7 @@
 
 #include "task/tasks.h"
 
-#include "filesystem/filesystems.h"
+#include "filesystem/card_volume.h"
 
 #include "cli/cli.h"
 
@@ -256,9 +256,7 @@ extern "C" void kernel_main()
         printf("The console, SD card or filesystem driver is not serving\n");
     }
 
-    //  For the CLI's file commands: everything else reads files through the filesystem service.
-
-    filesystems::MountSDCardFilesystems();
+    NotifyBootFilesystemServed();
 
     JoinWiFiAtBoot();
 
@@ -266,17 +264,7 @@ extern "C" void kernel_main()
 
     EchoingCharacterIODevice echoing_stdin(*stdin, *stdout);
 
-    auto boot_filesystem = filesystems::GetBootFilesystem();
-
-    if (boot_filesystem.Failed())
-    {
-        printf("Failed to get boot filesystem\n");
-        PowerManager().Halt();
-    }
-
-    NotifyBootFilesystemMounted();
-
-    auto start_cli_result = cli::InitializeCommandLineInterface(echoing_stdin, boot_filesystem->Id(), minstd::fixed_string<>("/"));
+    auto start_cli_result = cli::InitializeCommandLineInterface(echoing_stdin, CardVolume(FILESYSTEM_BOOT_VOLUME), minstd::fixed_string<>("/"));
 
     if (start_cli_result.Failed())
     {

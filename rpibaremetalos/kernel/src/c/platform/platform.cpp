@@ -30,7 +30,7 @@
 
 #include "devices/console_proxy.h"
 #include "devices/rng_proxy.h"
-#include "devices/sd_card_proxy.h"
+#include "devices/sd_card_setup.h"
 #include "devices/std_streams.h"
 
 #include "devices/video/console_video_framebuffer.h"

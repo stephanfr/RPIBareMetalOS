@@ -12,8 +12,6 @@ extern const unsigned int __static_heap_start;
 extern const unsigned int __static_heap_size_in_bytes;
 extern const unsigned int __dynamic_heap_start;
 extern const unsigned int __dynamic_heap_size_in_bytes;
-extern const unsigned int __filesystem_cache_heap_start;
-extern const unsigned int __filesystem_cache_heap_size_in_bytes;
 
 #define AARCH64_MEMORY_ALIGNMENT 8
 
@@ -29,40 +27,30 @@ namespace
 
 class DynamicHeapProxyResource : public minstd::pmr::memory_resource {
 public:
-    explicit DynamicHeapProxyResource(bool counted)
-        : counted_(counted)
-    {
-    }
-
     minstd::pmr::lockfree_composite_single_arena_resource<>* impl_ = nullptr;
 protected:
     void* do_allocate(size_t bytes, size_t alignment) override {
         void* block = impl_ ? impl_->allocate(bytes, alignment) : nullptr;
-        if (counted_ && (block != nullptr)) dynamic_allocations_gauge.Increment();
+        if (block != nullptr) dynamic_allocations_gauge.Increment();
         return block;
     }
     void do_deallocate(void* p, size_t bytes, size_t alignment) override {
         if (impl_ == nullptr || p == nullptr) return;
         impl_->deallocate(p, bytes, alignment);
-        if (counted_) dynamic_allocations_gauge.Increment(-1);
+        dynamic_allocations_gauge.Increment(-1);
     }
     bool do_is_equal(minstd::pmr::memory_resource const& other) const noexcept override {
         return this == &other;
     }
-private:
-    const bool counted_;
 };
 
-DynamicHeapProxyResource __os_dynamic_resource_core_proxy(true);
-DynamicHeapProxyResource __os_filesystem_cache_resource_core_proxy(false);
+DynamicHeapProxyResource __os_dynamic_resource_core_proxy;
 
 // We still export this pointer so modules dumping it (like show_diagnostics) can query it if they look for the real impl.
 minstd::pmr::lockfree_composite_single_arena_resource<>* __os_dynamic_resource_core = nullptr;
-minstd::pmr::lockfree_composite_single_arena_resource<>* __os_filesystem_cache_resource_core = nullptr;
 
 minstd::pmr::memory_resource& __os_dynamic_heap_resource = __os_dynamic_resource_core_proxy;
 minstd::pmr::memory_resource& __os_static_heap_resource = __os_static_resource_core;
-minstd::pmr::memory_resource& __os_filesystem_cache_heap_resource = __os_filesystem_cache_resource_core_proxy;
 
 dynamic_allocator<char> __dynamic_string_allocator;
 
@@ -81,20 +69,6 @@ extern "C" void initialize_dynamic_heap()
     );
 
     __os_dynamic_resource_core_proxy.impl_ = __os_dynamic_resource_core;
-
-    void* fs_cache_resource_memory = __os_static_resource_core.allocate(
-        sizeof(minstd::pmr::lockfree_composite_single_arena_resource<>),
-        alignof(minstd::pmr::lockfree_composite_single_arena_resource<>)
-    );
-
-    __os_filesystem_cache_resource_core = new (fs_cache_resource_memory) minstd::pmr::lockfree_composite_single_arena_resource<>(
-        (uint8_t *)&__filesystem_cache_heap_start,
-        FILESYSTEM_CACHE_HEAP_SIZE_IN_BYTES,
-        4,
-        4
-    );
-
-    __os_filesystem_cache_resource_core_proxy.impl_ = __os_filesystem_cache_resource_core;
 }
 
 

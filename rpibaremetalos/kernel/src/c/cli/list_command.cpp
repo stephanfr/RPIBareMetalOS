@@ -6,17 +6,13 @@
 
 #include <string.h>
 
-#include "os_entity.h"
-
-#include "filesystem/filesystems.h"
+#include "filesystem/card_volume.h"
 #include "task/tasks.h"
 #include "services/driver_manager.h"
 #include "services/stats_db/stats_db.h"
 
 #include <format>
-#include <list>
-#include <__memory_resource/monotonic_buffer_resource.h>
-#include <__memory_resource/polymorphic_allocator.h>
+#include <string_view>
 
 namespace cli::commands
 {
@@ -32,6 +28,36 @@ namespace cli::commands
 
     const CLIListCommand CLIListCommand::instance;
 
+    namespace
+    {
+        minstd::fixed_string<8> AttributesString(uint32_t attributes)
+        {
+            static constexpr char LETTERS[] = {'R', 'H', 'S', 'L', 'D', 'A'};    //  FAT's, from bit 0
+
+            minstd::fixed_string<8> text;
+
+            for (uint32_t bit = 0; bit < sizeof(LETTERS); bit++)
+            {
+                text.push_back(((attributes >> bit) & 1) != 0 ? LETTERS[bit] : '.');
+            }
+
+            return text;
+        }
+
+        minstd::string_view Extension(minstd::string_view name)
+        {
+            for (size_t i = name.length(); i > 1; i--)
+            {
+                if (name[i - 1] == '.')
+                {
+                    return name.substr(i);
+                }
+            }
+
+            return {};
+        }
+    }
+
     //  Command to list the contents of a directory
 
     void CLIListDirectoryCommand::ProcessToken(CommandParser &parser,
@@ -39,104 +65,51 @@ namespace cli::commands
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        //  Insure the filesystem is still mounted
+        const char *additional_path = parser.NextToken();
+        const minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> path = (additional_path == nullptr) ? context.current_directory_path_ : context.PathTo(minstd::string_view(additional_path));
 
-        auto filesystem_entity = GetOSEntityRegistry().GetEntityById(context.current_filesystem_id_);
-
-        if (filesystem_entity.Failed())
+        if (const VolumeResultCode found = context.current_volume_.FindDirectory(path); found != VolumeResultCode::SUCCESS)
         {
-            context.output_stream_ << "Filesystem not available\n";
+            context << minstd::format(buffer, "Error getting directory listing: {}\n", ToString(found));
             return;
         }
 
-        auto &filesystem = static_cast<filesystems::Filesystem &>(filesystem_entity);
+        context.output_stream_ << "Directory Listing for " << path << "\n";
 
-        //  Add any additional paths to the current directory path
-
-        minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> directory_absolute_path = context.current_directory_path_;
-
-        const char *additional_path = parser.NextToken();
-
-        if (additional_path != nullptr)
+        const VolumeResultCode visited = context.current_volume_.VisitDirectory(path, [&buffer, &context](const VolumeEntry &entry)
         {
-            //  At the root the path already ends in its separator.
+            context << minstd::format(buffer, "{} {:<9} {} {}\n", AttributesString(entry.attributes_), entry.size_, entry.name_, Extension(entry.name_));
+        });
 
-            if ((directory_absolute_path.size() == 0) || (directory_absolute_path[directory_absolute_path.size() - 1] != '/'))
-            {
-                directory_absolute_path += "/";
-            }
-
-            directory_absolute_path += additional_path;
-        }
-
-        //  Get the directory
-
-        auto directory = filesystem.GetDirectory(directory_absolute_path);
-
-        if (directory.Successful())
+        if (visited != VolumeResultCode::SUCCESS)
         {
-            //  List the contents of the directory with the visitor callback
-
-            context.output_stream_ << "Directory Listing for " << directory_absolute_path << "\n";
-
-            auto callback = [&buffer, &context](const filesystems::FilesystemDirectoryEntry &directory_entry) -> filesystems::FilesystemDirectoryVisitorCallbackStatus
-            {
-                context.output_stream_ << minstd::format(buffer, "{} {:<9} {} {}\n", directory_entry.AttributesString(), directory_entry.Size(), directory_entry.Name(), directory_entry.Extension());
-                return filesystems::FilesystemDirectoryVisitorCallbackStatus::NEXT;
-            };
-
-            auto visit_directory_result = directory->VisitDirectory(callback);
-
-            if (visit_directory_result != filesystems::FilesystemResultCodes::SUCCESS)
-            {
-                context.output_stream_ << "Error visiting directory listing.\n";
-            }
-        }
-        else
-        {
-            context.output_stream_ << "Error getting directory listing.\n";
+            context << minstd::format(buffer, "Error visiting directory listing: {}\n", ToString(visited));
         }
     }
 
-    //  Command to list the filesystem currently mounted
+    //  Command to list the SD card's filesystems
 
     void CLIListFilesystemsCommand::ProcessToken(CommandParser &parser,
                                                  CLISessionContext &context) const
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        //  Get the list of filesystems
-
-        using uuid_node_type = minstd::list<UUID>::node_type;
-        alignas(uuid_node_type) uint8_t uuid_list_buffer[sizeof(uuid_node_type) * MAX_CLI_FILESYSTEMS_TO_LIST + alignof(uuid_node_type) * MAX_CLI_FILESYSTEMS_TO_LIST];
-        minstd::pmr::monotonic_buffer_resource uuid_list_resource(uuid_list_buffer, sizeof(uuid_list_buffer), nullptr);
-        minstd::pmr::polymorphic_allocator<uuid_node_type> uuid_list_allocator(&uuid_list_resource);
-        minstd::list<UUID> filesystem_ids(uuid_list_allocator);
-
-        GetOSEntityRegistry().FindEntitiesByType(OSEntityTypes::FILESYSTEM, filesystem_ids);
-
-        if (filesystem_ids.empty())
+        for (uint32_t number = 0; number < MAX_CLI_FILESYSTEMS_TO_LIST; number++)
         {
-            context.output_stream_ << "No filesystems available\n";
+            const CardVolume::NameResult name = CardVolume(number).Name();
+
+            if (name)
+            {
+                context << minstd::format(buffer, "Filesystem: '{}'\n", *name);
+                continue;
+            }
+
+            if ((number == 0) || (name.error() != VolumeResultCode::NO_SUCH_VOLUME))
+            {
+                context << minstd::format(buffer, "No filesystems available: {}\n", ToString(name.error()));
+            }
+
             return;
-        }
-
-        //  Iterate through the filesystems and list them
-
-        for (const auto &filesystem_id : filesystem_ids)
-        {
-            auto filesystem_entity = GetOSEntityRegistry().GetEntityById(filesystem_id);
-
-            if (filesystem_entity.Successful())
-            {
-                auto &filesystem = static_cast<filesystems::Filesystem &>(filesystem_entity);
-
-                context.output_stream_ << minstd::format(buffer, "Filesystem: '{}'('{}')\n", filesystem.Name(), filesystem.Alias());
-            }
-            else
-            {
-                context.output_stream_ << "Error getting filesystem\n";
-            }
         }
     }
 

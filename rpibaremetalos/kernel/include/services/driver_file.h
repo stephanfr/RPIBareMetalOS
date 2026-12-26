@@ -35,6 +35,7 @@ struct DriverGrants
 {
     DeviceCapabilities devices_ = NO_DEVICE_CAPABILITIES;
     ChannelGrants channels_;
+    uint64_t max_heap_ = 0;
 };
 
 //  'most_' is the most its record may ask for.

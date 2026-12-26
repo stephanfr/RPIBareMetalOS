@@ -19,7 +19,7 @@ namespace task
                       (static_cast<uint32_t>(RPIBoardType::RPI5) == 5),
                   "programs are told the board's model number");
 
-    TaskResultCodes MapStartInformation(AddressSpace &address_space, uint64_t argument)
+    TaskResultCodes MapStartInformation(AddressSpace &address_space, uint64_t argument, uint64_t heap_limit)
     {
         MemoryPagePointer page = MemoryModel::AllocateUserFrame(BYTES_4K);
 
@@ -39,7 +39,7 @@ namespace task
             .random_ = {},
             .board_type_ = static_cast<uint32_t>(GetPlatformInfo().GetBoardType()),
             .reserved_ = 0,
-            .heap_limit_ = USER_HEAP_TOP - USER_HEAP_BASE,
+            .heap_limit_ = heap_limit,
             .stack_limit_ = USER_STACK_TOP - USER_STACK_BOTTOM,
         };
 

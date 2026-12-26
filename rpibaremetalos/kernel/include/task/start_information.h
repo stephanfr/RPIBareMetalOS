@@ -13,5 +13,5 @@ namespace task
 {
     //  Maps the page of start information (uapi/start_information.h) at USER_START_BASE in a process about to start.
 
-    TaskResultCodes MapStartInformation(AddressSpace &address_space, uint64_t argument);
+    TaskResultCodes MapStartInformation(AddressSpace &address_space, uint64_t argument, uint64_t heap_limit);
 }

@@ -188,12 +188,10 @@ namespace task
             return 0;                                       //  size near 2^64 wrapped to 0
         }
 
-        //  The heap grows up to the guard gap, never into it: the gap is what turns a runaway
-        //      heap into a fault instead of silent stack corruption.
+        //  At most up to the guard gap, never into it: the gap is what turns a runaway heap into a fault instead of
+        //      silent stack corruption.
 
-        const uint64_t heap_limit = MemoryModel::UserSpace().heap_top;
-
-        if ((user_heap_break_ >= heap_limit) || (rounded_size > heap_limit - user_heap_break_))
+        if (rounded_size > user_heap_limit_ - user_heap_break_)
         {
             return 0;
         }
@@ -246,7 +244,7 @@ namespace task
             return entry.ResultCode();
         }
 
-        const TaskResultCodes start_information = MapStartInformation(*address_space_, arg);
+        const TaskResultCodes start_information = MapStartInformation(*address_space_, arg, user_heap_limit_ - USER_HEAP_BASE);
 
         if (start_information != Result::SUCCESS)
         {

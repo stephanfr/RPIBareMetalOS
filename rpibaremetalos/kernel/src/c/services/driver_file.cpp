@@ -18,6 +18,8 @@ namespace
     static_assert(DRIVER_FILE_RECORD_OFFSET == SIGNED_IMAGE_HEADER_SIZE, "the record follows the signed-image header");
     static_assert((DRIVER_NAME_LENGTH == CHANNEL_NAME_LENGTH) && (DRIVER_NAME_LENGTH == DEVICE_NAME_LENGTH), "one length for every name");
 
+    constexpr uint64_t HEAP_PAGE = 4096;
+
     bool AllZero(byte_view bytes)
     {
         for (size_t i = 0; i < bytes.length(); i++)
@@ -182,12 +184,20 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
         }
     }
 
-    if (!Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
+    const byte_view heap = record.subview(offsetof(DriverRecord, max_heap_), sizeof(uint64_t));
+    const uint64_t max_heap = heap.le32(0) | (static_cast<uint64_t>(heap.le32(4)) << 32);
+
+    if ((max_heap % HEAP_PAGE) != 0)
+    {
+        return minstd::unexpected(Code::MALFORMED);
+    }
+
+    if ((max_heap > expected.most_.max_heap_) || !Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
     {
         return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
     }
 
-    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}};
+    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap};
 }
 
 string_view ToString(DriverFileResultCodes code)
@@ -211,7 +221,7 @@ string_view ToString(DriverFileResultCodes code)
     case Code::UNKNOWN_GRANT:
         return "asks for a device or channel this kernel doesn't have";
     case Code::GRANT_NOT_ALLOWED:
-        return "asks for a device or channel this driver may not have";
+        return "asks for a device, a channel or more heap than this driver may have";
     }
 
     return "unknown result";

@@ -28,13 +28,13 @@ namespace cli
 
         CommandLineInterface(minstd::character_io_interface<unsigned int> &io_device,
                              task::TaskManager &task_manager,
-                             UUID filesystem_id,
+                             const CardVolume &volume,
                              const minstd::string &current_directory_path)
             : OSEntity(true, "CLI", "Command Line Interface"),
               input_stream_(io_device),
               output_stream_(io_device),
               command_parser_(input_stream_),
-              session_context_(input_stream_, output_stream_, task_manager, filesystem_id, current_directory_path)
+              session_context_(input_stream_, output_stream_, task_manager, volume, current_directory_path)
         {
         }
 
@@ -66,7 +66,7 @@ namespace cli
     //
 
     ReferenceResult<CLIResultCodes, CommandLineInterface> InitializeCommandLineInterface(minstd::character_io_interface<unsigned int> &io_device,
-                                                                                         UUID filesystem_id_,
+                                                                                         const CardVolume &volume,
                                                                                          const minstd::string &current_directory_path);
 
 } // namespace cli

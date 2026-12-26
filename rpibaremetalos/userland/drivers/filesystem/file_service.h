@@ -18,7 +18,8 @@
 #include "handle_table.h"
 #include "sd_card_device.h"
 
-//  The filesystem channel's requests, on the volumes it mounts.  A reply's data goes to 'data', FILESYSTEM_DATA_SIZE bytes.
+//  The filesystem channel's requests, on the volumes it mounts.  'data', FILESYSTEM_DATA_SIZE bytes, holds what comes with a
+//      request and what goes with its reply.
 
 class FileService
 {
@@ -31,6 +32,7 @@ private:
         minstd::unique_ptr<filesystems::File> file_;
         uint64_t size_ = 0;
         uint64_t position_ = 0;
+        bool writable_ = false;
     };
 
     using Volume = minstd::reference_wrapper<filesystems::fat32::FAT32Filesystem>;
@@ -47,7 +49,9 @@ public:
 
     bool Mount();
 
-    FilesystemReply Serve(uint32_t client, const FilesystemRequest &request);
+    //  'data_length' bytes came with the request.
+
+    FilesystemReply Serve(uint32_t client, const FilesystemRequest &request, uint64_t data_length);
 
     void ClientExited(uint32_t client)
     {
@@ -64,8 +68,10 @@ private:
     HandleTable<OpenFile, MAX_OPEN_FILES, MAX_OPEN_FILES_PER_CLIENT> files_;
 
     FilesystemReply NameVolume(filesystems::fat32::FAT32Filesystem &volume);
-    FilesystemReply Open(uint32_t client, filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path);
+    FilesystemReply Open(uint32_t client, filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path, uint32_t flags);
+    FilesystemReply Change(uint32_t operation, filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path, minstd::string_view new_name);
     FilesystemReply List(filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path, uint64_t first);
     FilesystemReply Read(uint32_t client, const FilesystemRequest &request);
+    FilesystemReply Write(uint32_t client, const FilesystemRequest &request, uint64_t data_length);
     FilesystemReply Close(uint32_t client, uint64_t handle);
 };

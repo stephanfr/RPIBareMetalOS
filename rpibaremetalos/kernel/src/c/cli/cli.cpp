@@ -78,7 +78,7 @@ namespace cli
 
     ReferenceResult<CLIResultCodes, CommandLineInterface>
     InitializeCommandLineInterface(minstd::character_io_interface<unsigned int> &io_device,
-                                   UUID filesystem_id,
+                                   const CardVolume &volume,
                                    const minstd::string &current_directory_path)
     {
         using Result = ReferenceResult<CLIResultCodes, CommandLineInterface>;
@@ -87,7 +87,7 @@ namespace cli
 
         auto cli_instance = make_dynamic_unique<CommandLineInterface>(io_device,
                                                                       task::GetTaskManager(),
-                                                                      filesystem_id,
+                                                                      volume,
                                                                       current_directory_path);
 
         if (GetOSEntityRegistry().AddEntity(cli_instance) != OSEntityRegistryResultCodes::SUCCESS)

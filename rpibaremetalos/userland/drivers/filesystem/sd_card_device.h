@@ -35,6 +35,6 @@ private:
     uint32_t channel_ = 0;
     uint64_t offset_in_blocks_ = 0;
 
-    BlockIOResultCodes Read(uint8_t *buffer, uint32_t block, uint32_t count);
-    int ReadOnce(uint8_t *buffer, uint32_t block, uint32_t count, BlockIOResultCodes &result);
+    BlockIOResultCodes Transfer(bool write, uint8_t *buffer, uint32_t block, uint32_t count);
+    int TransferOnce(bool write, uint8_t *buffer, uint32_t block, uint32_t count, BlockIOResultCodes &result);
 };

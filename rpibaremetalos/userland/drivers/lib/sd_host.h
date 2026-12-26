@@ -98,5 +98,4 @@ public:
 
     virtual void SetTransferAborter(SdhciTransferAborter *aborter) = 0;
     virtual uint32_t TransferAborts() const = 0;
-    virtual void ClearTransferAborts() = 0;
 };

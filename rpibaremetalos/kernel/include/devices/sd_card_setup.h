@@ -4,9 +4,7 @@
 
 #pragma once
 
-//  The kernel's side of the SD card, whose driver runs at EL0 over the sd-card channel (uapi/sd_card.h).
-//      GetExternalMassMediaController() (devices/emmc.h) is the proxy.  A call made while no driver serves waits for
-//      one; a driver that dies mid-call fails that call, and one that times out is restarted.
+//  What the SD card's driver, at EL0, needs of the kernel.  Only the filesystem service calls it.
 
 //  Routes the Pi 3's and 4's SD pins to the controller.  Once, at boot, before the driver starts.
 

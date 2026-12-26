@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 //  What the OS's libraries expect of the program they are linked into: heaps, logging, random numbers and C++'s last needs.
-//      A program sets PROGRAM_HEAP_SIZE when it compiles this.
+//      Its driver record's max_heap_ is the heap they get.
 
 #include <stdarg.h>
 
@@ -26,25 +26,26 @@ namespace
 
     constinit ProgramHeap heap;
 
-    //  Every page is touched now, so memory running short ends the program here, where it is retried, and not in the middle
+    //  All the heap the program's driver record allows.  Every page is touched now, so memory running short ends the program here, where it is retried, and not in the middle
     //      of a client's request.
 
     __attribute__((constructor(101))) void CreateHeap()
     {
-        const unsigned long memory = sc_Malloc(PROGRAM_HEAP_SIZE);
+        const uint64_t size = reinterpret_cast<const StartInformation *>(S_USER_START_BASE)->heap_limit_;
+        const unsigned long memory = sc_Malloc(size);
 
-        if (memory == 0)
+        if (static_cast<long>(memory) <= 0)
         {
             sc_Write("EL0: no memory for the program's heap\n");
             sc_Exit();
         }
 
-        for (size_t offset = 0; offset < PROGRAM_HEAP_SIZE; offset += PAGE_SIZE)
+        for (size_t offset = 0; offset < size; offset += PAGE_SIZE)
         {
             *reinterpret_cast<volatile uint8_t *>(memory + offset) = 0;
         }
 
-        heap.Use(reinterpret_cast<void *>(memory), PROGRAM_HEAP_SIZE);
+        heap.Use(reinterpret_cast<void *>(memory), size);
     }
 
     //  The kernel's random bytes for this start.

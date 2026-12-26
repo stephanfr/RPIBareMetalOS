@@ -299,7 +299,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test filesystem: the filesystem service's answers against the kernel's own (kernel/src/c/cli/test_filesystem_command.cpp)
+    //  test filesystem: the filesystem service (kernel/src/c/cli/test_filesystem_command.cpp)
 
     class CLITestFilesystemCommand : public CLICommandExecutor
     {

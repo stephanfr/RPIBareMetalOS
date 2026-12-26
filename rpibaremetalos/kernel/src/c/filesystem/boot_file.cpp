@@ -9,77 +9,17 @@
 #include <chrono>
 
 #include "devices/log.h"
-#include "services/driver_manager.h"
-#include "task/channels.h"
+#include "filesystem/filesystem_call.h"
 #include "task/task_impl.h"
-#include "uapi/filesystem.h"
 
 namespace
 {
     using minstd::chrono::milliseconds;
 
-    //  Longer than the service takes to give up on the SD card's driver, with its retries.
-
-    constexpr milliseconds CALL_TIMEOUT(120000);
-
-    constexpr uint32_t ATTEMPTS = 3;
-
     //  The kernel's tasks share one client's files, which they hold only while they load something.
 
     constexpr milliseconds FILES_POLL(20);
     constexpr uint32_t MAX_FILES_POLLS = 500;
-
-    struct Answer
-    {
-        int channel_ = CHANNEL_NO_SERVER;
-        FilesystemReply reply_ = {};
-        size_t data_length_ = 0;
-
-        bool Gave(int32_t result) const
-        {
-            return (channel_ == CHANNEL_SUCCESS) && (reply_.result == result);
-        }
-    };
-
-    //  A call that a restart cuts short is made again.  The channel's interface takes an address, which a byte_region gives only
-    //      through its view.
-
-    Answer Ask(const FilesystemRequest &request, minstd::byte_region data = {})
-    {
-        Answer answer;
-
-        for (uint32_t attempt = 0; attempt < ATTEMPTS; attempt++)
-        {
-            task::ChannelCall call;
-
-            call.request = &request;
-            call.request_length = sizeof(request);
-            call.reply = &answer.reply_;
-            call.reply_capacity = sizeof(answer.reply_);
-            call.data_in = const_cast<uint8_t *>(data.view().data());
-            call.data_in_capacity = data.length();
-
-            answer.channel_ = GetChannel(ChannelId::FILESYSTEM).Call(call, CALL_TIMEOUT);
-            answer.data_length_ = call.data_in_length;
-
-            if ((answer.channel_ == CHANNEL_SUCCESS) && (call.reply_length != sizeof(answer.reply_)))
-            {
-                answer.reply_ = {.result = FILESYSTEM_FAILED};
-            }
-
-            if (answer.channel_ == CHANNEL_TIMED_OUT)
-            {
-                RestartDriver(DriverId::FILESYSTEM);
-            }
-
-            if ((answer.channel_ != CHANNEL_SERVER_EXITED) && (answer.channel_ != CHANNEL_NO_SERVER))
-            {
-                break;
-            }
-        }
-
-        return answer;
-    }
 }
 
 minstd::string_view ToString(BootFileResultCode code)
@@ -136,7 +76,7 @@ BootFile::~BootFile()
 {
     if (handle_ != NOT_OPEN)
     {
-        Ask({.operation = FILESYSTEM_CLOSE, .handle = handle_});
+        AskFilesystem({.operation = FILESYSTEM_CLOSE, .handle = handle_});
     }
 }
 
@@ -147,12 +87,12 @@ BootFileResultCode BootFile::OpenHandle()
     static_assert(MAX_FILENAME_LENGTH + 1 <= FILESYSTEM_PATH_MAX);
     memcpy(request.path, path_.c_str(), path_.length());
 
-    Answer opened = Ask(request);
+    FilesystemAnswer opened = AskFilesystem(request);
 
     for (uint32_t polls = 0; opened.Gave(FILESYSTEM_TOO_MANY_FILES) && (polls < MAX_FILES_POLLS); polls++)
     {
         task::Task::GetTask().SleepFor(FILES_POLL);
-        opened = Ask(request);
+        opened = AskFilesystem(request);
     }
 
     if (opened.Gave(FILESYSTEM_NOT_FOUND) || opened.Gave(FILESYSTEM_BAD_PATH))
@@ -183,7 +123,7 @@ BootFile::ReadResult BootFile::Read(uint64_t offset, minstd::byte_region destina
                                            .handle = handle_,
                                            .offset = offset + total,
                                            .length = static_cast<uint32_t>(chunk.length())};
-        const Answer read = Ask(request, chunk);
+        const FilesystemAnswer read = AskFilesystem(request, chunk);
 
         if (read.Gave(FILESYSTEM_STALE_HANDLE))
         {

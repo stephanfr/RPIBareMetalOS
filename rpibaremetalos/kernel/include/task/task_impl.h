@@ -340,6 +340,7 @@ namespace task
         {
             device_capabilities_ = grants.devices_;
             channel_grants_ = grants.channels_;
+            user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
         }
 
     private:
@@ -450,6 +451,7 @@ namespace task
         minstd::fixed_string<128> binary_path_;                 //  set by ForkUserTask, read by MoveToUserSpace
         unsigned long user_arg_ = 0;                            //  what a user task finds in its start information
         uint64_t user_heap_break_ = USER_HEAP_BASE;
+        uint64_t user_heap_limit_ = USER_HEAP_TOP;              //  a driver's is its record's
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;

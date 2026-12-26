@@ -60,11 +60,6 @@ public:
         return transfer_aborts_;
     }
 
-    void ClearTransferAborts() override
-    {
-        transfer_aborts_ = 0;
-    }
-
 private:
     uint32_t Read(uint32_t offset) const;
     void Write(uint32_t offset, uint32_t value) const;

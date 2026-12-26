@@ -38,19 +38,6 @@ namespace system_stats
 
         UPTIME_TICKS                    = 20,
 
-        EMMC_READS                      = 21,
-        EMMC_WRITES                     = 22,
-        EMMC_BLOCKS_READ                = 23,
-        EMMC_BLOCKS_WRITTEN             = 24,
-        EMMC_IO_FAILURES                = 25,
-        EMMC_LAST_IO_FAILURE            = 26,
-        EMMC_COMMAND_RETRIES            = 27,
-        EMMC_IO_TIME_US                 = 28,
-        EMMC_MAX_IO_TIME_US             = 29,
-        EMMC_CONTROLLER_WAITS           = 30,
-        EMMC_CARD_RESETS                = 31,
-        EMMC_TRANSFER_ABORTS            = 32,
-
         HEAP_DYNAMIC_ALLOCATIONS        = 33,
 
         TASK_WAITING                    = 34,
@@ -94,8 +81,6 @@ namespace system_stats
         NET_UDP_RECEIVED                = 64,
         NET_DHCP_LEASES                 = 65,
         NET_DNS_QUERIES_SENT            = 66,
-
-        EMMC_BUS_CLOCK_KHZ              = 67,
     } KernelStatisticId;
 
     constexpr uint32_t KernelStatistic(KernelStatisticId id)

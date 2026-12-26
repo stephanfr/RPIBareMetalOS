@@ -8,8 +8,9 @@
 
 #include <fixed_string>
 #include <iostream>
+#include <string_view>
 
-#include "services/uuid.h"
+#include "filesystem/card_volume.h"
 #include "task/tasks.h"
 
 namespace cli
@@ -23,12 +24,12 @@ namespace cli
         CLISessionContext(minstd::istream<char> &input_stream,
                           minstd::ostream<char> &output_stream,
                           task::TaskManager &task_manager,
-                          UUID filesystem_id,
+                          const CardVolume &volume,
                           const minstd::string &current_directory_path)
             : input_stream_(input_stream),
               output_stream_(output_stream),
               task_manager_(task_manager),
-              current_filesystem_id_(filesystem_id),
+              current_volume_(volume),
               current_directory_path_(current_directory_path)
         {
         }
@@ -52,12 +53,28 @@ namespace cli
             return *this;
         }
 
+        //  'name' in the current directory.
+
+        minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> PathTo(minstd::string_view name) const
+        {
+            minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> path = current_directory_path_;
+
+            if (path != "/")
+            {
+                path += "/";
+            }
+
+            path.append(name.data(), name.length());
+
+            return path;
+        }
+
         minstd::istream<char> &input_stream_;
         minstd::ostream<char> &output_stream_;
 
         task::TaskManager &task_manager_;
 
-        UUID current_filesystem_id_;
+        CardVolume current_volume_;
         minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> current_directory_path_;
     };
 } // namespace cli

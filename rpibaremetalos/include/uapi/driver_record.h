@@ -14,6 +14,8 @@
 //  A driver's record is userland/drivers/records/<name>.c:
 //
 //      DRIVER_RECORD = {DRIVER_RECORD_HEADER, .version_ = 1, .name_ = "hw-rng", .serves_ = {CHANNEL_NAME_HW_RNG}};
+//
+//  A driver that uses sc_Malloc() says how much in max_heap_: without it, it gets none.
 
 #include <stdint.h>
 
@@ -29,7 +31,7 @@
 #define DRIVER_RECORD_MAX_SERVES    2
 #define DRIVER_RECORD_MAX_CALLS     8
 
-#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS))
+#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS) + 8)
 
 typedef struct DriverRecord
 {
@@ -44,6 +46,8 @@ typedef struct DriverRecord
     char devices_[DRIVER_RECORD_MAX_DEVICES][DRIVER_NAME_LENGTH];
     char serves_[DRIVER_RECORD_MAX_SERVES][DRIVER_NAME_LENGTH];
     char calls_[DRIVER_RECORD_MAX_CALLS][DRIVER_NAME_LENGTH];
+
+    uint64_t max_heap_;     //  bytes, a whole number of pages
 
     //  Zero, or the kernel refuses the file: a field added here means nothing to an older kernel.
 

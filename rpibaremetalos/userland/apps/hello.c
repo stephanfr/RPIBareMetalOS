@@ -304,6 +304,7 @@ static int TestDeviceCalls(unsigned long flags)
 #define ECHO_OP_HANG            8               /* spins at EL0 without replying, until it is killed */
 #define ECHO_OP_WHO             9               /* replies with the process id of the request's sender */
 #define ECHO_OP_EXITS           10              /* replies with how many clients have exited, then the last one's process id */
+#define ECHO_OP_HEAP            11              /* asks for a page of heap, and replies with 1 if it got one, else 0 */
 
 #define ECHO_DATA_SIZE          0x10000         /* the test-echo channel's data area */
 
@@ -511,6 +512,12 @@ static void ServeEchoChannel(unsigned long flags)
             case ECHO_OP_WHO:
                 PutWord(reply, from.client);
                 result = sc_ChannelReply(channel, 4, 0);
+                break;
+
+            case ECHO_OP_HEAP:
+                PutWord(reply, ((long)sc_Malloc(4096) > 0) ? 1 : 0);
+                PutWord(reply + 4, 0);
+                result = sc_ChannelReply(channel, 8, 0);
                 break;
 
             case ECHO_OP_EXITS:

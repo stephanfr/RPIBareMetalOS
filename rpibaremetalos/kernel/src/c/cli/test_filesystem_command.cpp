@@ -12,7 +12,6 @@
 
 #include "devices/physical_timer.h"
 #include "filesystem/boot_file.h"
-#include "filesystem/filesystems.h"
 #include "heaps.h"
 #include "services/driver_manager.h"
 #include "task/channels.h"
@@ -60,7 +59,7 @@ namespace cli::commands
             {
             }
 
-            const data_type &Data() const
+            data_type &Data()
             {
                 return data_;
             }
@@ -70,9 +69,9 @@ namespace cli::commands
                 return Ask({.operation = FILESYSTEM_VOLUME, .volume = volume});
             }
 
-            Answer Open(minstd::string_view path, uint32_t volume = FILESYSTEM_BOOT_VOLUME)
+            Answer Open(minstd::string_view path, uint32_t flags = 0, uint32_t volume = FILESYSTEM_BOOT_VOLUME)
             {
-                return AskAbout(path, {.operation = FILESYSTEM_OPEN, .volume = volume});
+                return AskAbout(path, {.operation = FILESYSTEM_OPEN, .volume = volume, .flags = flags});
             }
 
             Answer List(minstd::string_view path, uint64_t first)
@@ -85,12 +84,30 @@ namespace cli::commands
                 return Ask({.operation = FILESYSTEM_READ, .handle = handle, .offset = offset, .length = length});
             }
 
+            //  'length' bytes of Data().
+
+            Answer Write(uint64_t handle, uint64_t offset, uint32_t length)
+            {
+                return Ask({.operation = FILESYSTEM_WRITE, .handle = handle, .offset = offset, .length = length}, sizeof(FilesystemRequest), length);
+            }
+
+            //  One of the changes to a directory.
+
+            Answer Change(uint32_t operation, minstd::string_view path, minstd::string_view new_name = {})
+            {
+                FilesystemRequest request = {.operation = operation, .volume = FILESYSTEM_BOOT_VOLUME, .new_name_length = static_cast<uint32_t>(new_name.length())};
+
+                memcpy(request.path + path.length(), new_name.data(), new_name.length());
+
+                return AskAbout(path, request);
+            }
+
             Answer Close(uint64_t handle)
             {
                 return Ask({.operation = FILESYSTEM_CLOSE, .handle = handle});
             }
 
-            Answer Ask(const FilesystemRequest &request, size_t request_length = sizeof(FilesystemRequest))
+            Answer Ask(const FilesystemRequest &request, size_t request_length = sizeof(FilesystemRequest), size_t data_length = 0)
             {
                 Answer answer;
                 task::ChannelCall call;
@@ -99,6 +116,8 @@ namespace cli::commands
                 call.request_length = request_length;
                 call.reply = &answer.reply_;
                 call.reply_capacity = sizeof(answer.reply_);
+                call.data_out = data_.data();
+                call.data_out_length = data_length;
                 call.data_in = data_.data();
                 call.data_in_capacity = data_.size();
 
@@ -120,141 +139,108 @@ namespace cli::commands
             }
         };
 
-        //  Reads all of 'path' both ways, 64 KB at a time, and compares the bytes.
+        //  All of 'path' read from its start, then the same pieces from its end, each of which the service seeks to.
 
-        uint32_t CheckFile(CLISessionContext &context, Client &client, const char *path)
+        uint32_t CheckFile(CLISessionContext &context, Client &client, minstd::string_view path)
         {
             line_buffer buffer;
 
-            auto own = filesystems::OpenOnBootPartition(path);
-            const Answer opened = client.Open(minstd::string_view(path));
+            const Answer opened = client.Open(path);
+            const uint64_t handle = opened.reply_.handle;
+            const uint64_t size = opened.reply_.size;
+            const uint64_t pieces = (size + FILESYSTEM_DATA_SIZE - 1) / FILESYSTEM_DATA_SIZE;
 
-            if (own.Failed() || !opened.Gave(FILESYSTEM_SUCCESS) || (opened.reply_.size != *own->Size()))
+            minstd::heap_buffer<uint8_t> whole(__os_dynamic_heap_resource, size);
+
+            if (!opened.Gave(FILESYSTEM_SUCCESS) || (size == 0) || (whole.data() == nullptr))
             {
-                context << minstd::format(buffer, "  FAIL: {} did not open, or differs in size ({}, {})\n", path, opened.channel_, opened.reply_.result);
+                context << minstd::format(buffer, "  FAIL: {} did not open ({}, {}), or its {} bytes don't fit\n", path, opened.channel_, opened.reply_.result, size);
                 return 1;
             }
 
-            const uint64_t size = opened.reply_.size;
-            uint64_t offset = 0;
             bool same = true;
-            microseconds own_time(0);
-            microseconds service_time(0);
+            const auto start = PhysicalTimer::Now();
 
-            minstd::heap_buffer<uint8_t> expected(__os_dynamic_heap_resource, FILESYSTEM_DATA_SIZE);
-
-            while (same && (offset < size))
+            for (uint64_t piece = 0; same && (piece < pieces); piece++)
             {
-                const auto start = PhysicalTimer::Now();
+                const Answer read = client.Read(handle, piece * FILESYSTEM_DATA_SIZE, FILESYSTEM_DATA_SIZE);
 
-                expected.clear();
-                same = (own->Read(expected) == filesystems::FilesystemResultCodes::SUCCESS);
-
-                const auto middle = PhysicalTimer::Now();
-                const Answer read = client.Read(opened.reply_.handle, offset, FILESYSTEM_DATA_SIZE);
-
-                service_time += duration_cast<microseconds>(PhysicalTimer::Now() - middle);
-                own_time += duration_cast<microseconds>(middle - start);
-
-                same = same && read.Gave(FILESYSTEM_SUCCESS) && (read.data_length_ == expected.size()) && (read.data_length_ > 0) &&
-                       (memcmp(client.Data().data(), expected.data(), read.data_length_) == 0);
-                offset += read.data_length_;
+                same = read.Gave(FILESYSTEM_SUCCESS) && (whole.append(client.Data().data(), read.data_length_) == read.data_length_);
             }
 
-            //  Again from the middle, which the service has to seek to, and past the end.
+            const microseconds forwards = duration_cast<microseconds>(PhysicalTimer::Now() - start);
 
-            const uint64_t middle = size / 2;
-            uint8_t at_middle[16] = {};
-            minstd::heap_buffer<uint8_t> tail(__os_dynamic_heap_resource, sizeof(at_middle));
+            same = same && (whole.size() == size);
 
-            same = same && (own->Seek(static_cast<uint32_t>(middle)) == filesystems::FilesystemResultCodes::SUCCESS) &&
-                   (own->Read(tail) == filesystems::FilesystemResultCodes::SUCCESS);
+            for (uint64_t piece = pieces; same && (piece > 0); piece--)
+            {
+                const uint64_t offset = (piece - 1) * FILESYSTEM_DATA_SIZE;
+                const Answer read = client.Read(handle, offset, FILESYSTEM_DATA_SIZE);
 
-            const Answer sought = client.Read(opened.reply_.handle, middle, sizeof(at_middle));
+                same = read.Gave(FILESYSTEM_SUCCESS) && (read.data_length_ == minstd::min<uint64_t>(FILESYSTEM_DATA_SIZE, size - offset)) &&
+                       (memcmp(client.Data().data(), whole.data() + offset, read.data_length_) == 0);
+            }
 
-            same = same && sought.Gave(FILESYSTEM_SUCCESS) && (sought.data_length_ == tail.size()) &&
-                   (memcmp(client.Data().data(), tail.data(), tail.size()) == 0);
-
-            const Answer past = client.Read(opened.reply_.handle, size, FILESYSTEM_DATA_SIZE);
-            const Answer closed = client.Close(opened.reply_.handle);
-            const Answer after = client.Read(opened.reply_.handle, 0, 1);
+            const Answer past = client.Read(handle, size, FILESYSTEM_DATA_SIZE);
+            const Answer closed = client.Close(handle);
+            const Answer after = client.Read(handle, 0, 1);
 
             if (!same || !past.Gave(FILESYSTEM_SUCCESS) || (past.data_length_ != 0) || !closed.Gave(FILESYSTEM_SUCCESS) || !after.Gave(FILESYSTEM_BAD_HANDLE))
             {
-                context << minstd::format(buffer, "  FAIL: {} differs by {} of {} bytes, or its end or close did ({}, {}, {})\n", path, offset, size,
+                context << minstd::format(buffer, "  FAIL: {}, {} bytes, read differently from its end, or its end or close was wrong ({}, {}, {})\n", path, size,
                                           past.reply_.result, closed.reply_.result, after.reply_.result);
                 return 1;
             }
 
-            context << minstd::format(buffer, "  {}: {} bytes the same, in {} us from the kernel and {} us from the service\n", path, size,
-                                      own_time.count(), service_time.count());
+            context << minstd::format(buffer, "  {}: {} bytes in {} us, and the same from its end\n", path, size, forwards.count());
 
             return 0;
         }
 
-        //  Every entry the kernel sees in the directory is in the service's listing, in the same order, and no other.
+        //  A listing asked for an entry at a time is the one that comes in pages, and it has 'file' with its size.
 
-        uint32_t CheckListing(CLISessionContext &context, Client &client, const char *path)
+        uint32_t CheckListing(CLISessionContext &context, Client &client, minstd::string_view path, minstd::string_view file, uint64_t size)
         {
             line_buffer buffer;
 
-            auto filesystem = filesystems::GetBootFilesystem();
-
-            if (filesystem.Failed())
-            {
-                context << "  FAIL: no boot filesystem\n";
-                return 1;
-            }
-
-            auto directory = filesystem->GetDirectory(minstd::fixed_string<MAX_FILENAME_LENGTH>(path));
-
-            if (directory.Failed())
-            {
-                context << minstd::format(buffer, "  FAIL: the kernel has no {}\n", path);
-                return 1;
-            }
-
-            Answer page = client.List(minstd::string_view(path), 0);
             uint64_t count = 0;
-            uint64_t page_start = 0;
             bool same = true;
+            bool found = false;
 
-            auto compare = [&](const filesystems::FilesystemDirectoryEntry &entry)
+            for (;;)
             {
-                if (count - page_start == page.data_length_ / sizeof(FilesystemEntry))
+                const Answer page = client.List(path, count);
+                const size_t entries = page.data_length_ / sizeof(FilesystemEntry);
+
+                if (!page.Gave(FILESYSTEM_SUCCESS) || (entries == 0))
                 {
-                    page_start = count;
-                    page = client.List(minstd::string_view(path), count);
+                    same = same && page.Gave(FILESYSTEM_SUCCESS);
+                    break;
                 }
 
-                const size_t offset = (count - page_start) * sizeof(FilesystemEntry);
+                const FilesystemEntry entry = *reinterpret_cast<const FilesystemEntry *>(client.Data().data());
 
-                if (!page.Gave(FILESYSTEM_SUCCESS) || (offset + sizeof(FilesystemEntry) > page.data_length_))
+                if ((entries > 1) && same)
                 {
-                    same = false;
-                    return filesystems::FilesystemDirectoryVisitorCallbackStatus::FINISHED;
+                    const FilesystemEntry second = *reinterpret_cast<const FilesystemEntry *>(client.Data().data() + sizeof(FilesystemEntry));
+
+                    client.List(path, count + 1);
+                    same = (memcmp(&second, client.Data().data(), sizeof(second)) == 0);
                 }
 
-                const FilesystemEntry &listed = *reinterpret_cast<const FilesystemEntry *>(client.Data().data() + offset);
-                const minstd::string_view name(listed.name, strnlen(listed.name, sizeof(listed.name)));
+                const minstd::string_view name(entry.name, strnlen(entry.name, sizeof(entry.name)));
 
-                same = same && (name == minstd::string_view(entry.Name().c_str(), entry.Name().length())) && (listed.size == entry.Size()) &&
-                       (listed.attributes == entry.Attributes()) && ((listed.type == FILESYSTEM_ENTRY_DIRECTORY) == entry.IsDirectory());
+                found = found || ((name == file) && (entry.size == size) && (entry.type == FILESYSTEM_ENTRY_FILE));
                 count++;
+            }
 
-                return filesystems::FilesystemDirectoryVisitorCallbackStatus::NEXT;
-            };
-
-            const bool visited = (directory->VisitDirectory(compare) == filesystems::FilesystemResultCodes::SUCCESS);
-            const Answer end = client.List(minstd::string_view(path), count);
-
-            if (!visited || !same || (count == 0) || !end.Gave(FILESYSTEM_SUCCESS) || (end.data_length_ != 0))
+            if (!same || !found)
             {
-                context << minstd::format(buffer, "  FAIL: the listing of {} differs after {} entries\n", path, count);
+                context << minstd::format(buffer, "  FAIL: the listing of {}, {} entries: consistent {}, has {} {}\n", path, count, same, file, found);
                 return 1;
             }
 
-            context << minstd::format(buffer, "  {}: {} entries the same\n", path, count);
+            context << minstd::format(buffer, "  {}: {} entries, {} among them\n", path, count, file);
 
             return 0;
         }
@@ -277,7 +263,7 @@ namespace cli::commands
                 {"a directory's own name", client.Open("/drivers/"), FILESYSTEM_BAD_PATH},
                 {"a relative path", client.Open("hello.bin"), FILESYSTEM_BAD_PATH},
                 {"an empty path", client.Open(""), FILESYSTEM_BAD_PATH},
-                {"a missing volume", client.Open("/hello.bin", 1000), FILESYSTEM_NO_SUCH_VOLUME},
+                {"a missing volume", client.Open("/hello.bin", 0, 1000), FILESYSTEM_NO_SUCH_VOLUME},
                 {"a listing of a missing directory", client.List("/no_such_directory", 0), FILESYSTEM_NOT_FOUND},
                 {"a path over the limit", client.Ask(long_path), FILESYSTEM_BAD_REQUEST},
                 {"a short request", client.Ask(short_request, sizeof(FilesystemRequest) - 1), FILESYSTEM_BAD_REQUEST},
@@ -419,6 +405,163 @@ namespace cli::commands
             return 0;
         }
 
+        //  The writing test's own directory, and what its file holds.
+
+        constexpr minstd::string_view TEST_DIRECTORY("/filesystem test");
+        constexpr minstd::string_view RENAMED_DIRECTORY("/filesystem test 2");
+        constexpr minstd::string_view TEST_FILE("/filesystem test/written by the test.bin");
+        constexpr minstd::string_view RENAMED_FILE("/filesystem test/renamed.bin");
+
+        constexpr uint32_t TEST_FILE_SIZE = 200000;
+
+        constexpr uint8_t PatternAt(uint64_t offset, uint8_t generation)
+        {
+            return static_cast<uint8_t>((offset * 31) + ((offset >> 8) * 7) + generation);
+        }
+
+        Answer WritePattern(Client &client, uint64_t handle, uint64_t offset, uint32_t length, uint8_t generation)
+        {
+            for (uint32_t i = 0; i < length; i++)
+            {
+                client.Data()[i] = PatternAt(offset + i, generation);
+            }
+
+            return client.Write(handle, offset, length);
+        }
+
+        //  The file is all of generation 0 but for generation 1 from 'changed' to 'changed_end'.
+
+        bool HoldsPattern(Client &client, uint64_t handle, uint64_t changed, uint64_t changed_end)
+        {
+            for (uint64_t offset = 0; offset < TEST_FILE_SIZE;)
+            {
+                const Answer read = client.Read(handle, offset, FILESYSTEM_DATA_SIZE);
+
+                if (!read.Gave(FILESYSTEM_SUCCESS) || (read.data_length_ == 0) || (read.reply_.size != TEST_FILE_SIZE))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0; i < read.data_length_; i++, offset++)
+                {
+                    if (client.Data()[i] != PatternAt(offset, ((offset >= changed) && (offset < changed_end)) ? 1 : 0))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        void RemoveTestFiles(Client &client)
+        {
+            client.Change(FILESYSTEM_DELETE_FILE, TEST_FILE);
+            client.Change(FILESYSTEM_DELETE_FILE, RENAMED_FILE);
+            client.Change(FILESYSTEM_DELETE_DIRECTORY, TEST_DIRECTORY);
+            client.Change(FILESYSTEM_DELETE_DIRECTORY, RENAMED_DIRECTORY);
+        }
+
+        //  A directory and a file made, written, renamed and deleted.  The SD card's driver is killed under a write, and the service
+        //      once the file is written.
+
+        uint32_t CheckWriting(CLISessionContext &context, Client &client)
+        {
+            constexpr uint64_t CHANGED = 65000;
+            constexpr uint64_t CHANGED_END = CHANGED + 1500;
+
+            line_buffer buffer;
+            uint32_t failures = 0;
+
+            auto expect = [&](const char *what, const Answer &answer, int32_t expected = FILESYSTEM_SUCCESS)
+            {
+                if (!answer.Gave(expected))
+                {
+                    context << minstd::format(buffer, "  FAIL: {}: {}, {}, not {}\n", what, answer.channel_, answer.reply_.result, expected);
+                    failures++;
+                }
+            };
+
+            auto check = [&](const char *what, bool held)
+            {
+                if (!held)
+                {
+                    context << minstd::format(buffer, "  FAIL: {}\n", what);
+                    failures++;
+                }
+            };
+
+            RemoveTestFiles(client);
+
+            expect("creating a directory", client.Change(FILESYSTEM_CREATE_DIRECTORY, TEST_DIRECTORY));
+            expect("creating it again", client.Change(FILESYSTEM_CREATE_DIRECTORY, TEST_DIRECTORY), FILESYSTEM_ALREADY_EXISTS);
+            expect("writing a missing file", client.Open(TEST_FILE, FILESYSTEM_OPEN_WRITE), FILESYSTEM_NOT_FOUND);
+
+            const Answer created = client.Open(TEST_FILE, FILESYSTEM_OPEN_WRITE | FILESYSTEM_OPEN_CREATE);
+            const uint64_t handle = created.reply_.handle;
+
+            expect("creating a file", created);
+            expect("opening a file being written", client.Open(TEST_FILE), FILESYSTEM_BUSY);
+            expect("deleting an open file", client.Change(FILESYSTEM_DELETE_FILE, TEST_FILE), FILESYSTEM_BUSY);
+            expect("renaming an open file", client.Change(FILESYSTEM_RENAME_FILE, TEST_FILE, "renamed.bin"), FILESYSTEM_BUSY);
+            expect("writing past the end", client.Write(handle, 1, 1), FILESYSTEM_BAD_REQUEST);
+
+            //  Pieces that don't line up with the volume's clusters.
+
+            constexpr uint32_t PIECE = 50001;
+
+            const DriverStatus sd_card = GetDriverStatus(DriverId::SD_CARD);
+            const auto start = PhysicalTimer::Now();
+
+            for (uint64_t offset = 0; offset < TEST_FILE_SIZE; offset += PIECE)
+            {
+                expect("a write", WritePattern(client, handle, offset, static_cast<uint32_t>(minstd::min<uint64_t>(PIECE, TEST_FILE_SIZE - offset)), 0));
+            }
+
+            const microseconds took = duration_cast<microseconds>(PhysicalTimer::Now() - start);
+
+            RestartDriver(DriverId::SD_CARD);
+            expect("a write over the middle, the SD card's driver killed", WritePattern(client, handle, CHANGED, CHANGED_END - CHANGED, 1));
+            check("the SD card's driver did not restart", Await([&sd_card]() { return GetDriverStatus(DriverId::SD_CARD).starts > sd_card.starts; }));
+            check("the file read by its writer differs", HoldsPattern(client, handle, CHANGED, CHANGED_END));
+
+            const uint32_t starts = GetDriverStatus(DriverId::FILESYSTEM).starts;
+
+            RestartDriver(DriverId::FILESYSTEM);
+            check("the service did not restart", Await([starts]() { return GetDriverStatus(DriverId::FILESYSTEM).starts != starts; }));
+            expect("a write with an old handle", client.Write(handle, 0, 1), FILESYSTEM_STALE_HANDLE);
+
+            const Answer reader = client.Open(TEST_FILE);
+
+            expect("opening it to read", reader);
+            check("the file differs after a restart", HoldsPattern(client, reader.reply_.handle, CHANGED, CHANGED_END));
+            expect("writing a file open to read", client.Write(reader.reply_.handle, 0, 1), FILESYSTEM_READ_ONLY);
+            expect("closing it", client.Close(reader.reply_.handle));
+
+            expect("renaming to no name", client.Change(FILESYSTEM_RENAME_FILE, TEST_FILE, ""), FILESYSTEM_BAD_PATH);
+            expect("renaming the file", client.Change(FILESYSTEM_RENAME_FILE, TEST_FILE, "renamed.bin"));
+            expect("opening its old name", client.Open(TEST_FILE), FILESYSTEM_NOT_FOUND);
+            failures += CheckListing(context, client, TEST_DIRECTORY, "renamed.bin", TEST_FILE_SIZE);
+
+            expect("deleting a directory with a file", client.Change(FILESYSTEM_DELETE_DIRECTORY, TEST_DIRECTORY), FILESYSTEM_NOT_EMPTY);
+            expect("deleting the file", client.Change(FILESYSTEM_DELETE_FILE, RENAMED_FILE));
+            expect("deleting it again", client.Change(FILESYSTEM_DELETE_FILE, RENAMED_FILE), FILESYSTEM_NOT_FOUND);
+            expect("renaming the directory", client.Change(FILESYSTEM_RENAME_DIRECTORY, TEST_DIRECTORY, RENAMED_DIRECTORY.substr(1)));
+            expect("listing its old name", client.List(TEST_DIRECTORY, 0), FILESYSTEM_NOT_FOUND);
+            expect("deleting the directory", client.Change(FILESYSTEM_DELETE_DIRECTORY, RENAMED_DIRECTORY));
+            expect("listing it", client.List(RENAMED_DIRECTORY, 0), FILESYSTEM_NOT_FOUND);
+
+            RemoveTestFiles(client);
+
+            if (failures == 0)
+            {
+                context << minstd::format(buffer, "  {} bytes written in {} us, and intact after the SD card's driver and the service were killed\n", TEST_FILE_SIZE,
+                                          took.count());
+            }
+
+            return failures;
+        }
+
         //  What the kernel reads files with doesn't notice the service being restarted between two reads.
 
         uint32_t CheckBootFile(CLISessionContext &context, Client::data_type &data)
@@ -467,7 +610,7 @@ namespace cli::commands
 
         line_buffer buffer;
 
-        context << "\ntest filesystem: the EL0 filesystem service, against the kernel's own FAT32\n";
+        context << "\ntest filesystem: the EL0 filesystem service\n";
 
         auto data = dynamic_new<Client::data_type>();
 
@@ -491,11 +634,14 @@ namespace cli::commands
         {
             context << minstd::format(buffer, "  volume 0 is '{}'\n", minstd::string_view(reinterpret_cast<const char *>(client.Data().data()), volume.data_length_));
 
-            //  The restart comes first: the service then sees what the CLI's commands have changed since the boot.
+            const Answer hello = client.Open("/hello.bin");
+
+            client.Close(hello.reply_.handle);
 
             failures += CheckRestart(context, client) + CheckFile(context, client, "/hello.bin") + CheckFile(context, client, "/drivers/sd_card.drv") +
-                        CheckFile(context, client, "/kernel8.img") + CheckListing(context, client, "/") + CheckListing(context, client, "/drivers") +
-                        CheckRefusals(context, client) + CheckFileLimit(context, client) + CheckSwap(context, client) + CheckBootFile(context, *data);
+                        CheckFile(context, client, "/kernel8.img") + CheckListing(context, client, "/", "HELLO.BIN", hello.reply_.size) +
+                        CheckRefusals(context, client) + CheckFileLimit(context, client) + CheckWriting(context, client) + CheckSwap(context, client) +
+                        CheckBootFile(context, *data);
         }
 
         if (failures == 0)

@@ -14,7 +14,7 @@
 #include "devices/physical_timer.h"
 #include "devices/power_manager.h"
 #include "devices/rng_proxy.h"
-#include "devices/sd_card_proxy.h"
+#include "devices/sd_card_setup.h"
 #include "devices/std_streams.h"
 #include "devices/usb_chip.h"
 #include "devices/user_devices.h"
@@ -51,8 +51,10 @@ namespace
 
     constexpr milliseconds STABLE_RUN(30000);
 
-    //  A swap: for the new process to start and get ready, for the old one to hand over, and for callers to be parked.
+    //  A swap: for the new process to load its file, which takes as long as others keep the SD card busy, for it to get ready
+    //      after that, for the old one to hand over, and for callers to be parked.  The old one serves until it hands over.
 
+    constexpr milliseconds LOAD_LIMIT(30000);
     constexpr milliseconds STAGE_LIMIT(3000);
     constexpr milliseconds QUIESCE_LIMIT(500);
     constexpr milliseconds PARK_LIMIT(2000);
@@ -116,10 +118,14 @@ namespace
     minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
 
     constexpr ExpectedDriver Expected(minstd::string_view name, DeviceCapabilities devices, ChannelId serves,
-                                      ChannelCapabilities calls = NO_CHANNEL_CAPABILITIES)
+                                      ChannelCapabilities calls = NO_CHANNEL_CAPABILITIES, uint64_t max_heap = 0)
     {
-        return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves), .calls_ = calls}}};
+        return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves), .calls_ = calls}, .max_heap_ = max_heap}};
     }
+
+    //  Room for the service to grow without a new kernel.
+
+    constexpr uint64_t FILESYSTEM_MAX_HEAP = 16 * 1024 * 1024;
 
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], nullptr, EchoDriverCase, nullptr, nullptr},
@@ -129,7 +135,7 @@ namespace
         {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, nullptr},
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", nullptr, WiFiDriverArgument, nullptr, CycleWiFiPower},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
-        {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD)), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
+        {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD), FILESYSTEM_MAX_HEAP), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -242,7 +248,7 @@ namespace
         minstd::string_view last_swap_failure_;     //  written before failed_swaps_ counts it
 
         BasicDriverFiles<KeptDriverFile> files_;
-        KeptDriverFilePointer staged_file_;         //  the swap's new process's, from QUIESCING on
+        KeptDriverFilePointer staged_file_;         //  the swap's new process's, once it has loaded it
 
         DriverProcess processes_[2];
         minstd::atomic<uint32_t> serving_{0};       //  the driver's process; the other is a swap's, or nothing
@@ -358,7 +364,7 @@ namespace
 
     task::IODoorbell manager_doorbell;
 
-    minstd::atomic<bool> boot_filesystem_mounted{false};
+    minstd::atomic<bool> boot_filesystem_served{false};
 
     class DriverManagerTask : public Runnable
     {
@@ -436,7 +442,7 @@ namespace
             case DriverState::REFUSED:
                 slot.swap_requested_.store(false, minstd::memory_order_release);
 
-                if (wanted && (!driver.OnTheCard() || boot_filesystem_mounted.load(minstd::memory_order_acquire)))
+                if (wanted && (!driver.OnTheCard() || boot_filesystem_served.load(minstd::memory_order_acquire)))
                 {
                     slot.next_delay_ = FIRST_RESTART_DELAY;
                     Launch(id, now);
@@ -621,7 +627,7 @@ namespace
                 //  Before the fork: the new process may ask to take over at once.
 
                 slot.ready_.store(0, minstd::memory_order_release);
-                slot.swap_deadline_ = now + STAGE_LIMIT;
+                slot.swap_deadline_ = now + LOAD_LIMIT;
                 slot.SetPhase(SwapPhase::STAGING);
 
                 if (!Fork(id, other, now, driver.file, {}))
@@ -631,6 +637,16 @@ namespace
                 break;
 
             case SwapPhase::STAGING:
+                if (!slot.staged_file_)
+                {
+                    slot.staged_file_ = TakeFile(other);
+
+                    if (slot.staged_file_)
+                    {
+                        slot.swap_deadline_ = now + STAGE_LIMIT;
+                    }
+                }
+
                 if (other.Released() || (now >= slot.swap_deadline_))
                 {
                     FailSwap(id, (slot.refused_.load(minstd::memory_order_acquire) == other.Id()) ? "its file is missing or refused"
@@ -638,8 +654,6 @@ namespace
                 }
                 else if (slot.ready_.load(minstd::memory_order_acquire) == other.Id())
                 {
-                    slot.staged_file_ = TakeFile(other);
-
                     if (!slot.staged_file_)
                     {
                         FailSwap(id, "the new process's file could not be kept");
@@ -1116,9 +1130,9 @@ bool AwaitBundleDrivers()
     return true;
 }
 
-void NotifyBootFilesystemMounted()
+void NotifyBootFilesystemServed()
 {
-    boot_filesystem_mounted.store(true, minstd::memory_order_release);
+    boot_filesystem_served.store(true, minstd::memory_order_release);
     manager_doorbell.Ring();
 }
 
