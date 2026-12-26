@@ -17,7 +17,8 @@
 //      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
 //      one serves on.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
 //
-//  The console's and SD card's drivers are in the kernel image.  The others are files on the boot partition, read at every
+//  The console's and SD card's drivers are in the boot bundle (services/boot_bundle.h), and the system halts if
+//      either is missing or refused.  The others are files on the boot partition, read at every
 //      start, and one that is wanted before the partition is mounted waits for it.
 
 #include <stdint.h>
@@ -106,6 +107,11 @@ void NotifyProcessReleased(uint32_t process_id);
 //  The file of 'task', the caller, is missing or was refused, and the task is about to exit.
 
 void NotifyDriverRefused(const task::TaskImpl &task);
+
+//  Waits, for a limited time, until the boot bundle's drivers serve.  False if one doesn't, which leaves the manager trying to
+//      restart it.  Doesn't return if one is refused.
+
+bool AwaitBundleDrivers();
 
 //  Drivers on the boot partition can start.
 

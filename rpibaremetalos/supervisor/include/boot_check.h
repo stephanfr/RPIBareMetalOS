@@ -6,8 +6,8 @@
 
 #include <stdint.h>
 
-//  Every core calls this before it leaves for the kernel.  Core 0 checks the signatures of the hypervisor and the kernel
-//      where they will run, and the others wait for it.  Returns only if both are good.
+//  Every core calls this before it leaves for the kernel.  Core 0 puts the boot bundle's hypervisor in its place, and
+//      checks its signature and the kernel's where they will run, while the others wait.  Returns only if both are good.
 
 void MonitorBootCheck(uint64_t core);
 

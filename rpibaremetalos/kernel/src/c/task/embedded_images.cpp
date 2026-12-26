@@ -6,10 +6,6 @@
 
 #include <string.h>
 
-extern "C" const uint8_t __embedded_console_start[];
-extern "C" const uint8_t __embedded_console_end[];
-extern "C" const uint8_t __embedded_sd_card_start[];
-extern "C" const uint8_t __embedded_sd_card_end[];
 extern "C" const uint8_t __embedded_update_test_valid_start[];
 extern "C" const uint8_t __embedded_update_test_valid_end[];
 extern "C" const uint8_t __embedded_update_test_old_start[];
@@ -32,8 +28,6 @@ namespace
     };
 
     const ImageBounds IMAGES[] = {
-        {"console.drv", __embedded_console_start, __embedded_console_end},
-        {"sd_card.drv", __embedded_sd_card_start, __embedded_sd_card_end},
         {"update_test_valid.bin", __embedded_update_test_valid_start, __embedded_update_test_valid_end},
         {"update_test_old.bin", __embedded_update_test_old_start, __embedded_update_test_old_end},
         {"update_test_kernel.bin", __embedded_update_test_kernel_start, __embedded_update_test_kernel_end},

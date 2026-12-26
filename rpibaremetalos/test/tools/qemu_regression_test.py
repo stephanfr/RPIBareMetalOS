@@ -23,8 +23,8 @@
 #   python3 qemu_regression_test.py --qemu <qemu-binary> \
 #                                   --armstub <supervisor.elf> \
 #                                   --kernel <kernel8.img> \
-#                                   --hypervisor <hypervisor.bin> \
-#                                   --hypervisor-audit <hypervisor.bin built for audit mode> \
+#                                   --bundle <boot_bundle.bin> \
+#                                   --bundle-audit <boot_bundle.bin with a hypervisor built for audit mode> \
 #                                   --sdimage <sd.img> \
 #                                   [--machine raspi3b] [--memory 2G]
 
@@ -44,6 +44,7 @@ REFUSAL_WAIT = 4
 
 # Where QEMU's generic loader puts the device tree: below both machines' VideoCore memory, clear of the kernel
 DTB_ADDRESS = 0x30000000
+BUNDLE_ADDRESS = 0x8000000     # include/boot_bundle_config.h
 
 
 def hypervisor_abi() -> str:
@@ -127,7 +128,7 @@ def case4_result_ok(output: str) -> bool:
     return is_interleaving_of_two(re.sub(r'\s+', '', match.group(1)), 'case4:isolated')
 
 
-def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
+def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         machine: str = 'raspi3b',
         memory: str = '',
         extra_cmdline: str = '',
@@ -163,7 +164,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         f'{f" -m {memory}" if memory else ""}'
         f' -kernel {armstub}'
         f' -device loader,file={kernel},addr=0x80000,force-raw=on'
-        f' -device loader,file={hypervisor},addr=0x40000,force-raw=on'
+        f' -device loader,file={bundle},addr={BUNDLE_ADDRESS:#x},force-raw=on'
         f'{f" -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on" if dtb else ""}'
         f' -drive file={sdimage},if=sd,format=raw'
         f'{usb_args}'
@@ -1002,40 +1003,108 @@ def core_addresses(monitor: str) -> list:
     return [int(address, 16) for address in re.findall(rb'\bPC=([0-9a-f]+)', answer)]
 
 
-def boot_refusals(qemu: str, armstub: str, kernel: str, hypervisor: str, machine: str, memory: str) -> int:
+def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
+    """Where the hypervisor and then each driver lie in a boot bundle: (offset, signed length)."""
+    files = []
+    offset, header = 0, 0x40
+
+    while bundle[offset + header:offset + header + 4] == b'SIMG':
+        length = int.from_bytes(bundle[offset + header + 0x10:offset + header + 0x18], 'little')
+        files.append((offset, length))
+        offset, header = (offset + length + 0xFFF) & ~0xFFF, 0
+
+    return files
+
+
+def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
+    """The kernel stops, and says why, if the console's or the SD card's driver is missing or altered."""
+    import tempfile
+
+    with open(bundle, 'rb') as image:
+        good = image.read()
+
+    _, (console, console_length), (sd_card, sd_card_length) = bundled_files(good)
+
+    def flipped(offset: int) -> bytes:
+        return good[:offset] + bytes([good[offset] ^ 1]) + good[offset + 1:]
+
+    cases = (
+        ('console driver altered', flipped(console + console_length - 1), 'console', 'is not signed by a key'),
+        ('SD card driver altered', flipped(sd_card + sd_card_length - 1), 'sd-card', 'is not signed by a key'),
+        ('SD card driver missing', good[:sd_card] + bytes(0x1000), 'sd-card', 'is not in the boot bundle'),
+    )
+
+    failures = 0
+
+    for label, image, driver, reason in cases:
+        with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
+            path = os.path.join(directory, 'boot_bundle.bin')
+
+            with open(path, 'wb') as output:
+                output.write(image)
+
+            child = pexpect.spawn(
+                f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+                f' -device loader,file={kernel},addr=0x80000,force-raw=on'
+                f' -device loader,file={path},addr={BUNDLE_ADDRESS:#x},force-raw=on'
+                f' -drive file={sdimage},if=sd,format=raw'
+                f' -serial stdio -display none -no-reboot -append "console=ttys0,57600 host=qemu"',
+                encoding='utf-8', timeout=TIMEOUT)
+
+            try:
+                stopped = child.expect([f"The system can't run without the '{driver}' driver", PROMPT, pexpect.EOF, pexpect.TIMEOUT])
+                output = child.before
+                went_on = child.expect([PROMPT, pexpect.EOF, pexpect.TIMEOUT], timeout=3) == 0 if stopped == 0 else True
+            finally:
+                child.terminate(force=True)
+
+        if (stopped == 0) and not went_on and (reason in output):
+            print(f'PASS [boot stopped: {label}]')
+        else:
+            print(f'FAIL [boot stopped: {label}]: outcome {stopped}, output:\n{output}')
+            failures += 1
+
+    return failures
+
+
+def boot_refusals(qemu: str, armstub: str, kernel: str, bundle: str, machine: str, memory: str) -> int:
     """The supervisor starts nothing if either image isn't signed: no output, and every core still in its region."""
     import tempfile
 
     with open(kernel, 'rb') as image:
         good_kernel = image.read()
-    with open(hypervisor, 'rb') as image:
-        good_hypervisor = image.read()
+    with open(bundle, 'rb') as image:
+        good_bundle = image.read()
+
+    hypervisor_length = bundled_files(good_bundle)[0][1]
 
     def flipped(image: bytes, offset: int) -> bytes:
         return image[:offset] + bytes([image[offset] ^ 1]) + image[offset + 1:]
 
     # The signed-image header is at 0x40 in both, and 0x80 bytes long
     cases = (
-        ('kernel, last byte changed', flipped(good_kernel, len(good_kernel) - 1), good_hypervisor),
-        ('hypervisor, one byte changed', good_kernel, flipped(good_hypervisor, len(good_hypervisor) // 2)),
-        ('kernel, not signed', good_kernel[:0x40] + bytes(0x80) + good_kernel[0xC0:], good_hypervisor),
-        ('hypervisor in the place of the kernel', good_hypervisor, good_hypervisor),
+        ('kernel, last byte changed', flipped(good_kernel, len(good_kernel) - 1), good_bundle),
+        ('hypervisor, one byte changed', good_kernel, flipped(good_bundle, hypervisor_length // 2)),
+        ('hypervisor of an impossible length', good_kernel, good_bundle[:0x50] + b'\xff' * 8 + good_bundle[0x58:]),
+        ('no boot bundle', good_kernel, bytes(0x1000)),
+        ('kernel, not signed', good_kernel[:0x40] + bytes(0x80) + good_kernel[0xC0:], good_bundle),
+        ('hypervisor in the place of the kernel', good_bundle[:hypervisor_length], good_bundle),
     )
 
     failures = 0
 
-    for label, kernel_image, hypervisor_image in cases:
+    for label, kernel_image, bundle_image in cases:
         with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
-            paths = [os.path.join(directory, name) for name in ('kernel8.img', 'hypervisor.bin', 'monitor')]
+            paths = [os.path.join(directory, name) for name in ('kernel8.img', 'boot_bundle.bin', 'monitor')]
 
-            for path, image in zip(paths, (kernel_image, hypervisor_image)):
+            for path, image in zip(paths, (kernel_image, bundle_image)):
                 with open(path, 'wb') as output:
                     output.write(image)
 
             child = pexpect.spawn(
                 f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
                 f' -device loader,file={paths[0]},addr=0x80000,force-raw=on'
-                f' -device loader,file={paths[1]},addr=0x40000,force-raw=on'
+                f' -device loader,file={paths[1]},addr={BUNDLE_ADDRESS:#x},force-raw=on'
                 f' -monitor unix:{paths[2]},server,nowait -serial stdio -display none -no-reboot',
                 encoding='utf-8', timeout=REFUSAL_WAIT)
 
@@ -1059,9 +1128,9 @@ def main() -> int:
     parser.add_argument('--qemu',    required=True, help='Path to qemu-system-aarch64')
     parser.add_argument('--armstub', required=True, help='Path to armstub_minimal.elf')
     parser.add_argument('--kernel',  required=True, help='Path to kernel8.img')
-    parser.add_argument('--hypervisor', required=True, help='Path to hypervisor.bin, loaded at 0x40000')
-    parser.add_argument('--hypervisor-audit', required=True,
-                        help='Path to a hypervisor.bin built with HYP_ALLOW_STAGE2_AUDIT=1, for pass 2')
+    parser.add_argument('--bundle', required=True, help='Path to boot_bundle.bin')
+    parser.add_argument('--bundle-audit', required=True,
+                        help='Path to a boot_bundle.bin whose hypervisor is built with HYP_ALLOW_STAGE2_AUDIT=1, for pass 2')
     parser.add_argument('--sdimage', required=True, help='Path to sd.img')
     parser.add_argument('--machine', default='raspi3b',
                         help='QEMU machine model (default: raspi3b)')
@@ -1072,18 +1141,22 @@ def main() -> int:
     args = parser.parse_args()
 
     print(f'=== {args.machine}: images the supervisor must refuse ===')
-    if boot_refusals(args.qemu, args.armstub, args.kernel, args.hypervisor, args.machine, args.memory) != 0:
+    if boot_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.machine, args.memory) != 0:
+        return 1
+
+    print(f'\n=== {args.machine}: drivers the kernel must stop without ===')
+    if driver_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory) != 0:
         return 1
 
     print(f'\n=== {args.machine} Pass 1: default alignment ===')
-    result = run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
+    result = run(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage,
                  machine=args.machine, memory=args.memory, dtb=args.dtb, usb='direct')
     if result != 0:
         return result
 
     usb_topology = ', USB stick behind a hub' if args.machine == 'raspi3b' else ''
     print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed, console at 115200 baud{usb_topology} ===')
-    return run(args.qemu, args.armstub, args.kernel, args.hypervisor_audit, args.sdimage,
+    return run(args.qemu, args.armstub, args.kernel, args.bundle_audit, args.sdimage,
                machine=args.machine, memory=args.memory,
                extra_cmdline=' strict_align=1 sd_speed=default', usb='hub', baud=115200, audit=True)
 

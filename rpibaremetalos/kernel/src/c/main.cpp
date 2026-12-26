@@ -251,6 +251,11 @@ extern "C" void kernel_main()
     StartNetworkTask();
     StartWiFiTask();
 
+    if (!AwaitBundleDrivers())
+    {
+        printf("The console's or the SD card's driver is not serving\n");
+    }
+
     //  The SD card's driver runs at EL0, so the filesystems mount once the driver manager has it serving.
 
     filesystems::MountSDCardFilesystems();

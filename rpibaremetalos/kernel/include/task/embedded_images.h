@@ -4,19 +4,16 @@
 
 #pragma once
 
-//  Driver files linked into the kernel image (kernel/src/asm/embedded_images.S): those needed to reach the SD card,
-//      where the other drivers are.  The loader takes "embedded:<name>" for one
-//      of them.  The update_test_*.bin images among them are not drivers: `test hypervisor` stages those.
+//  Images linked into the kernel (kernel/src/asm/embedded_images.S): the update_test_*.bin that `test hypervisor` stages as
+//      live updates.
 
 #include <stddef.h>
 #include <stdint.h>
 
-constexpr char EMBEDDED_IMAGE_PREFIX[] = "embedded:";
-
 struct EmbeddedImage
 {
     const char *name;
-    const uint8_t *image;               //  page aligned, in the kernel's read-only data
+    const uint8_t *image;               //  in the kernel's read-only data
     size_t size;
 };
 

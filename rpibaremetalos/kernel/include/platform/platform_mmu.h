@@ -9,6 +9,7 @@
 #include <array>
 
 #include "asm_globals.h"
+#include "boot_bundle_config.h"
 #include "hypervisor_config.h"
 
 #include "platform/address_space_layout.h"
@@ -266,6 +267,9 @@ protected:
             ForbidExecution(kernel_page_table_[i]);
         }
 
+        static_assert(BOOT_BUNDLE_SIZE == BYTES_1M * 2, "the boot bundle is one level-1 block");
+        Stage2map1to1_[BOOT_BUNDLE_ADDRESS / level1_blocksize_].S2AP = Stage2AccessPermission::EL1_READ_ONLY;
+
         MapKernelImageByPage();
     }
 
@@ -343,6 +347,7 @@ protected:
         const uint64_t top = (uint64_t)videocore_memory_start_ + videocore_memory_size_;
 
         AddReservedRegion(base, top - base);
+        AddReservedRegion(BOOT_BUNDLE_ADDRESS, BOOT_BUNDLE_SIZE);
     }
 
     minstd::array<ReservedMemoryRegion, MAX_RESERVED_MEMORY_REGIONS> reserved_regions_;

@@ -4,6 +4,7 @@
 
 #include "boot_check.h"
 
+#include "boot_bundle_config.h"
 #include "cpu_part_nums.h"
 #include "hypervisor_config.h"
 #include "kernel_image_config.h"
@@ -120,6 +121,28 @@ static uint32_t Verify(uint64_t address, uint64_t available, const SignedImagePo
     return result == SIGNED_IMAGE_SUCCESS;
 }
 
+//  Copies the bundle's hypervisor to where it runs, and checks it there: the copy is what will run.  Its length isn't
+//      trusted until then.
+
+static uint32_t PlaceHypervisor(const SignedImagePolicy *policy)
+{
+    const volatile uint64_t *source = (const volatile uint64_t *)(uintptr_t)BOOT_BUNDLE_ADDRESS;
+    volatile uint64_t *destination = (volatile uint64_t *)(uintptr_t)HYPERVISOR_LOAD_ADDRESS;
+    const uint64_t length = source[(HYPERVISOR_HDR_SIGNED + SIGNED_IMAGE_HDR_LENGTH) / sizeof(uint64_t)];
+
+    if (length > HYPERVISOR_IMAGE_MAX)
+    {
+        return 0;
+    }
+
+    for (uint64_t i = 0; i < (length + sizeof(uint64_t) - 1) / sizeof(uint64_t); i++)
+    {
+        destination[i] = source[i];
+    }
+
+    return Verify(HYPERVISOR_LOAD_ADDRESS, length, policy);
+}
+
 void MonitorBootCheck(uint64_t core)
 {
     if (core != 0)
@@ -146,7 +169,7 @@ void MonitorBootCheck(uint64_t core)
 
     SetCounterToFullSpeed(IdentifyBoardType());
 
-    if (!Verify(HYPERVISOR_LOAD_ADDRESS, HYPERVISOR_IMAGE_MAX, &HYPERVISOR_POLICY))
+    if (!PlaceHypervisor(&HYPERVISOR_POLICY))
     {
         MonitorBootRefused(2);
     }

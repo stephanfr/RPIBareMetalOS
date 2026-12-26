@@ -8,22 +8,25 @@
 
 #include <atomic>
 #include <fixed_string>
+#include <minimalstdio.h>
 
 #include "devices/log.h"
 #include "devices/physical_timer.h"
+#include "devices/power_manager.h"
 #include "devices/rng_proxy.h"
 #include "devices/sd_card_proxy.h"
+#include "devices/std_streams.h"
 #include "devices/usb_chip.h"
 #include "devices/user_devices.h"
 #include "devices/user_device_registry.h"
 #include "devices/wifi_chip.h"
+#include "services/boot_bundle.h"
 #include "services/driver_file.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/stats_db.h"
 #include "task/channel_graph.h"
 #include "task/channel_registry.h"
 #include "task/channels.h"
-#include "task/embedded_images.h"
 #include "task/io_doorbell.h"
 #include "task/runnable.h"
 #include "task/task_impl.h"
@@ -56,12 +59,15 @@ namespace
 
     constexpr uint32_t DRIVER_PRIORITY = 3;
 
+    constexpr milliseconds BUNDLE_DRIVERS_LIMIT(20000);
+    constexpr milliseconds BUNDLE_DRIVERS_POLL(10);
+
     //  What the kernel knows of a driver before it has read its file, whose record says the rest.
 
     struct DriverDefinition
     {
         ExpectedDriver expected;
-        const char *file;                   //  a loader path: "embedded:<name>" for one in the kernel, else on the boot partition
+        const char *file;                   //  a loader path: "bundle:<name>" for one in the boot bundle, else on the boot partition
         unsigned long (*argument)();        //  null: 0
         bool (*start_at_boot)();            //  null: only when asked
         void (*before_start)();             //  on the manager's task before each start, restarts included; may sleep
@@ -74,7 +80,7 @@ namespace
 
         bool OnTheCard() const
         {
-            return strncmp(file, EMBEDDED_IMAGE_PREFIX, sizeof(EMBEDDED_IMAGE_PREFIX) - 1) != 0;
+            return strncmp(file, BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) != 0;
         }
 
         constexpr const ChannelGrants &Channels() const
@@ -108,8 +114,8 @@ namespace
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], EchoDriverCase, nullptr, nullptr, true},
         {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "drivers/hw_rng.drv", nullptr, HardwareRNGPresent, nullptr, true},
-        {Expected("console", CapabilityFor(UserDeviceId::CONSOLE_UART), ChannelId::CONSOLE), "embedded:console.drv", nullptr, Always, nullptr, false},
-        {Expected("sd-card", CapabilityFor(UserDeviceId::SD_CARD), ChannelId::SD_CARD), "embedded:sd_card.drv", SDCardDriverArgument, Always, nullptr, false},
+        {Expected("console", CapabilityFor(UserDeviceId::CONSOLE_UART), ChannelId::CONSOLE), "bundle:console", nullptr, Always, nullptr, false},
+        {Expected("sd-card", CapabilityFor(UserDeviceId::SD_CARD), ChannelId::SD_CARD), "bundle:sd-card", SDCardDriverArgument, Always, nullptr, false},
         {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, false},
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", WiFiDriverArgument, nullptr, CycleWiFiPower, false},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", UsbDriverArgument, UsbPresent, CycleUsbPower, false},
@@ -459,6 +465,11 @@ namespace
 
                 if (slot.refused_.load(minstd::memory_order_acquire) == process.Id())
                 {
+                    if (!driver.OnTheCard())
+                    {
+                        StopForWantOf(driver);
+                    }
+
                     LogError("Driver '%s' stays down\n", driver.Name().data());
                     slot.wanted_.store(false, minstd::memory_order_release);
                     process.id_.store(0);
@@ -489,6 +500,15 @@ namespace
                 }
                 break;
             }
+        }
+
+        //  Without a console or an SD card there is nothing to go on to.
+
+        static void StopForWantOf(const DriverDefinition &driver)
+        {
+            UseEL2Console();
+            printf("The system can't run without the '%s' driver: check boot_bundle.bin.  Halting.\n", driver.Name().data());
+            PowerManager().Halt();
         }
 
         //  One step of a swap, or the start of one that was asked for.  Both processes are alive as far as the manager
@@ -738,6 +758,21 @@ namespace
 
     DriverManagerTask manager_task;
 
+    bool Serving(const DriverDefinition &driver)
+    {
+        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+        {
+            const ChannelId channel = static_cast<ChannelId>(id);
+
+            if (((driver.Channels().serves_ & CapabilityFor(channel)) != 0) && (GetChannel(channel).Server() == 0))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     //  The slot of the driver 'task' runs.
 
     minstd::optional<minstd::reference_wrapper<DriverSlot>> SlotOf(const task::TaskImpl &task)
@@ -875,6 +910,27 @@ void NotifyDriverRefused(const task::TaskImpl &task)
     {
         found->get().refused_.store(task.ProcessId(), minstd::memory_order_release);
     }
+}
+
+bool AwaitBundleDrivers()
+{
+    milliseconds waited(0);
+
+    for (const DriverDefinition &driver : DRIVERS)
+    {
+        while (!driver.OnTheCard() && !Serving(driver))
+        {
+            if (waited >= BUNDLE_DRIVERS_LIMIT)
+            {
+                return false;
+            }
+
+            task::TaskImpl::GetTask().SleepFor(duration_cast<minstd::chrono::microseconds>(BUNDLE_DRIVERS_POLL));
+            waited += BUNDLE_DRIVERS_POLL;
+        }
+    }
+
+    return true;
 }
 
 void NotifyBootFilesystemMounted()

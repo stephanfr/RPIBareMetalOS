@@ -26,6 +26,7 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/devices/wifi_join.cpp \
 			kernel/src/c/devices/wifi_scan.cpp \
 			kernel/src/c/platform/platform_sw_rngs.cpp \
+			kernel/src/c/services/boot_bundle.cpp \
 			kernel/src/c/services/driver_file.cpp \
 			kernel/src/c/services/os_entity_registry.cpp \
 			kernel/src/c/services/murmur_hash.cpp \

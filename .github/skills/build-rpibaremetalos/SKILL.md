@@ -165,7 +165,8 @@ the RPi:
 | File | Description |
 |------|-------------|
 | `kernel8.img` | The OS kernel binary, signed (loaded by the GPU bootloader) |
-| `hypervisor.bin` | The EL2 hypervisor, signed |
+| `boot_bundle.bin` | What must be in memory before the SD card can be read: the EL2 hypervisor and the console's and SD card's drivers, each signed. The firmware loads it (`initramfs` in `config.txt`), so copy the matching `config.txt` too |
+| `hypervisor.bin` | The EL2 hypervisor alone, signed: only for `hypervisor update`, not for booting |
 | `supervisor.bin` | ARM stub — runs first on all 4 cores, and starts the kernel only if both signatures are good |
 | `bcm2710-rpi-3-b-plus.dtb` | Device tree — RPi 3B+ |
 | `bcm2711-rpi-4-b.dtb` | Device tree — RPi 4B |
@@ -227,7 +228,8 @@ automatically via `postCreateCommand`.
 |---------|-------|-----|
 | `aarch64-none-elf-gcc: not found` | `TOOLS` points to wrong location | Set `TOOLS` or create `~/dev_tools` symlink (see Toolchain section) |
 | `cannot find -lminimalclib` | Dep libraries not built | Run dep build steps above |
-| Board shows no output; green LED blinks in groups of 2 or 3 | The ARM stub refused `hypervisor.bin` (2) or `kernel8.img` (3) | Copy `supervisor.bin`, `hypervisor.bin` and `kernel8.img` from the same build |
+| Board shows no output; green LED blinks in groups of 2 or 3 | The ARM stub refused the hypervisor in `boot_bundle.bin` (2) or `kernel8.img` (3) | Copy `supervisor.bin`, `boot_bundle.bin`, `kernel8.img` and `config.txt` from the same build |
+| Boot halts with "The system can't run without the '...' driver" | The console's or SD card's driver is missing from `boot_bundle.bin`, or was refused | Copy `boot_bundle.bin` and `kernel8.img` from the same build |
 | `supervisor.bin: No such file` | supervisor not present | File is pre-committed; run `git lfs pull` |
 | `sd.img: No such file` | LFS file missing | Run `git lfs pull` |
 | Linker errors about undefined refs | Stale dep `.a` files | Rebuild deps with `make aarch64` |

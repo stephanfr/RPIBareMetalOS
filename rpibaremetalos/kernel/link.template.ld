@@ -4,6 +4,7 @@
  *      include only preprocessor directives.
  */
 
+#include "boot_bundle_config.h"
 #include "os_config.h"
 #include "os_memory_config.h"
 
@@ -171,6 +172,7 @@ SECTIONS
 
 ASSERT((__start & 0xFFF) == 0, "the kernel image must start on a page")
 ASSERT(__rodata_start >= __text_end, "read-only data must follow the code")
+ASSERT(__os_process_start - S_KERNEL_VA_BASE <= BOOT_BUNDLE_ADDRESS, "the kernel must end below the boot bundle")
 ASSERT(ADDR(.data) >= __rodata_end, "writable data must follow the read-only data")
 
 __bss_size_in_double_words = (__bss_end - __bss_start) >> 3;

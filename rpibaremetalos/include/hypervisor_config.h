@@ -9,7 +9,8 @@
 
 #include "asm_config.h" //  MAX_CORES
 
-//  Region layout: 0x40000-0x7FFFF, directly below the kernel at 0x80000.  The kernel must never touch it.
+//  Region layout: 0x40000-0x7FFFF, directly below the kernel at 0x80000.  The kernel must never touch it.  The
+//      supervisor copies the hypervisor there from the boot bundle (boot_bundle_config.h).
 
 #define HYPERVISOR_LOAD_ADDRESS 0x40000
 #define HYPERVISOR_REGION_SIZE 0x40000

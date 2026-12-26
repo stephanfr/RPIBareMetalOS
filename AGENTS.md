@@ -158,9 +158,9 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
   device: the interfaces kernel code uses, the proxies that call an EL0 driver, and the drivers still in the kernel.
 - **`kernel/config/`** -- the limits the kernel builds its dependencies with (`minimaltcpip_config.h`).
 - **`hypervisor/`** -- EL2, built and updated separately (`hypervisor/AGENTS.md`).
-- **`supervisor/`** -- EL3, the armstub.  It checks the signatures of `hypervisor.bin` and `kernel8.img` in memory and
-  starts neither if one is bad: the green LED then blinks 2 for the hypervisor or 3 for the kernel, with no console
-  output.  It trusts the keys it was built with, so copy all three files to a board together.
+- **`supervisor/`** -- EL3, the armstub.  It copies the hypervisor out of `boot_bundle.bin`, checks its signature and
+  `kernel8.img`'s, and starts neither if one is bad: the green LED then blinks 2 for the hypervisor or 3 for the kernel,
+  with no console output.  It trusts the keys it was built with, so copy all three files to a board together.
 - **`crypto/`** -- the signed-image header and its check for EL1, EL2 and EL3, the tool that signs images, and the
   committed test key.  It calls only `deps/minimalcrypto`, uses no FP/SIMD and is compiled by each component.  Cryptographic
   primitives come from that library: don't write one here.
@@ -175,8 +175,9 @@ A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `ma
 that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
 `<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  The kernel reads it at every start, so a changed driver needs only its file copied.
-The console's and SD card's drivers are linked into the kernel instead (`EMBEDDED_DRIVERS`).  What drivers share goes in
-`userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
+The console's and SD card's drivers are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
+which the firmware loads: a changed one needs only that file copied, and the system halts if either is missing or
+refused.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.
 

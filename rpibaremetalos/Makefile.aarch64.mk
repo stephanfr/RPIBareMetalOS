@@ -228,11 +228,11 @@ DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RU
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
 #  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card are
-#      linked into the kernel, and the others go in /drivers on its boot partition.
+#      in the boot bundle, and the others go in /drivers on its boot partition.
 
-EMBEDDED_DRIVERS := console sd_card
+BUNDLE_DRIVERS := console sd_card
 CARD_DRIVERS := hw_rng test_nic wifi usb
-USER_DRIVERS := $(EMBEDDED_DRIVERS) $(CARD_DRIVERS)
+USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
@@ -326,14 +326,13 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 
 user: checkdirs $(USER_BIN) $(DRIVER_FILES)
 
-#  The driver files linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
-#      isn't in the assembler's dependency output, so the object names them here.
-
-EMBEDDED_IMAGES := $(foreach driver,$(EMBEDDED_DRIVERS),$(USER_BUILD)/$(driver).drv)
+BUNDLE_DRIVER_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv)
 CARD_DRIVER_FILES := $(foreach driver,$(CARD_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
-$(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES) $(HYPERVISOR_TEST_IMAGES)
+#  .incbin isn't in the assembler's dependency output, so the object names its images here.
+
+$(BUILD_ROOT)/asm/embedded_images.o: $(HYPERVISOR_TEST_IMAGES)
 
 SUPERVISOR_ROOT    := supervisor
 SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image/supervisor.elf
@@ -353,7 +352,7 @@ supervisor:
 $(SUPERVISOR_ELF) $(SUPERVISOR_BIN): supervisor
 	@:
 
-#  The EL2 hypervisor is its own build and its own file on the boot partition, so it can be updated without a
+#  The EL2 hypervisor is its own build, and boots from the boot bundle, so it can be updated without a
 #      kernel rebuild: 'make hypervisor' rebuilds only it.  The kernel refuses to boot without a compatible one.
 
 HYPERVISOR_ROOT := hypervisor
@@ -393,13 +392,37 @@ HYPERVISOR_AUDIT_TEST_BIN := $(HYPERVISOR_ROOT)/image/audit/hypervisor.bin
 hypervisor-audit-test:
 	$(MAKE) -C $(HYPERVISOR_ROOT) BUILD_ROOT=build/audit IMAGE_DIR=image/audit HYP_ALLOW_STAGE2_AUDIT=1
 
+$(HYPERVISOR_AUDIT_TEST_BIN): hypervisor-audit-test
+	@:
+
+#  The boot bundle (include/boot_bundle_config.h): the hypervisor and the drivers, each padded to a page, and a page of
+#      zeros, so that what was in memory before is never taken for another.
+
+BOOT_BUNDLE := $(BUILD_ROOT)/boot_bundle.bin
+BOOT_BUNDLE_AUDIT_TEST := $(BUILD_ROOT)/boot_bundle_audit.bin
+BOOT_BUNDLE_SIZE := $(shell sed -n 's/^#define BOOT_BUNDLE_SIZE \(0x[0-9A-Fa-f]*\).*/\1/p' include/boot_bundle_config.h)
+
+define MAKE_BOOT_BUNDLE
+	@rm -f $@ $@.partial
+	for image in $(filter %.bin %.drv,$^); do cat $$image >> $@.partial && truncate -s %4096 $@.partial || exit 1; done
+	truncate -s +4096 $@.partial
+	@test $$(stat -c %s $@.partial) -le $$(($(BOOT_BUNDLE_SIZE))) || { echo "ERROR: the boot bundle is longer than BOOT_BUNDLE_SIZE"; exit 1; }
+	mv $@.partial $@
+endef
+
+$(BOOT_BUNDLE): $(HYPERVISOR_BIN) $(BUNDLE_DRIVER_FILES)
+	$(MAKE_BOOT_BUNDLE)
+
+$(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_DRIVER_FILES)
+	$(MAKE_BOOT_BUNDLE)
+
 #  The supervisor starts only a signed kernel.  Its header is include/kernel_image_config.h's.
 
 UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 
-$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
+$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
 	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
@@ -409,6 +432,7 @@ $(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(SUPERVISOR_ELF) $(SUPERVISOR_B
 	/bin/cp $(SUPERVISOR_BIN) image/.
 	/bin/cp $(HYPERVISOR_ELF) image/.
 	/bin/cp $(HYPERVISOR_BIN) image/.
+	/bin/cp $(BOOT_BUNDLE) image/.
 	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) image/hypervisor_v0_2.bin
 	/bin/cp $(HYPERVISOR_UNSIGNED_BIN) image/.
 	/bin/cp resources/*.txt image/.
@@ -463,7 +487,7 @@ deps: $(DEP_LIBS)
 deps_clean:
 	@for lib in $(DEP_LIB_NAMES); do $(MAKE) -C $(DEPS_ROOT)/$$lib clean || exit 1; done
 
-$(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) kernel/include/os_config.h kernel/include/os_memory_config.h
+$(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/boot_bundle_config.h kernel/include/os_config.h kernel/include/os_memory_config.h
 	$(CPREPROCESSOR) -Ikernel/include -Iinclude $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
 
 define make-asm-goal
@@ -524,24 +548,24 @@ echo:
 #  and the top, splitting usable RAM. Only the RPi4 layout exercises the
 #  fragmentation path.
 
-qemu-regression-rpi3: all hypervisor-audit-test
+qemu-regression-rpi3: all $(BOOT_BUNDLE_AUDIT_TEST)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
-		--hypervisor-audit $(HYPERVISOR_AUDIT_TEST_BIN) \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
+		--bundle-audit $(BOOT_BUNDLE_AUDIT_TEST) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI3_MACHINE) \
 		--dtb $(QEMU_RPI3_DTB)
 
-qemu-regression-rpi4: all hypervisor-audit-test
+qemu-regression-rpi4: all $(BOOT_BUNDLE_AUDIT_TEST)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
-		--hypervisor-audit $(HYPERVISOR_AUDIT_TEST_BIN) \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
+		--bundle-audit $(BOOT_BUNDLE_AUDIT_TEST) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI4_MACHINE) \
 		--memory $(QEMU_RPI4_MEMORY) \
@@ -566,7 +590,7 @@ endif
 QEMU_COMMON_FLAGS = \
 	-kernel $(IMAGE_DIR)/supervisor.elf \
 	-device loader,file=$(IMAGE_DIR)/kernel8.img,addr=0x80000,force-raw=on \
-	-device loader,file=$(IMAGE_DIR)/hypervisor.bin,addr=0x40000,force-raw=on \
+	-device loader,file=$(IMAGE_DIR)/boot_bundle.bin,addr=0x8000000,force-raw=on \
 	-drive file=$(IMAGE_DIR)/sd.img,if=sd,format=raw \
 	-serial stdio \
 	-display none \
@@ -594,7 +618,7 @@ qemu-cli-soak: all
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI3_MACHINE) \
 		$(SOAK_COMMON_ARGS)

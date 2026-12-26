@@ -56,6 +56,8 @@ _start:
 	mrs     x10, SCTLR_EL3
 	bic     x10, x10, #SCTLR_EL3_I
 	msr     SCTLR_EL3, x10
+	ic      iallu                           // the hypervisor was copied into place
+	dsb     nsh
 	isb
 
 	//  To the address that was checked, whatever the firmware put in kernel_entry32.

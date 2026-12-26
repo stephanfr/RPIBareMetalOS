@@ -11,8 +11,8 @@
 #include "devices/log.h"
 #include "heaps.h"
 #include "platform/memory_model.h"
+#include "services/boot_bundle.h"
 #include "signing_keys.h"
-#include "task/embedded_images.h"
 
 namespace task
 {
@@ -373,19 +373,19 @@ namespace task
         template <typename Result, typename Map>
         Result WithImage(const minstd::string &path, Map map)
         {
-            //  An embedded image is used where it lies in the kernel image.
+            //  A file in the boot bundle is used where it lies.
 
-            if (strncmp(path.c_str(), EMBEDDED_IMAGE_PREFIX, sizeof(EMBEDDED_IMAGE_PREFIX) - 1) == 0)
+            if (strncmp(path.c_str(), BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) == 0)
             {
-                EmbeddedImage embedded;
+                const auto file = FindInBootBundle(BootBundle(), minstd::string_view(path.c_str() + sizeof(BOOT_BUNDLE_PREFIX) - 1));
 
-                if (!FindEmbeddedImage(path.c_str() + sizeof(EMBEDDED_IMAGE_PREFIX) - 1, embedded))
+                if (!file.has_value())
                 {
-                    LogError("LoadUserBinary: no embedded image '%s'\n", path.c_str());
+                    LogError("LoadUserBinary: '%s' is not in the boot bundle\n", path.c_str());
                     return Result::Failure(TaskResultCodes::USER_BINARY_NOT_FOUND);
                 }
 
-                return map(minstd::byte_view(embedded.image, embedded.size));
+                return map(*file);
             }
 
             MemoryPagePointer file_block{0};

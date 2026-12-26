@@ -5,8 +5,8 @@
 #
 #  EL2 hypervisor build.
 #
-#  Produces image/hypervisor.bin, which the firmware (initramfs line in config.txt) or QEMU (-device loader)
-#      places at HYPERVISOR_LOAD_ADDRESS, and image/hypervisor.elf for GDB (add-symbol-file; it is linked at its
+#  Produces image/hypervisor.bin, which goes into the boot bundle, from which the supervisor copies it to
+#      HYPERVISOR_LOAD_ADDRESS, and image/hypervisor.elf for GDB (add-symbol-file; it is linked at its
 #      real physical address, so no offset is needed).
 #
 #  Built independently of the kernel: 'make' here, or 'make hypervisor' in the kernel tree, rebuilds only this.

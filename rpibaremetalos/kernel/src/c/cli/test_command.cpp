@@ -6331,9 +6331,14 @@ namespace cli::commands
                     killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
                 }
 
-                //  Reported after the manager's lines about the exit, so they don't interleave.
-
                 const uint32_t restarted = AwaitRestart(DriverId::SD_CARD, before.process_id);
+
+                //  Read into the long read's buffer, which the failed read left part written.
+
+                const auto next_read = sd_card.ReadFromBlock(long_read, 0, CHECK_BLOCKS);
+                const DriverStatus after = GetDriverStatus(DriverId::SD_CARD);
+
+                //  Reported after the manager's lines about the exit and the new driver's own, so they don't interleave.
 
                 if (killed_read_failed)
                 {
@@ -6344,11 +6349,6 @@ namespace cli::commands
                     context << "  FAIL: the read the sd-card driver was killed in succeeded\n";
                     failures++;
                 }
-
-                //  Read into the long read's buffer, which the failed read left part written.
-
-                const auto next_read = sd_card.ReadFromBlock(long_read, 0, CHECK_BLOCKS);
-                const DriverStatus after = GetDriverStatus(DriverId::SD_CARD);
 
                 if (next_read.Failed() || (memcmp(long_read, reference, CHECK_BLOCKS * BLOCK_SIZE) != 0))
                 {
