@@ -10,6 +10,9 @@ namespace
 {
     constexpr uint32_t SDCMD_INDEX_MASK = 0x3F;
     constexpr uint32_t SDCDIV_MAX = 0x7FF;
+    constexpr uint32_t SDEDM_FIFO_LEVEL_SHIFT = 4;
+    constexpr uint32_t SDEDM_FIFO_LEVEL_MASK = 0x1F;
+    constexpr uint32_t SDHOST_FIFO_WORDS = 16;
 } // namespace
 
 uint32_t SdhostCommandFor(uint32_t sdhci_command)
@@ -40,6 +43,35 @@ uint32_t SdhostCommandFor(uint32_t sdhci_command)
     }
 
     return sdcmd | SDCMD_NEW;
+}
+
+uint32_t SdhostFifoWords(uint32_t edm, bool write)
+{
+    const uint32_t level = (edm >> SDEDM_FIFO_LEVEL_SHIFT) & SDEDM_FIFO_LEVEL_MASK;
+
+    if (!write)
+    {
+        return level;
+    }
+
+    return (level < SDHOST_FIFO_WORDS) ? SDHOST_FIFO_WORDS - level : 0;
+}
+
+SdhostTransferEnd SdhostTransferEndOf(uint32_t edm, bool write)
+{
+    const uint32_t fsm = edm & SDEDM_FSM_MASK;
+
+    if ((fsm == SDEDM_IDENTMODE) || (fsm == SDEDM_DATAMODE))
+    {
+        return SdhostTransferEnd::IDLE;
+    }
+
+    //  A write also waits in WRITESTART1 before a block starts, with that block's words still in the FIFO.
+
+    const bool waiting = write ? ((fsm == SDEDM_WRITESTART1) && (SdhostFifoWords(edm, true) == SDHOST_FIFO_WORDS))
+                               : (fsm == SDEDM_READWAIT);
+
+    return waiting ? SdhostTransferEnd::WAITING_FOR_MORE : SdhostTransferEnd::RUNNING;
 }
 
 uint32_t SdhostDivider(uint32_t base_hz, uint32_t target_hz)

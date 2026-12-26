@@ -363,7 +363,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # driver swap -- the SD card's driver again, from its file on the card it serves, and a name that isn't a driver's.
         output = send_command('driver swap sd-card', timeout=30)
-        check('driver swap', output, "Driver 'sd-card' swapped: version 4")
+        check('driver swap', output, "Driver 'sd-card' swapped: version 5")
         output = send_command('driver swap nothing')
         check('driver swap', output, "There is no driver 'nothing'")
         output = send_command('list drivers')

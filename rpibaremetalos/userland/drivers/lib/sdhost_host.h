@@ -69,8 +69,10 @@ private:
     int Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, const SdhciData *data);
     int TransferData(const SdhciData &data, uint32_t command);
     void AbortDataTransfer(uint32_t command);
-    void ApplyFsmRule() const;
+    bool FinishTransfer(bool write) const;
+    void ForceDataMode() const;
     void DrainFifo() const;
+    void LogFailure(uint32_t command, uint32_t words_left);
 
     uint64_t registers_;
     uint32_t device_; //  sc_DeviceOpen's handle
@@ -79,5 +81,6 @@ private:
     uint32_t response_[4] = {};
     uint32_t error_flags_ = 0;
     uint32_t transfer_aborts_ = 0;
+    uint32_t failures_logged_ = 0;
     SdhciTransferAborter *aborter_ = nullptr;
 };

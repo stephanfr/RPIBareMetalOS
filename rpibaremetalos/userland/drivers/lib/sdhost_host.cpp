@@ -26,26 +26,29 @@ namespace
     constexpr uint32_t SDHBLC = 0x50;
 
     constexpr uint32_t SDCMD_NEW_TIMEOUT_MS = 2000;
-    constexpr uint32_t DATA_FLAG_TIMEOUT_MS = 2000;
+    constexpr uint32_t DATA_TIMEOUT_MS = 1000; //  beyond SDTOUT's 500 ms, so the controller reports a silent card first
+    constexpr uint32_t READ_END_TIMEOUT_MS = 1;
     constexpr uint32_t BUSY_TIMEOUT_MS = 2000;
 
-    constexpr uint32_t SDEDM_FSM_MASK = 0xF;
-    constexpr uint32_t SDEDM_FIFO_LEVEL_SHIFT = 4;
-    constexpr uint32_t SDEDM_FIFO_LEVEL_MASK = 0x1F;
     constexpr uint32_t SDEDM_READ_THRESHOLD_SHIFT = 14;
     constexpr uint32_t SDEDM_WRITE_THRESHOLD_SHIFT = 9;
     constexpr uint32_t SDEDM_THRESHOLD = 4;
     constexpr uint32_t SDEDM_THRESHOLDS_MASK = (0x1F << 9) | (0x1F << 14);
     constexpr uint32_t SDHOST_FIFO_WORDS = 16;
+    constexpr uint32_t FIFO_BURST_WORDS = 8;
+
+    constexpr uint32_t FAILURES_LOGGED = 8;
 
     constexpr uint32_t SDHCFG_SDIO_IRPT_EN = 0x20;
 
-    //  Every status bit but DATA_FLAG: the data flag marks the FIFO group a transfer waits for, and it is raised per
-    //      group as the data moves, so clearing it after a command would strand the transfer's wait.
+    //  Every status bit but DATA_FLAG.
 
     constexpr uint32_t SDHSTS_ERROR_BITS = SDHSTS_FIFO_ERROR | SDHSTS_CRC7 | SDHSTS_CRC16 | SDHSTS_CMD_TIME_OUT |
                                            SDHSTS_REW_TIME_OUT | SDHSTS_SDIO_IRPT | SDHSTS_BLOCK_IRPT |
                                            SDHSTS_BUSY_IRPT;
+
+    constexpr uint32_t SDHSTS_TRANSFER_ERRORS = SDHSTS_FIFO_ERROR | SDHSTS_CRC7 | SDHSTS_CRC16 | SDHSTS_CMD_TIME_OUT |
+                                                SDHSTS_REW_TIME_OUT;
 
     uint64_t Ticks()
     {
@@ -63,6 +66,61 @@ namespace
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
 
         return (frequency >= 1000000) ? frequency / 1000000 : 1;
+    }
+
+    //  Polls 'done' briefly at full speed and then sleeping between polls, as SdhciHost's waits do; false on a timeout.
+
+    template <typename Done>
+    bool Poll(uint32_t timeout_ms, Done done)
+    {
+        const uint64_t ticks_per_us = TicksPerMicrosecond();
+        const uint64_t start = Ticks();
+        const uint64_t spin_end = start + (200 * ticks_per_us);
+        const uint64_t deadline = start + (static_cast<uint64_t>(timeout_ms) * 1000 * ticks_per_us);
+
+        for (;;)
+        {
+            //  Read before 'done', so a wait that slept past its deadline still looks once more.
+
+            const uint64_t now = Ticks();
+
+            if (done())
+            {
+                return true;
+            }
+
+            if (now >= deadline)
+            {
+                return false;
+            }
+
+            if (now >= spin_end)
+            {
+                sc_Sleep(500);
+            }
+        }
+    }
+
+    char *AppendText(char *next, const char *text)
+    {
+        while (*text != 0)
+        {
+            *next++ = *text++;
+        }
+
+        return next;
+    }
+
+    char *AppendHex(char *next, uint32_t value)
+    {
+        static const char hex[] = "0123456789abcdef";
+
+        for (int shift = 28; shift >= 0; shift -= 4)
+        {
+            *next++ = hex[(value >> shift) & 0xF];
+        }
+
+        return next;
     }
 } // namespace
 
@@ -83,35 +141,9 @@ void SdhostHost::Write(uint32_t offset, uint32_t value) const
     DeviceWrite32(registers_ + offset, value);
 }
 
-//  The page is allowed, so these are plain loads and stores; the waits poll like SdhciHost's, briefly at full speed
-//      and then sleeping between polls.
-
 bool SdhostHost::WaitFor(uint32_t offset, uint32_t mask, bool set, uint32_t timeout_ms) const
 {
-    const uint64_t ticks_per_us = TicksPerMicrosecond();
-    const uint64_t start = Ticks();
-    const uint64_t spin_end = start + (200 * ticks_per_us);
-    const uint64_t deadline = start + (static_cast<uint64_t>(timeout_ms) * 1000 * ticks_per_us);
-
-    for (;;)
-    {
-        if (((Read(offset) & mask) != 0) == set)
-        {
-            return true;
-        }
-
-        const uint64_t now = Ticks();
-
-        if (now >= deadline)
-        {
-            return false;
-        }
-
-        if (now >= spin_end)
-        {
-            sc_Sleep(500);
-        }
-    }
+    return Poll(timeout_ms, [&]() { return ((Read(offset) & mask) != 0) == set; });
 }
 
 int SdhostHost::IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms)
@@ -151,12 +183,12 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
 
     Write(SDCMD, 0);
 
+    //  Cleared before the command, never after it: a short transfer may already have reported its errors by then.
+
+    Write(SDHSTS, SDHSTS_ERROR_BITS | SDHSTS_DATA_FLAG);
+
     if (has_data)
     {
-        //  A DATA_FLAG left from an earlier transfer would let the first group's wait pass before its data arrived.
-
-        Write(SDHSTS, SDHSTS_DATA_FLAG);
-
         Write(SDHBCT, data->block_size);
         Write(SDHBLC, data->blocks);
     }
@@ -166,6 +198,11 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
 
     if (!WaitFor(SDCMD, SDCMD_NEW, false, timeout_ms))
     {
+        if (has_data)
+        {
+            LogFailure(command, (data->block_size / 4) * data->blocks);
+        }
+
         return SDHCI_FAILED;
     }
 
@@ -173,6 +210,12 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
 
     if ((Read(SDCMD) & SDCMD_FAIL) != 0)
     {
+        if (has_data)
+        {
+            LogFailure(command, (data->block_size / 4) * data->blocks);
+            AbortDataTransfer(command);
+        }
+
         Write(SDHSTS, status & SDHSTS_ERROR_BITS);
 
         if ((status & SDHSTS_CMD_TIME_OUT) != 0)
@@ -185,7 +228,10 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
         return SDHCI_ERROR_WITH_FLAGS;
     }
 
-    Write(SDHSTS, status & SDHSTS_ERROR_BITS);
+    if (!has_data)
+    {
+        Write(SDHSTS, status & SDHSTS_ERROR_BITS);
+    }
 
     switch (command & CMD_RESPONSE_MASK)
     {
@@ -208,8 +254,8 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
         return SDHCI_FAILED;
     }
 
-    //  A busy response needs no wait: the command is done when SDCMD.NEW clears, and the busy interrupt is raised
-    //      only when SDHCFG enables it, which the bring-up leaves clear.
+    //  A busy response isn't waited for: the busy interrupt needs SDHCFG to enable it, which the bring-up doesn't.
+    //      After a write the caller asks the card, with CMD13, when it is ready.
 
     if (((command & CMD_AUTO_CMD12) != 0) && has_data)
     {
@@ -224,55 +270,81 @@ int SdhostHost::Issue(uint32_t command, uint32_t argument, uint32_t timeout_ms, 
     return SDHCI_OK;
 }
 
+//  Moves the words by the FIFO's level, which counts them; SDHSTS's DATA_FLAG only says that there were some.
+
 int SdhostHost::TransferData(const SdhciData &data, uint32_t command)
 {
     const bool write = (command & CMD_READ) == 0;
-    const uint32_t words = data.block_size / 4;
-    const uint32_t groups = (words + 3) / 4; //  a transfer shorter than a word group, like the 8-byte SCR, is one
     uint32_t *next = data.buffer;
+    uint32_t words = (data.block_size / 4) * data.blocks;
 
-    for (uint32_t block = 0; block < data.blocks; block++)
+    while (words > 0)
     {
-        for (uint32_t group = 0; group < groups; group++)
+        const uint32_t burst = (words < FIFO_BURST_WORDS) ? words : FIFO_BURST_WORDS;
+        uint32_t ready = 0;
+
+        const bool moving = Poll(DATA_TIMEOUT_MS, [&]()
+                                 {
+                                     ready = SdhostFifoWords(Read(SDEDM), write);
+                                     return (ready >= burst) || ((Read(SDHSTS) & SDHSTS_TRANSFER_ERRORS) != 0);
+                                 });
+
+        if (!moving || (ready < burst))
         {
-            if (!WaitFor(SDHSTS, SDHSTS_DATA_FLAG, true, DATA_FLAG_TIMEOUT_MS))
-            {
-                return SDHCI_FAILED;
-            }
+            LogFailure(command, words);
+            return SDHCI_FAILED;
+        }
 
-            const uint32_t count = ((group == groups - 1) && ((words % 4) != 0)) ? (words % 4) : 4;
+        const uint32_t count = (ready < words) ? ready : words;
 
+        for (uint32_t word = 0; word < count; word++)
+        {
             if (write)
             {
-                for (uint32_t word = 0; word < count; word++)
-                {
-                    Write(SDDATA, *next++);
-                }
+                Write(SDDATA, *next++);
             }
             else
             {
-                for (uint32_t word = 0; word < count; word++)
-                {
-                    *next++ = Read(SDDATA);
-                }
+                *next++ = Read(SDDATA);
             }
         }
+
+        words -= count;
     }
 
-    ApplyFsmRule();
+    if (!FinishTransfer(write) || ((Read(SDHSTS) & SDHSTS_TRANSFER_ERRORS) != 0))
+    {
+        LogFailure(command, 0);
+        return SDHCI_FAILED;
+    }
 
     return SDHCI_OK;
 }
 
-//  After a data transfer the FSM is left in its data state; FORCE_DATA_MODE returns it, or the next command is
-//      rejected.
+//  A command sent while the FSM still moves a write's last words, or waits for the card to accept them, spoils the
+//      write.  A read's words are all here by now, so its FSM only gets time to check the CRC.
 
-void SdhostHost::ApplyFsmRule() const
+bool SdhostHost::FinishTransfer(bool write) const
+{
+    const bool ended = Poll(write ? DATA_TIMEOUT_MS : READ_END_TIMEOUT_MS,
+                            [&]() { return SdhostTransferEndOf(Read(SDEDM), write) != SdhostTransferEnd::RUNNING; });
+
+    if (!ended && write)
+    {
+        return false;
+    }
+
+    ForceDataMode();
+
+    return true;
+}
+
+void SdhostHost::ForceDataMode() const
 {
     const uint32_t edm = Read(SDEDM);
     const uint32_t fsm = edm & SDEDM_FSM_MASK;
 
-    if ((fsm == SDEDM_READWAIT) || (fsm == SDEDM_WRITESTART1))
+    if ((fsm != SDEDM_IDENTMODE) && (fsm != SDEDM_DATAMODE))
     {
         Write(SDEDM, edm | SDEDM_FORCE_DATA_MODE);
     }
@@ -286,8 +358,9 @@ void SdhostHost::AbortDataTransfer(uint32_t command)
     //      racing a card still sending.
 
     Write(SDHBLC, 0);
-    ResetCommandAndDataLines();
+    ForceDataMode();
     DrainFifo();
+    Write(SDHSTS, SDHSTS_ERROR_BITS | SDHSTS_DATA_FLAG);
 
     if (aborter_ != nullptr)
     {
@@ -295,27 +368,48 @@ void SdhostHost::AbortDataTransfer(uint32_t command)
     }
 }
 
-//  A transfer cut short leaves its words in the FIFO: the next transfer's first group would read them, or, with the
-//      FIFO full, never be pushed at all.  SDEDM's FIFO count says how many there are; reading SDDATA pops one.
+//  A transfer cut short leaves its words in the FIFO, where the next one would find them.  Reading SDDATA pops one.
 
 void SdhostHost::DrainFifo() const
 {
-    for (uint32_t word = 0; word < SDHOST_FIFO_WORDS; word++)
+    for (uint32_t word = 0; (word < SDHOST_FIFO_WORDS) && (SdhostFifoWords(Read(SDEDM), false) != 0); word++)
     {
-        if (((Read(SDEDM) >> SDEDM_FIFO_LEVEL_SHIFT) & SDEDM_FIFO_LEVEL_MASK) == 0)
-        {
-            return;
-        }
-
         (void)Read(SDDATA);
     }
 }
 
+//  The registers as the failure left them, so a board's log tells what went wrong.
+
+void SdhostHost::LogFailure(uint32_t command, uint32_t words_left)
+{
+    if (failures_logged_ == FAILURES_LOGGED)
+    {
+        return;
+    }
+
+    failures_logged_++;
+
+    char line[128];
+    char *next = AppendText(line, "sd-card driver: SDHOST command ");
+
+    next = AppendHex(next, SdhostCommandFor(command));
+    next = AppendText(next, " failed: SDHSTS ");
+    next = AppendHex(next, Read(SDHSTS));
+    next = AppendText(next, ", SDEDM ");
+    next = AppendHex(next, Read(SDEDM));
+    next = AppendText(next, ", words left ");
+    next = AppendHex(next, words_left);
+    *next++ = '\n';
+    *next = 0;
+
+    sc_Write(line);
+}
+
 void SdhostHost::ResetCommandAndDataLines() const
 {
-    //  SDHOST has no line-reset register: the FSM rule and a fresh command are what recovery means here.
+    //  SDHOST has no line-reset register: an idle FSM and a fresh command are what recovery means here.
 
-    ApplyFsmRule();
+    ForceDataMode();
 }
 
 int SdhostHost::RecoverFromCommandTimeout() const
@@ -349,11 +443,11 @@ int SdhostHost::Reset() const
 
     Write(SDEDM, edm);
 
-    SleepMs(10);
+    SleepMs(20);
 
     Write(SDVDD, 1);
 
-    SleepMs(10);
+    SleepMs(20);
 
     Write(SDHCFG, SDHCFG_REL_CMD_LINE | SDHCFG_WIDE_INT_BUS | SDHCFG_SLOW_CARD);
 
@@ -365,6 +459,7 @@ int SdhostHost::Reset() const
 int SdhostHost::SwitchClockRate(uint32_t target_hz) const
 {
     Write(SDCDIV, SdhostDivider(host_clock_hz_, target_hz));
+    Write(SDTOUT, ClockHz(target_hz) / 2); //  500 ms, the longest a card may take over a write
 
     SleepMs(5);
 
@@ -404,19 +499,5 @@ void SdhostHost::ClearInterruptFlags() const
 
 char *SdhostHost::DescribeRegisters(char *next) const
 {
-    static const char hex[] = "0123456789abcdef";
-
-    for (const char *label = "sdhcfg "; *label != 0; label++)
-    {
-        *next++ = *label;
-    }
-
-    const uint32_t sdhcfg = Read(SDHCFG);
-
-    for (int shift = 28; shift >= 0; shift -= 4)
-    {
-        *next++ = hex[(sdhcfg >> shift) & 0xF];
-    }
-
-    return next;
+    return AppendHex(AppendText(next, "sdhcfg "), Read(SDHCFG));
 }
