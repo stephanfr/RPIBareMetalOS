@@ -4,6 +4,8 @@
 
 #include "services/driver_manager.h"
 
+#include <string.h>
+
 #include <atomic>
 #include <fixed_string>
 
@@ -21,6 +23,7 @@
 #include "task/channel_graph.h"
 #include "task/channel_registry.h"
 #include "task/channels.h"
+#include "task/embedded_images.h"
 #include "task/io_doorbell.h"
 #include "task/runnable.h"
 #include "task/task_impl.h"
@@ -48,12 +51,17 @@ namespace
     constexpr milliseconds QUIESCE_LIMIT(500);
     constexpr milliseconds PARK_LIMIT(2000);
 
+    //  Above the default of 1, at which a task never earns the counter to preempt a busy one when its wait ends: a driver
+    //      sharing a core with one would serve, or read its own file, one step per tick.
+
+    constexpr uint32_t DRIVER_PRIORITY = 3;
+
     //  What the kernel knows of a driver before it has read its file, whose record says the rest.
 
     struct DriverDefinition
     {
         ExpectedDriver expected;
-        const char *file;                   //  a loader path: "embedded:<name>" for one in the kernel
+        const char *file;                   //  a loader path: "embedded:<name>" for one in the kernel, else on the boot partition
         unsigned long (*argument)();        //  null: 0
         bool (*start_at_boot)();            //  null: only when asked
         void (*before_start)();             //  on the manager's task before each start, restarts included; may sleep
@@ -62,6 +70,11 @@ namespace
         minstd::string_view Name() const
         {
             return expected.name_;
+        }
+
+        bool OnTheCard() const
+        {
+            return strncmp(file, EMBEDDED_IMAGE_PREFIX, sizeof(EMBEDDED_IMAGE_PREFIX) - 1) != 0;
         }
 
         constexpr const ChannelGrants &Channels() const
@@ -82,7 +95,8 @@ namespace
         return 19 | (test_echo_flags.exchange(0) << 8);
     }
 
-    constexpr const char *TEST_ECHO_FILES[] = {"embedded:test_echo.drv", "embedded:test_echo_altered.drv", "embedded:hw_rng.drv"};
+    constexpr const char *TEST_ECHO_FILES[] = {"drivers/test_echo.drv", "drivers/test_echo_altered.drv", "drivers/hw_rng.drv",
+                                               "drivers/no_such_file.drv"};
 
     minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
 
@@ -93,12 +107,12 @@ namespace
 
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], EchoDriverCase, nullptr, nullptr, true},
-        {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "embedded:hw_rng.drv", nullptr, HardwareRNGPresent, nullptr, true},
+        {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "drivers/hw_rng.drv", nullptr, HardwareRNGPresent, nullptr, true},
         {Expected("console", CapabilityFor(UserDeviceId::CONSOLE_UART), ChannelId::CONSOLE), "embedded:console.drv", nullptr, Always, nullptr, false},
         {Expected("sd-card", CapabilityFor(UserDeviceId::SD_CARD), ChannelId::SD_CARD), "embedded:sd_card.drv", SDCardDriverArgument, Always, nullptr, false},
-        {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "embedded:test_nic.drv", nullptr, nullptr, nullptr, false},
-        {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "embedded:wifi.drv", WiFiDriverArgument, nullptr, CycleWiFiPower, false},
-        {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "embedded:usb.drv", UsbDriverArgument, UsbPresent, CycleUsbPower, false},
+        {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, false},
+        {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", WiFiDriverArgument, nullptr, CycleWiFiPower, false},
+        {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", UsbDriverArgument, UsbPresent, CycleUsbPower, false},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -321,6 +335,8 @@ namespace
 
     task::IODoorbell manager_doorbell;
 
+    minstd::atomic<bool> boot_filesystem_mounted{false};
+
     class DriverManagerTask : public Runnable
     {
     public:
@@ -397,7 +413,7 @@ namespace
             case DriverState::REFUSED:
                 slot.swap_requested_.store(false, minstd::memory_order_release);
 
-                if (wanted)
+                if (wanted && (!driver.OnTheCard() || boot_filesystem_mounted.load(minstd::memory_order_acquire)))
                 {
                     slot.next_delay_ = FIRST_RESTART_DELAY;
                     Launch(id, now);
@@ -682,7 +698,7 @@ namespace
 
             const unsigned long argument = (driver.argument != nullptr) ? driver.argument() : 0;
 
-            auto forked = task::GetTaskManager().ForkDriverTask(file, argument, task::TaskDefinition{driver.Name().data()}, driver.expected);
+            auto forked = task::GetTaskManager().ForkDriverTask(file, argument, task::TaskDefinition{driver.Name().data(), DRIVER_PRIORITY}, driver.expected);
 
             uint32_t process_id = 0;
 
@@ -859,6 +875,12 @@ void NotifyDriverRefused(const task::TaskImpl &task)
     {
         found->get().refused_.store(task.ProcessId(), minstd::memory_order_release);
     }
+}
+
+void NotifyBootFilesystemMounted()
+{
+    boot_filesystem_mounted.store(true, minstd::memory_order_release);
+    manager_doorbell.Ring();
 }
 
 void NotifyDriverServing()

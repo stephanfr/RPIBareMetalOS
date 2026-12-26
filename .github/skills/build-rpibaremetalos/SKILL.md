@@ -173,6 +173,7 @@ the RPi:
 | `cmdline.txt` | Kernel command line |
 | `sd.img` | Virtual FAT32 disk image (used by QEMU; also on real hardware) |
 | `hello.bin` | The EL0 test program (`userland/apps/hello.c`) that user tasks load from the boot partition. On a real card it is a separate file: copy it every time `hello.c` changes, or `test usertask` runs an old program |
+| `drivers/*.drv` | The signed EL0 drivers for the RNG, USB, WiFi and the tests, which the kernel reads from `/drivers` on the boot partition. Copy the folder with every kernel; a driver whose file is missing stays down |
 | `LICENCE.broadcom` | Required licence file for Broadcom firmware |
 
 ---

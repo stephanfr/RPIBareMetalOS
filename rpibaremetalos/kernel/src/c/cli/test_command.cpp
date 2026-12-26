@@ -5580,7 +5580,7 @@ namespace cli::commands
             return false;
         }
 
-        //  The driver manager runs hello.bin case 19 from the kernel's embedded copy as the test-echo driver: started,
+        //  The driver manager runs hello.bin case 19 as the test-echo driver: started,
         //      crashed twice and restarted after 100 then 200 ms, hung at EL0 and killed, restarted after 400 ms, then
         //      stopped by a kill while it waits for a request.  Started again, its restart delay is back to 100 ms.
 
@@ -5997,7 +5997,7 @@ namespace cli::commands
             return failures;
         }
 
-        //  A file changed since it was signed, or another driver's, is not run: at a start, nor in a swap, which leaves the
+        //  A file changed since it was signed, another driver's, or a missing one is not run: at a start, nor in a swap, which leaves the
         //      running driver serving.  A refused driver stays down until it is started again.
 
         uint32_t CheckRefusedFiles(CLISessionContext &context)
@@ -6005,7 +6005,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS})
+            for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS, TestEchoFile::MISSING})
             {
                 const uint32_t starts = GetDriverStatus(DriverId::TEST_ECHO).starts;
 

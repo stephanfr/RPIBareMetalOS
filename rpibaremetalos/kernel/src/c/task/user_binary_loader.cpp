@@ -3,9 +3,6 @@
 #include <string.h>
 
 #include <buffer>
-#include <list>
-#include <__memory_resource/monotonic_buffer_resource.h>
-#include <__memory_resource/polymorphic_allocator.h>
 
 #include "os_entity.h"
 
@@ -16,13 +13,18 @@
 #include "platform/memory_model.h"
 #include "signing_keys.h"
 #include "task/embedded_images.h"
+#include "task/mutex.h"
 
 namespace task
 {
     namespace
     {
-        constexpr uint32_t MAX_FILESYSTEMS_TO_SEARCH = 8;
         constexpr uint64_t CACHE_LINE_SIZE = 64;
+
+        //  One file at a time: the filesystem's lock is a spin lock held through the card's reads, so a second loader on the
+        //      same core would keep the first from running for a timeslice at each read.
+
+        Mutex read_lock;
 
         constexpr uint64_t RoundUpToPage(uint64_t value)
         {
@@ -98,41 +100,6 @@ namespace task
             size_t size_;
         };
 
-        //  The boot partition is where the build's mcopy puts the user binary, alongside
-        //      kernel8.img and cmdline.txt.
-
-        filesystems::Filesystem *FindBootFilesystem()
-        {
-            using uuid_node_type = minstd::list<UUID>::node_type;
-
-            alignas(uuid_node_type) uint8_t list_buffer[sizeof(uuid_node_type) * MAX_FILESYSTEMS_TO_SEARCH +
-                                                        alignof(uuid_node_type) * MAX_FILESYSTEMS_TO_SEARCH];
-            minstd::pmr::monotonic_buffer_resource list_resource(list_buffer, sizeof(list_buffer), nullptr);
-            minstd::pmr::polymorphic_allocator<uuid_node_type> list_allocator(&list_resource);
-            minstd::list<UUID> filesystem_ids(list_allocator);
-
-            GetOSEntityRegistry().FindEntitiesByType(OSEntityTypes::FILESYSTEM, filesystem_ids);
-
-            for (const auto &filesystem_id : filesystem_ids)
-            {
-                auto entity = GetOSEntityRegistry().GetEntityById(filesystem_id);
-
-                if (entity.Failed())
-                {
-                    continue;
-                }
-
-                auto &filesystem = static_cast<filesystems::Filesystem &>(entity);
-
-                if (filesystem.IsBoot())
-                {
-                    return &filesystem;
-                }
-            }
-
-            return nullptr;
-        }
-
         //  The I-cache is PIPT on A53/A72/A76, so cleaning and invalidating through ANY
         //      alias of the physical page works -- here, the kernel VA we copied through.
         //      Without this a board can execute stale I-cache contents on the first run;
@@ -161,32 +128,29 @@ namespace task
 
         TaskResultCodes ReadImageFile(const minstd::string &path, MemoryPagePointer &file_block, uint64_t &image_size)
         {
-            filesystems::Filesystem *filesystem = FindBootFilesystem();
+            LockGuard guard(read_lock);
 
-            if (filesystem == nullptr)
-            {
-                LogError("LoadUserBinary: no boot filesystem is mounted\n");
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
-            }
-
-            auto root_directory = filesystem->GetRootDirectory();
-
-            if (root_directory.Failed())
-            {
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
-            }
-
-            auto file = root_directory->OpenFile(path, filesystems::FileModes::READ);
+            auto file = filesystems::OpenOnBootPartition(path.c_str());
 
             if (file.Failed())
             {
-                LogError("LoadUserBinary: cannot open '%s'\n", path.c_str());
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
+                using filesystems::FilesystemResultCodes;
+
+                LogError("LoadUserBinary: cannot open '%s': %s\n", path.c_str(), filesystems::ErrorMessage(file.ResultCode()));
+
+                const bool absent = (file.ResultCode() == FilesystemResultCodes::FILE_NOT_FOUND) || (file.ResultCode() == FilesystemResultCodes::DIRECTORY_NOT_FOUND);
+
+                return absent ? TaskResultCodes::USER_BINARY_NOT_FOUND : TaskResultCodes::USER_BINARY_UNREADABLE;
             }
 
             auto file_size = file->Size();
 
-            if (file_size.Failed() || (file_size.Value() < UserImageHeader::SIZE))
+            if (file_size.Failed())
+            {
+                return TaskResultCodes::USER_BINARY_UNREADABLE;
+            }
+
+            if (file_size.Value() < UserImageHeader::SIZE)
             {
                 return TaskResultCodes::USER_BINARY_MALFORMED;
             }

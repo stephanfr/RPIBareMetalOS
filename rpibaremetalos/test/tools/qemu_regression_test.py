@@ -68,6 +68,7 @@ USB_HUB = 'usb: device 1 port 1 full-speed 0409:55aa class 09/00/00'          # 
 USB_STICK_BEHIND_HUB = 'usb: device 2 port 1.1 full-speed 46f4:0001 class 08/06/50'
 USB_BOOT_LINES = {'direct': ('usb: root port connected, high-speed', USB_STICK_DIRECT),
                   'hub': ('usb: root port connected, full-speed', USB_HUB, USB_STICK_BEHIND_HUB)}
+USB_CORE_LINE = 'usb: DWC2 core 4f54294a, 8 host channels'
 USB_DEVICES = {'direct': 1, 'hub': 2}
 
 
@@ -227,36 +228,28 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         else:
             print(f'\nPASS [boot]: found "{speed.group(0)}"')
 
-        # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The core
-        # line can interleave with the sd-card driver's, which starts at the same time.
+        # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The
+        # driver is read from the SD card once that is mounted, so its lines come around or after the CLI's first prompt.
         if machine == 'raspi3b':
-            if contains_in_order(boot_output + prompt_output, 'usb: DWC2 core 4f54294a, 8 host channels'):
-                print('\nPASS [boot]: found "usb: DWC2 core 4f54294a, 8 host channels"')
-            else:
-                print('\nFAIL [boot]: expected "usb: DWC2 core 4f54294a, 8 host channels" not found in output')
-                failures += 1
-            # The root port is polled every 100 ms, so its line can arrive before the CLI marker or just after the
-            # prompt.
             seen = boot_output + prompt_output
-            if usb in USB_BOOT_LINES:
-                # The port reset, then each device enumerated: QEMU's usb-storage is 46f4:0001, a mass-storage BOT
-                # interface (class 08/06/50).  Behind the hub it is found by polling the hub's ports, every 250 ms.
-                for line in USB_BOOT_LINES[usb]:
-                    if line in seen:
-                        print(f'\nPASS [boot]: found "{line}"')
+            # The port reset, then each device enumerated: QEMU's usb-storage is 46f4:0001, a mass-storage BOT
+            # interface (class 08/06/50).  Behind the hub it is found by polling the hub's ports, every 250 ms.
+            for line in (USB_CORE_LINE, *USB_BOOT_LINES.get(usb, ())):
+                if line in seen:
+                    print(f'\nPASS [boot]: found "{line}"')
+                    continue
+                try:
+                    child.expect_exact(line, timeout=10)
+                    seen += child.before + line
+                    print(f'\nPASS [boot]: found "{line}"')
+                except pexpect.TIMEOUT:
+                    # Written while the CLI printed its banner and prompt, the line is there but not in one piece
+                    if contains_in_order(seen[-400:] + child.before, line):
+                        print(f'\nPASS [boot]: found "{line}", interleaved')
                         continue
-                    try:
-                        child.expect_exact(line, timeout=10)
-                        seen += child.before + line
-                        print(f'\nPASS [boot]: found "{line}"')
-                    except pexpect.TIMEOUT:
-                        # Written while the CLI printed its banner and prompt, the line is there but not in one piece
-                        if contains_in_order(seen[-400:] + child.before, line):
-                            print(f'\nPASS [boot]: found "{line}", interleaved')
-                            continue
-                        print(f'\nFAIL [boot]: expected "{line}" not found in output')
-                        failures += 1
-            else:
+                    print(f'\nFAIL [boot]: expected "{line}" not found in output')
+                    failures += 1
+            if usb not in USB_BOOT_LINES:
                 if 'usb: root port connected' in seen:
                     print('\nFAIL [boot]: a device connected with no stick attached')
                     failures += 1
@@ -339,9 +332,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # test drivers -- a service process opens the test timer, has its interrupts forwarded, and gives it back on
         # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Other processes call that
         # channel, and one is killed in a call.  Second owners and
-        # processes without the capability are refused.  Then the driver manager runs the embedded test-echo driver,
+        # processes without the capability are refused.  Then the driver manager runs the test-echo driver,
         # restarts it after two crashes and a kill when it hangs, and kills it to stop it, then starts, crashes and
-        # stops it again.  A start and a swap from files the kernel must refuse come next.  Last, the HWRNG entity reads
+        # stops it again.  Starts and a swap from files the kernel must refuse, and a start from a missing one, come next.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
         # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
@@ -739,8 +732,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The swap test started the driver, 11 processes to replace it, one of them let down by a test flag and
         # restarted, and one more it was stopped in the middle of: 14 starts, 1 restart, 13 kills.  On raspi3b the
         # hw-rng driver was swapped once too.
-        # The refused files test started it from two bad files and its own, swapped it to a bad one and killed it to
-        # stop it: 4 starts, 1 kill, and no restart, as a refused driver stays down.
+        # The refused files test started it from two bad files, a missing one and its own, swapped it to a bad one and
+        # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # test drivers also killed a channel client in a call.
@@ -748,7 +741,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 4 + 3 * hw_rng + 7 + 2 * usb_driver),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver),
                                         (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)

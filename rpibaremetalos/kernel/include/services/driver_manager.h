@@ -16,6 +16,9 @@
 //      while the old one serves; then callers are parked, the old one hands over (uapi/driver_swap.h) and the new one
 //      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
 //      one serves on.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
+//
+//  The console's and SD card's drivers are in the kernel image.  The others are files on the boot partition, read at every
+//      start, and one that is wanted before the partition is mounted waits for it.
 
 #include <stdint.h>
 
@@ -42,7 +45,7 @@ typedef enum class DriverState : uint32_t
     STOPPED = 0,
     RUNNING,
     RESTART_PENDING,        //  exited, and waiting out its delay
-    REFUSED,                //  the kernel won't run its file (services/driver_file.h): down until it is started again
+    REFUSED,                //  its file is missing, or the kernel won't run it (services/driver_file.h): down until it is started again
 } DriverState;
 
 struct DriverStatus
@@ -87,6 +90,7 @@ typedef enum class TestEchoFile : uint32_t
     GENUINE = 0,
     ALTERED,                //  one byte changed after signing
     ANOTHER_DRIVERS,        //  genuine, but the hw-rng driver's
+    MISSING,
 } TestEchoFile;
 
 void SetTestEchoFile(TestEchoFile file);
@@ -99,9 +103,13 @@ const char *ToString(DriverState state);
 
 void NotifyProcessReleased(uint32_t process_id);
 
-//  The kernel refused the file of 'task', the caller, which is about to exit.
+//  The file of 'task', the caller, is missing or was refused, and the task is about to exit.
 
 void NotifyDriverRefused(const task::TaskImpl &task);
+
+//  Drivers on the boot partition can start.
+
+void NotifyBootFilesystemMounted();
 
 //  A new driver has let the parked callers in.
 

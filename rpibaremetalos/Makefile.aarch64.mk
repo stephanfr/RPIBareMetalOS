@@ -227,10 +227,12 @@ USER_SRC      := $(USER_RUNTIME) $(RUNTIME_DIR)/user_string.c $(APPS_DIR)/hello.
 DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
-#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/, linked into the kernel rather than
-#      put on the SD card.
+#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card are
+#      linked into the kernel, and the others go in /drivers on its boot partition.
 
-USER_DRIVERS := hw_rng console sd_card test_nic wifi usb
+EMBEDDED_DRIVERS := console sd_card
+CARD_DRIVERS := hw_rng test_nic wifi usb
+USER_DRIVERS := $(EMBEDDED_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
@@ -327,7 +329,8 @@ user: checkdirs $(USER_BIN) $(DRIVER_FILES)
 #  The driver files linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
 #      isn't in the assembler's dependency output, so the object names them here.
 
-EMBEDDED_IMAGES := $(DRIVER_FILES) $(USER_BUILD)/test_echo_altered.drv
+EMBEDDED_IMAGES := $(foreach driver,$(EMBEDDED_DRIVERS),$(USER_BUILD)/$(driver).drv)
+CARD_DRIVER_FILES := $(foreach driver,$(CARD_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
 $(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES) $(HYPERVISOR_TEST_IMAGES)
@@ -396,7 +399,7 @@ UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 
-$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
+$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
 	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
@@ -415,6 +418,10 @@ $(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF)
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
+	mkdir -p image/drivers
+	/bin/cp $(CARD_DRIVER_FILES) image/drivers/.
+	mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/drivers
+	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(CARD_DRIVER_FILES) ::/drivers/
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
 		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
 		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
@@ -490,7 +497,7 @@ $(BUILD_DIRS):
 
 clean:
 	@rm -rf $(BUILD_ROOT)
-	@rm -f image/*.*
+	@rm -f image/*.* image/drivers/*.drv
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
 	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html

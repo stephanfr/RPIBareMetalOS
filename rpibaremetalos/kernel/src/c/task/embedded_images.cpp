@@ -6,22 +6,10 @@
 
 #include <string.h>
 
-extern "C" const uint8_t __embedded_test_echo_start[];
-extern "C" const uint8_t __embedded_test_echo_end[];
-extern "C" const uint8_t __embedded_test_echo_altered_start[];
-extern "C" const uint8_t __embedded_test_echo_altered_end[];
-extern "C" const uint8_t __embedded_hw_rng_start[];
-extern "C" const uint8_t __embedded_hw_rng_end[];
 extern "C" const uint8_t __embedded_console_start[];
 extern "C" const uint8_t __embedded_console_end[];
 extern "C" const uint8_t __embedded_sd_card_start[];
 extern "C" const uint8_t __embedded_sd_card_end[];
-extern "C" const uint8_t __embedded_test_nic_start[];
-extern "C" const uint8_t __embedded_test_nic_end[];
-extern "C" const uint8_t __embedded_wifi_start[];
-extern "C" const uint8_t __embedded_wifi_end[];
-extern "C" const uint8_t __embedded_usb_start[];
-extern "C" const uint8_t __embedded_usb_end[];
 extern "C" const uint8_t __embedded_update_test_valid_start[];
 extern "C" const uint8_t __embedded_update_test_valid_end[];
 extern "C" const uint8_t __embedded_update_test_old_start[];
@@ -44,14 +32,8 @@ namespace
     };
 
     const ImageBounds IMAGES[] = {
-        {"test_echo.drv", __embedded_test_echo_start, __embedded_test_echo_end},
-        {"test_echo_altered.drv", __embedded_test_echo_altered_start, __embedded_test_echo_altered_end},
-        {"hw_rng.drv", __embedded_hw_rng_start, __embedded_hw_rng_end},
         {"console.drv", __embedded_console_start, __embedded_console_end},
         {"sd_card.drv", __embedded_sd_card_start, __embedded_sd_card_end},
-        {"test_nic.drv", __embedded_test_nic_start, __embedded_test_nic_end},
-        {"wifi.drv", __embedded_wifi_start, __embedded_wifi_end},
-        {"usb.drv", __embedded_usb_start, __embedded_usb_end},
         {"update_test_valid.bin", __embedded_update_test_valid_start, __embedded_update_test_valid_end},
         {"update_test_old.bin", __embedded_update_test_old_start, __embedded_update_test_old_end},
         {"update_test_kernel.bin", __embedded_update_test_kernel_start, __embedded_update_test_kernel_end},

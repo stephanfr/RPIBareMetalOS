@@ -4,8 +4,8 @@
 
 #pragma once
 
-//  Driver files linked into the kernel image (kernel/src/asm/embedded_images.S), so a driver starts without a
-//      filesystem: the SD card's driver can't be loaded from the SD card.  The loader takes "embedded:<name>" for one
+//  Driver files linked into the kernel image (kernel/src/asm/embedded_images.S): those needed to reach the SD card,
+//      where the other drivers are.  The loader takes "embedded:<name>" for one
 //      of them.  The update_test_*.bin images among them are not drivers: `test hypervisor` stages those.
 
 #include <stddef.h>

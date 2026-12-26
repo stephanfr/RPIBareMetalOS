@@ -173,8 +173,9 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
 that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
-`<name>.drv` (`include/uapi/driver_record.h`), for now linked into the kernel: add it to `USER_DRIVERS`
-(`Makefile.aarch64.mk`), `kernel/src/asm/embedded_images.S` and `embedded_images.cpp`.  What drivers share goes in
+`<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
+`/drivers` on the boot partition.  The kernel reads it at every start, so a changed driver needs only its file copied.
+The console's and SD card's drivers are linked into the kernel instead (`EMBEDDED_DRIVERS`).  What drivers share goes in
 `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.

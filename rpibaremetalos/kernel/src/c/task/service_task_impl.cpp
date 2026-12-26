@@ -21,9 +21,16 @@ namespace task
 
         if (loaded.Failed())
         {
-            if (loaded.ResultCode() == TaskResultCodes::DRIVER_REFUSED)
+            switch (loaded.ResultCode())
             {
+            case TaskResultCodes::DRIVER_REFUSED:
+            case TaskResultCodes::USER_BINARY_NOT_FOUND:
+            case TaskResultCodes::USER_BINARY_MALFORMED:
                 NotifyDriverRefused(*this);
+                break;
+
+            default:
+                break;
             }
 
             return ValueResult<TaskResultCodes, uint64_t>::Failure(loaded.ResultCode());

@@ -8,27 +8,6 @@
     .section .rodata.drivers, "a"
 
     .balign 4096
-    .globl  __embedded_test_echo_start
-__embedded_test_echo_start:
-    .incbin "build/user/test_echo.drv"
-    .globl  __embedded_test_echo_end
-__embedded_test_echo_end:
-
-    .balign 4096
-    .globl  __embedded_test_echo_altered_start
-__embedded_test_echo_altered_start:
-    .incbin "build/user/test_echo_altered.drv"
-    .globl  __embedded_test_echo_altered_end
-__embedded_test_echo_altered_end:
-
-    .balign 4096
-    .globl  __embedded_hw_rng_start
-__embedded_hw_rng_start:
-    .incbin "build/user/hw_rng.drv"
-    .globl  __embedded_hw_rng_end
-__embedded_hw_rng_end:
-
-    .balign 4096
     .globl  __embedded_console_start
 __embedded_console_start:
     .incbin "build/user/console.drv"
@@ -41,27 +20,6 @@ __embedded_sd_card_start:
     .incbin "build/user/sd_card.drv"
     .globl  __embedded_sd_card_end
 __embedded_sd_card_end:
-
-    .balign 4096
-    .globl  __embedded_test_nic_start
-__embedded_test_nic_start:
-    .incbin "build/user/test_nic.drv"
-    .globl  __embedded_test_nic_end
-__embedded_test_nic_end:
-
-    .balign 4096
-    .globl  __embedded_wifi_start
-__embedded_wifi_start:
-    .incbin "build/user/wifi.drv"
-    .globl  __embedded_wifi_end
-__embedded_wifi_end:
-
-    .balign 4096
-    .globl  __embedded_usb_start
-__embedded_usb_start:
-    .incbin "build/user/usb.drv"
-    .globl  __embedded_usb_end
-__embedded_usb_end:
 
     .balign 4096
 

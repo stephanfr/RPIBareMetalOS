@@ -269,6 +269,8 @@ extern "C" void kernel_main()
         PowerManager().Halt();
     }
 
+    NotifyBootFilesystemMounted();
+
     auto start_cli_result = cli::InitializeCommandLineInterface(echoing_stdin, boot_filesystem->Id(), minstd::fixed_string<>("/"));
 
     if (start_cli_result.Failed())
