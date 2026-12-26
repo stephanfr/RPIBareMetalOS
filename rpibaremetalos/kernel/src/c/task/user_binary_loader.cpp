@@ -13,18 +13,12 @@
 #include "platform/memory_model.h"
 #include "signing_keys.h"
 #include "task/embedded_images.h"
-#include "task/mutex.h"
 
 namespace task
 {
     namespace
     {
         constexpr uint64_t CACHE_LINE_SIZE = 64;
-
-        //  One file at a time: the filesystem's lock is a spin lock held through the card's reads, so a second loader on the
-        //      same core would keep the first from running for a timeslice at each read.
-
-        Mutex read_lock;
 
         constexpr uint64_t RoundUpToPage(uint64_t value)
         {
@@ -128,8 +122,6 @@ namespace task
 
         TaskResultCodes ReadImageFile(const minstd::string &path, MemoryPagePointer &file_block, uint64_t &image_size)
         {
-            LockGuard guard(read_lock);
-
             auto file = filesystems::OpenOnBootPartition(path.c_str());
 
             if (file.Failed())
