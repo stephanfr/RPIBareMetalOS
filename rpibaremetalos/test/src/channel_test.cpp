@@ -1338,4 +1338,155 @@ namespace
         CHECK_EQUAL(CHANNEL_SUCCESS, PlainCall(a));
         CHECK_EQUAL(OTHER_DRIVER, channel->Server());
     }
+
+    //  The driver exits with A's request in hand, or before A has claimed the channel, and another serves next.
+
+    void TheDriverExitsHoldingTheRequest(FakeTask &)
+    {
+        FakeWaitPolicy::current_ = &b;
+        received = channel->Receive(TIMEOUT);
+        channel->Unbind(DRIVER);
+        FakeWaitPolicy::current_ = &a;
+    }
+
+    void ASuccessorServes(FakeTask &)
+    {
+        FakeWaitPolicy::now_ticks_ += 5 * TIMEOUT.count();
+        CHECK_TRUE(channel->Bind(OTHER_DRIVER));
+        a.on_block_ = DriverEchoes;
+        CHECK_TRUE(channel->BeginServing());
+    }
+
+    TEST(ChannelSwapTests, AnExitFailsTheCallInHandAndParksTheNextForTheSuccessor)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        channel->ParkWhenServerExits(microseconds(PARKED_FOR));
+        CHECK_TRUE(channel->Bind(DRIVER));
+
+        a.on_block_ = TheDriverExitsHoldingTheRequest;
+        CHECK_EQUAL(CHANNEL_SERVER_EXITED, PlainCall(a));
+        CHECK_TRUE(channel->AdmissionClosed());
+
+        a.on_block_ = ASuccessorServes;
+        CHECK_EQUAL(CHANNEL_SUCCESS, PlainCall(a));
+        CHECK_EQUAL(OTHER_DRIVER, channel->Server());
+        CHECK_FALSE(channel->AdmissionClosed());
+    }
+
+    TEST(ChannelSwapTests, CallersParkFromTheExitNotTheRelease)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        channel->ParkWhenServerExits(microseconds(PARKED_FOR));
+        CHECK_TRUE(channel->Bind(DRIVER));
+
+        channel->ServerExiting(OTHER_DRIVER);
+        CHECK_FALSE(channel->AdmissionClosed());
+
+        channel->ServerExiting(DRIVER);
+        CHECK_TRUE(channel->AdmissionClosed());
+        CHECK_EQUAL(DRIVER, channel->Server());
+
+        a.on_block_ = [](FakeTask &blocked)
+        {
+            channel->Unbind(DRIVER);
+            ASuccessorServes(blocked);
+        };
+
+        CHECK_EQUAL(CHANNEL_SUCCESS, PlainCall(a));
+        CHECK_EQUAL(OTHER_DRIVER, channel->Server());
+
+        channel->ParkWhenServerExits(microseconds(0));
+        channel->ServerExiting(OTHER_DRIVER);
+        CHECK_FALSE(channel->AdmissionClosed());
+    }
+
+    TEST(ChannelSwapTests, AnExitParksNobodyUnlessAskedTo)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        CHECK_TRUE(channel->Bind(DRIVER));
+        channel->Unbind(DRIVER);
+        CHECK_FALSE(channel->AdmissionClosed());
+        CHECK_EQUAL(CHANNEL_NO_SERVER, PlainCall(a));
+
+        channel->ParkWhenServerExits(microseconds(PARKED_FOR));
+        channel->ParkWhenServerExits(microseconds(0));
+        CHECK_TRUE(channel->Bind(DRIVER));
+        channel->Unbind(DRIVER);
+        CHECK_FALSE(channel->AdmissionClosed());
+
+        //  Nor does the exit of a process that doesn't serve the channel.
+
+        channel->ParkWhenServerExits(microseconds(PARKED_FOR));
+        CHECK_TRUE(channel->Bind(DRIVER));
+        channel->Unbind(OTHER_DRIVER);
+        CHECK_FALSE(channel->AdmissionClosed());
+    }
+
+    TEST(ChannelSwapTests, CallersWaitForAFirstDriverButOneServingIsLeftAlone)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        channel->CloseAdmissionUntilServed(FakeWaitPolicy::now_ticks_ + PARKED_FOR);
+        CHECK_TRUE(channel->AdmissionClosed());
+
+        a.on_block_ = ASuccessorServes;
+        CHECK_EQUAL(CHANNEL_SUCCESS, PlainCall(a));
+
+        channel->CloseAdmissionUntilServed(FakeWaitPolicy::now_ticks_ + PARKED_FOR);
+        CHECK_FALSE(channel->AdmissionClosed());
+    }
+
+    //  The driver exits while A copies its request in, so A claims the channel again.
+
+    struct ExitingDriverMemory
+    {
+        static bool CopyFromCaller(void *to, const void *from, size_t length)
+        {
+            if (channel->Server() == DRIVER)
+            {
+                channel->Unbind(DRIVER);
+                a.on_block_ = ASuccessorServes;
+            }
+
+            memcpy(to, from, length);
+            return true;
+        }
+
+        static bool CopyToCaller(void *to, const void *from, size_t length)
+        {
+            memcpy(to, from, length);
+            return true;
+        }
+    };
+
+    TEST(ChannelSwapTests, ARequestNoDriverTookGoesToTheSuccessor)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        channel->ParkWhenServerExits(microseconds(PARKED_FOR));
+        CHECK_TRUE(channel->Bind(DRIVER));
+
+        const task::ChannelConnection client(42);
+        const uint8_t request[2] = {1, 2};
+        uint8_t reply[8] = {};
+        task::ChannelCall call;
+
+        call.request = request;
+        call.request_length = sizeof(request);
+        call.reply = reply;
+        call.reply_capacity = sizeof(reply);
+
+        FakeWaitPolicy::current_ = &a;
+        CHECK_EQUAL(CHANNEL_SUCCESS, channel->CallAs<ExitingDriverMemory>(client, call, 0));
+        CHECK_EQUAL(2, received);
+        CHECK_EQUAL(OTHER_DRIVER, channel->Server());
+    }
 }

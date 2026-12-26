@@ -192,11 +192,19 @@ namespace cli::commands
             return address;
         }
 
-        //  Pings 'peer', killing the driver a few pings in, until pings are answered again.  The successor joins the
-        //      network again and wlan0 keeps its lease.
+        //  Pings 'peer', killing or swapping the driver a few pings in, until pings are answered again.  Either way the
+        //      chip is power-cycled: the successor joins the network again and wlan0 keeps its lease.
 
-        void CheckDriverKilled(Session &session, ipv4_address peer, const network_stack::dhcp_status &before)
+        typedef enum class Replacement : uint32_t
         {
+            KILL = 0,
+            SWAP,
+        } Replacement;
+
+        void CheckDriverReplaced(Session &session, ipv4_address peer, const network_stack::dhcp_status &before, Replacement how)
+        {
+            const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
+            const uint32_t swaps = GetDriverStatus(DriverId::WIFI).swaps;
             const uint32_t killed = GetDriverStatus(DriverId::WIFI).process_id;
             const uint64_t start = NowMs();
             uint64_t killed_ms = 0;
@@ -207,13 +215,21 @@ namespace cli::commands
             {
                 if (sequence == KILL_AFTER_PINGS + 1)
                 {
-                    RestartDriver(DriverId::WIFI);
+                    if (how == Replacement::SWAP)
+                    {
+                        session.Check(SwapDriver(DriverId::WIFI), "the swap was refused");
+                    }
+                    else
+                    {
+                        RestartDriver(DriverId::WIFI);
+                    }
+
                     killed_ms = NowMs();
 
                     session.Check(AwaitCondition([&]()
                                                  { return !session.nic.link_up(); },
                                                  LINK_DOWN_WAIT_MS) >= 0,
-                                  "wlan0's link stayed up after the driver was killed");
+                                  "wlan0's link stayed up after the driver was replaced");
                 }
 
                 const PingResult result = Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
@@ -235,18 +251,19 @@ namespace cli::commands
             //  The driver, link and lease are checked even when pings never came back, so a restart is judged apart
             //      from the frames.
 
-            if (session.Check(recovered, "pings never came back after the driver was killed"))
+            if (session.Check(recovered, "pings never came back after the driver was replaced"))
             {
-                session.context << minstd::format(session.buffer, "  driver {} killed mid-ping; driver {} answering {} ms later, {} ping(s) lost\n",
-                                                  killed, driver.process_id, NowMs() - killed_ms, lost);
+                session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} answering {} ms later, {} ping(s) lost\n",
+                                                  killed, replaced, driver.process_id, NowMs() - killed_ms, lost);
             }
             else
             {
-                session.context << minstd::format(session.buffer, "  driver {} killed mid-ping; driver {} running, link {}\n", killed,
+                session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} running, link {}\n", killed, replaced,
                                                   driver.process_id, LinkUp(session) ? "up" : "down");
             }
 
             session.Check((driver.process_id != 0) && (driver.process_id != killed), "the same driver is still running");
+            session.Check(driver.swaps == swaps + ((how == Replacement::SWAP) ? 1 : 0), "the driver wasn't swapped, or was when killed");
             session.Check(LinkUp(session), "the link isn't up");
             session.Check(Leased(after) && (after.lease_.ip_address_ == before.lease_.ip_address_), "wlan0 didn't keep its lease");
 
@@ -285,7 +302,7 @@ namespace cli::commands
             }
         }
 
-        context << "\ntest wifi: the joined network's link, DHCP, ping and DNS, then the driver killed mid-ping\n";
+        context << "\ntest wifi: the joined network's link, DHCP, ping and DNS, then the driver swapped and killed mid-ping\n";
 
         const RingNetworkInterfaceResult interface = GetWiFiInterface();
 
@@ -349,7 +366,8 @@ namespace cli::commands
                         CheckPings(session, remote, "ping", false);
                     }
 
-                    CheckDriverKilled(session, peer, lease);
+                    CheckDriverReplaced(session, peer, lease, Replacement::SWAP);
+                    CheckDriverReplaced(session, peer, lease, Replacement::KILL);
                 }
             }
         }

@@ -134,6 +134,25 @@ static void TransmitOutput(Console *console)
     SetTransmitInterrupt(console, console->tail != head);
 }
 
+//  Before handing over: only this driver knows that the '\r' of the "\n" at the tail has gone.
+
+static void FinishLineEnd(Console *console)
+{
+    if (!console->cr_sent)
+    {
+        return;
+    }
+
+    while (TransmitFifoFull(console))
+    {
+    }
+
+    DeviceWrite32(console->uart + PL011_DR, '\n');
+    console->cr_sent = 0;
+    console->tail++;
+    __atomic_store_n((volatile uint32_t *)(console->data + CONSOLE_TX_TAIL_OFFSET), console->tail, __ATOMIC_RELEASE);
+}
+
 int main(const StartInformation *start)
 {
     (void)start;
@@ -142,6 +161,11 @@ int main(const StartInformation *start)
     uint32_t device;
     uint64_t page;
     uint64_t data_size;
+
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        return 1;
+    }
 
     if (sc_DeviceOpen(DEVICE_NAME_CONSOLE_UART, &device, &console.uart) != DEVICE_SUCCESS)
     {
@@ -179,6 +203,11 @@ int main(const StartInformation *start)
         if (received >= 0)
         {
             sc_ChannelReply(console.channel, 0, 0);
+        }
+        else if (received == CHANNEL_QUIESCE)
+        {
+            FinishLineEnd(&console);
+            sc_DriverHandOver();
         }
         else if (received != CHANNEL_EVENT)
         {

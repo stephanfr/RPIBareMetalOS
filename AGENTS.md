@@ -198,20 +198,22 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   - its entry in `DRIVERS` (`driver_manager.cpp`), with the most its record may ask for.  The kernel refuses a file that asks
     for more, belongs to another driver or isn't signed by a key it trusts, and the driver stays down (`REFUSED`);
   - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
-    before every start, restarts included (the WiFi chip's power cycle).
+    before every start, restarts and swaps included (the WiFi chip's power cycle).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
   single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.  A block through a mediated data
   port takes one `sc_DeviceTransfer`, falling back to single reads on `DEVICE_NOT_SUPPORTED`.
 - **The protocol** is a header in `include/uapi`.  The kernel's proxy treats whatever the driver writes as untrusted.
-- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
+- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  While a
+  driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  The USB channel takes only the kernel's calls.
-- **A driver that can be replaced while it runs** calls `sc_DriverTakeOver()` before it opens anything, and
-  `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`); mark it `hands_over` in
-  `DRIVERS`.  `SwapDriver()` then replaces it without failing a call.  One with a `before_start` can't take part.
+- **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
+  `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
+  replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
+  listener gets `Released()`, as after an exit.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the

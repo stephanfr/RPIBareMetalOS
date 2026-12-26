@@ -612,6 +612,12 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        sc_Write("sd-card driver: it could not take over\n");
+        return 1;
+    }
+
     if (sc_DeviceOpen(DEVICE_NAME_SD_CARD, &device, &registers) != DEVICE_SUCCESS)
     {
         sc_Write("sd-card driver: the SD controller did not open\n");
@@ -659,6 +665,14 @@ extern "C" int main(const StartInformation *start)
 
         if (length == CHANNEL_EVENT)
         {
+            continue;
+        }
+
+        //  Its last command is complete, and its successor resets the controller and the card.
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            sc_DriverHandOver();
             continue;
         }
 

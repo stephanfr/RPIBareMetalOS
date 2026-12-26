@@ -35,7 +35,8 @@ namespace task
 
         virtual void Posted(const uint8_t *message, size_t length) = 0;
 
-        //  The driver's process is gone and the channel unserved.  On the reaper.
+        //  The driver's process is gone and the channel unserved, on the reaper; or, on the driver manager, it has handed
+        //      over and its device is about to be reset.
 
         virtual void Released() {}
 
@@ -85,6 +86,8 @@ int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call
 //      old; false if a channel wasn't the old one's or was in use.
 
 void CloseChannelAdmission(ChannelCapabilities channels, microseconds limit);
+void CloseChannelAdmissionUntilServed(ChannelCapabilities channels, microseconds limit);
+void ParkCallersWhenServerExits(ChannelCapabilities channels, microseconds limit);
 void OpenChannelAdmission(ChannelCapabilities channels);
 bool ChannelAdmissionClosed(ChannelCapabilities channels);
 
@@ -92,6 +95,15 @@ bool PrepareChannels(task::TaskImpl &task);
 int AwaitIdleChannels(task::TaskImpl &task);
 void SurrenderChannels(task::TaskImpl &task);
 bool RebindChannels(ChannelCapabilities channels, uint32_t from, uint32_t to);
+
+//  Tells the channels' listeners that what they knew of the driver no longer holds: ChannelListener::Released().
+
+void NotifyChannelsReset(ChannelCapabilities channels);
+
+//  'process_id' is exiting, or about to be killed: callers of the channels it serves wait for its successor, if
+//      ParkCallersWhenServerExits() said that they should.
+
+void NotifyChannelServerExiting(uint32_t process_id);
 
 //  Unbinds every channel 'task' serves, failing the calls it held, and tells the drivers it called that it is gone.  Only
 //      once its address space is gone.

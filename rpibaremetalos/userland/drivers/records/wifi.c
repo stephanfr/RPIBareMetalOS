@@ -8,7 +8,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 2,
+    .version_ = 3,
     .name_ = "wifi",
     .devices_ = {DEVICE_NAME_WIFI_SDIO},
     .serves_ = {CHANNEL_NAME_WIFI},

@@ -1080,6 +1080,12 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        sc_Write("wifi driver: it could not take over\n");
+        return 1;
+    }
+
     if (sc_DeviceOpen(DEVICE_NAME_WIFI_SDIO, &device, &registers) != DEVICE_SUCCESS)
     {
         sc_Write("wifi driver: the SDIO controller did not open\n");
@@ -1134,6 +1140,14 @@ extern "C" int main(const StartInformation *start)
                                                         : POLL_INTERVAL_US;
         const uint64_t timeout = (wifi.state == WIFI_FIRMWARE_RUNNING) ? wait_us : CHANNEL_WAIT_FOREVER;
         const int length = sc_ChannelReceive(channel, timeout, &data_length);
+
+        //  The kernel power-cycles the chip before the next driver has it.
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            sc_DriverHandOver();
+            continue;
+        }
 
         if (length >= 0)
         {

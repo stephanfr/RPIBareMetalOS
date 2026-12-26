@@ -422,6 +422,34 @@ void CloseChannelAdmission(ChannelCapabilities capabilities, microseconds limit)
                    });
 }
 
+void CloseChannelAdmissionUntilServed(ChannelCapabilities capabilities, microseconds limit)
+{
+    const uint64_t until = task::KernelWaitPolicy::DeadlineAfter(limit);
+
+    ForEachChannel(capabilities, [until](uint32_t id)
+                   {
+                       channels[id].CloseAdmissionUntilServed(until);
+                       return true;
+                   });
+}
+
+void ParkCallersWhenServerExits(ChannelCapabilities capabilities, microseconds limit)
+{
+    ForEachChannel(capabilities, [limit](uint32_t id)
+                   {
+                       channels[id].ParkWhenServerExits(limit);
+                       return true;
+                   });
+}
+
+void NotifyChannelServerExiting(uint32_t process_id)
+{
+    for (task::Channel &channel : channels)
+    {
+        channel.ServerExiting(process_id);
+    }
+}
+
 void OpenChannelAdmission(ChannelCapabilities capabilities)
 {
     ForEachChannel(capabilities, [](uint32_t id)
@@ -478,6 +506,19 @@ void SurrenderChannels(task::TaskImpl &task)
 bool RebindChannels(ChannelCapabilities capabilities, uint32_t from, uint32_t to)
 {
     return ForEachChannel(capabilities, [from, to](uint32_t id) { return channels[id].Rebind(from, to); });
+}
+
+void NotifyChannelsReset(ChannelCapabilities capabilities)
+{
+    ForEachChannel(capabilities, [](uint32_t id)
+                   {
+                       if (listeners[id] != nullptr)
+                       {
+                           listeners[id]->Released();
+                       }
+
+                       return true;
+                   });
 }
 
 void ReleaseChannels(task::TaskImpl &task)

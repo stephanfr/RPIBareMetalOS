@@ -208,6 +208,12 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        sc_Write("usb: it could not take over\n");
+        return 1;
+    }
+
     if (sc_DeviceOpen(DEVICE_NAME_USB, &device, &registers) != DEVICE_SUCCESS)
     {
         sc_Write("usb: the USB controller did not open\n");
@@ -256,6 +262,14 @@ extern "C" int main(const StartInformation *start)
         uint64_t data_length = 0;
 
         const int length = sc_ChannelReceive(channel, static_cast<uint64_t>(PORT_POLL_MS) * 1000, &data_length);
+
+        //  The kernel power-cycles the controller before the next driver has it.
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            sc_DriverHandOver();
+            continue;
+        }
 
         if (length >= 0)
         {

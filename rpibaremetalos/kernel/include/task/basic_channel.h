@@ -105,6 +105,10 @@ namespace task
     //      return CHANNEL_QUIESCE, and new callers wait, that time not counting against their timeouts.  Rebind() then gives
     //      the channel to the new driver, whose first BeginServing() lets the callers in.
     //
+    //  ParkWhenServerExits() makes a driver's exit close admission too, for a driver that is about to be restarted: the
+    //      call it held fails, and the rest wait for its successor.  ServerExiting() does so ahead of Unbind(), which
+    //      comes only once the process has been released.
+    //
     //  The driver may write its memory at any time, so a reply and its data are untrusted.  Receive() and Reply() are
     //      for the channel's driver alone: the system calls check that the caller serves the channel.  Policy is as for
     //      BasicWaitQueue.
@@ -245,18 +249,43 @@ namespace task
             {
                 Locked locked(lock_);
 
-                if (AdmissionClosed())
-                {
-                    return;
-                }
-
-                closed_at_ = Policy::NowTicks();
-                closed_until_ = (until_ticks > closed_at_) ? until_ticks : closed_at_;
-                new_server_ = false;
-                admission_closed_.store(true, minstd::memory_order_release);
+                Close(until_ticks);
             }
 
             driver_queue_.WakeAll();
+        }
+
+        //  The same, but nothing if a driver serves the channel already.
+
+        void CloseAdmissionUntilServed(uint64_t until_ticks)
+        {
+            Locked locked(lock_);
+
+            if (Server() == NO_SERVER)
+            {
+                Close(until_ticks);
+            }
+        }
+
+        //  Until this is called again, a driver's exit closes admission for 'limit'.  With 0, the default, it doesn't.
+
+        void ParkWhenServerExits(microseconds limit)
+        {
+            Locked locked(lock_);
+
+            park_on_exit_ = limit;
+        }
+
+        //  Nothing if 'server' doesn't serve the channel, or its exit isn't to park callers.
+
+        void ServerExiting(uint32_t server)
+        {
+            Locked locked(lock_);
+
+            if ((server != NO_SERVER) && (Server() == server))
+            {
+                ParkForExit();
+            }
         }
 
         void OpenAdmission()
@@ -380,6 +409,7 @@ namespace task
                     return;
                 }
 
+                ParkForExit();
                 server_.store(NO_SERVER, minstd::memory_order_release);
                 event_.store(false, minstd::memory_order_relaxed);
 
@@ -566,6 +596,7 @@ namespace task
         uint64_t closed_at_ = 0;
         uint64_t closed_until_ = 0;
         uint64_t parked_ticks_ = 0;         //  how long callers' timeouts have stood still, up to the last opening
+        microseconds park_on_exit_{0};
 
         //  Under lock_, for the call in flight.
 
@@ -589,6 +620,31 @@ namespace task
         void SetState(State state)
         {
             state_.store(static_cast<uint32_t>(state), minstd::memory_order_release);
+        }
+
+        //  Under lock_.
+
+        void ParkForExit()
+        {
+            if (park_on_exit_.count() > 0)
+            {
+                Close(Policy::DeadlineAfter(park_on_exit_));
+            }
+        }
+
+        //  Under lock_.
+
+        void Close(uint64_t until_ticks)
+        {
+            if (AdmissionClosed())
+            {
+                return;
+            }
+
+            closed_at_ = Policy::NowTicks();
+            closed_until_ = (until_ticks > closed_at_) ? until_ticks : closed_at_;
+            new_server_ = false;
+            admission_closed_.store(true, minstd::memory_order_release);
         }
 
         //  Under lock_.  How long callers' timeouts have stood still, by 'ticks'.
@@ -619,48 +675,50 @@ namespace task
                 return CHANNEL_TOO_LONG;
             }
 
-            const int claimed = Claim(deadline_ticks, reason);
-
-            if (claimed != CHANNEL_SUCCESS)
+            for (bool requested = false; !requested;)
             {
-                return claimed;
-            }
+                const int claimed = Claim(deadline_ticks, reason);
 
-            //  CLAIMED keeps every other caller out, and the driver from being given the request.
-
-            if (!Memory::CopyFromCaller(memory_ + CHANNEL_REQUEST_OFFSET, call.request, call.request_length) ||
-                !Memory::CopyFromCaller(memory_ + CHANNEL_DATA_OFFSET, call.data_out, call.data_out_length))
-            {
-                FreeChannel();
-                return CHANNEL_BAD_ADDRESS;
-            }
-
-            bool unserved = false;
-
-            {
-                Locked locked(lock_);
-
-                unserved = (Server() == NO_SERVER);
-
-                if (unserved)
+                if (claimed != CHANNEL_SUCCESS)
                 {
-                    SetState(State::IDLE);
+                    return claimed;
                 }
-                else
-                {
-                    request_client_ = client;
-                    request_length_ = call.request_length;
-                    request_data_length_ = call.data_out_length;
-                    reply_capacity_ = (call.reply_capacity < CHANNEL_MESSAGE_MAX) ? call.reply_capacity : CHANNEL_MESSAGE_MAX;
-                    data_in_capacity_ = (call.data_in_capacity < data_size_) ? call.data_in_capacity : data_size_;
-                    SetState(State::REQUESTED);
-                }
-            }
 
-            if (unserved)
-            {
-                claim_queue_.WakeAll();
-                return CHANNEL_NO_SERVER;
+                //  CLAIMED keeps every other caller out, and the driver from being given the request.
+
+                if (!Memory::CopyFromCaller(memory_ + CHANNEL_REQUEST_OFFSET, call.request, call.request_length) ||
+                    !Memory::CopyFromCaller(memory_ + CHANNEL_DATA_OFFSET, call.data_out, call.data_out_length))
+                {
+                    FreeChannel();
+                    return CHANNEL_BAD_ADDRESS;
+                }
+
+                {
+                    Locked locked(lock_);
+
+                    requested = (Server() != NO_SERVER);
+
+                    if (requested)
+                    {
+                        request_client_ = client;
+                        request_length_ = call.request_length;
+                        request_data_length_ = call.data_out_length;
+                        reply_capacity_ = (call.reply_capacity < CHANNEL_MESSAGE_MAX) ? call.reply_capacity : CHANNEL_MESSAGE_MAX;
+                        data_in_capacity_ = (call.data_in_capacity < data_size_) ? call.data_in_capacity : data_size_;
+                        SetState(State::REQUESTED);
+                    }
+                    else
+                    {
+                        SetState(State::IDLE);
+                    }
+                }
+
+                //  The driver exited before it had the request, so claiming again either waits for the next or fails.
+
+                if (!requested)
+                {
+                    claim_queue_.WakeAll();
+                }
             }
 
             driver_queue_.WakeOne();

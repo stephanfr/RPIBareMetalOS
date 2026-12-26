@@ -6,16 +6,19 @@
 
 //  The driver manager: a kernel task that runs each EL0 driver as a service process with its capabilities, and
 //      restarts one that exits, after a delay that doubles with each exit in quick succession.  A driver is never
-//      expected to exit, so every exit is logged as an error.  Its channels fail calls meanwhile (task/channels.h).
+//      expected to exit, so every exit is logged as an error.  The call it held fails.  Others wait for its successor, up
+//      to 4 s, unless its delay has grown to 1 s or more: then they fail.  Calls to a driver that is starting for the
+//      first time wait in the same way.
 //
 //  A restart waits for the reaper to release the dead driver's devices and channels, so the new process can open them.
 //      A driver is stopped or restarted by killing it (TaskManager::KillTask()), so one that hangs at EL0 still goes.
 
-//
 //  SwapDriver() replaces a running driver with a new process, and no call to it fails.  The new one starts and gets ready
 //      while the old one serves; then callers are parked, the old one hands over (uapi/driver_swap.h) and the new one
 //      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
 //      one serves on.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
+//      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
+//      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
 //  The console's and SD card's drivers are in the boot bundle (services/boot_bundle.h), and the system halts if
 //      either is missing or refused.  The others are files on the boot partition, read at every
@@ -76,7 +79,7 @@ void StopDriver(DriverId id);
 
 void RestartDriver(DriverId id);
 
-//  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running, or isn't one that hands over.
+//  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running.
 
 bool SwapDriver(DriverId id);
 

@@ -7,7 +7,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 2,
+    .version_ = 3,
     .name_ = "test-nic",
     .serves_ = {CHANNEL_NAME_TEST_NIC},
 };

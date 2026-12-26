@@ -339,17 +339,22 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
         # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
-        # the sd-card driver is killed during a 1 MB read, which fails; the next read waits for its successor, and every
+        # the sd-card driver is killed during a 1 MB read, which fails if the driver held a call of it; the next waits for its successor, and every
         # file read after this goes through it.
         # On raspi3b the usb driver is killed too, 50 ms into back-to-back reads of the stick: a read fails, its
         # successor enumerates the bus again and lists what it listed, and the next read returns what the stick held.
         output = send_command('test drivers', timeout=120)
+        # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
+        killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
               'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK',
+              'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
-              'sd-card: a read failed when its driver was killed', 'sd-card OK',
+              'sd-card: a read failed when its driver was killed' if killed_reads else 'sd-card: a read outlived its driver, and was intact',
+              'sd-card OK',
               *(['case 18: device interrupts OK', 'hw-rng OK', 'usb OK',
+                 f'usb: {USB_DEVICES.get(usb, 0)} device(s) listed before and after its driver was swapped',
                  f'usb: {USB_DEVICES.get(usb, 0)} device(s) listed before and after its driver was killed',
                  *(['usb: a read failed when its driver was killed', 'usb: the next read returned what the device held']
                    if usb else [])]
@@ -370,6 +375,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
         blast_datagrams, blast_full = (int(blast.group(1)), int(blast.group(2))) if blast else (0, 0)
+        # So does the number it echoes until the driver has been swapped
+        echoed = re.search(r'swapped for \d+: (\d+) frames echoed intact', output)
+        swap_frames = int(echoed.group(1)) if echoed else 0
         # Its IPv6 part prints what it added to the counters below, TCP's segments left out, as its timers make them vary
         ipv6_line = re.search(r'ipv6 counts:(.*)', output)
         v6 = {name: int(value) for name, value in re.findall(r'(\w+)=(\d+)', ipv6_line.group(1))} if ipv6_line else {}
@@ -378,7 +386,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                                                  'arp_requests_sent')}
         check('test net', output, 'PASS: net test', 'echo: 10000 frames echoed intact',
               '10000 generated frames received in sequence', 'link down and up through status posts',
-              'killed mid-burst', 'after the kill: 100 frames echoed intact',
+              'frames echoed intact meanwhile', 'killed mid-burst', 'after the kill: 100 frames echoed intact',
               'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
               "static address: the gateway's refused, another host answered its probe",
               'static address: probed by ARP before use, then announced', 'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
@@ -737,14 +745,16 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
+        # The console, sd-card and test NIC drivers, and raspi3b's usb driver, were swapped once each: a start and a kill.
         # test drivers also killed a channel client in a call.
         # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
         # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver),
+        swapped = 3 + usb_driver
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver),
-                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
+                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -847,7 +857,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The SD card metrics.  Mounting the filesystem and loading every user binary read the
         # card, so reads and blocks_read must have moved, and the time spent must be nonzero.
         # The run never writes, so the write statistics need only be present.  io_failures and
-        # last_io_failure are correctness canaries: test drivers fails exactly one read by
+        # last_io_failure are correctness canaries: test drivers fails at most one read by
         # killing the driver in it, and any other failure means a read gave up after all its
         # retries; transfer_aborts means a data command hit an error at all.  The card must
         # have come up, so there was at least one reset.
@@ -855,8 +865,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         expect_stat(22, 'counter', 'emmc.writes', lambda v: v >= 0, 'present')
         expect_stat(23, 'counter', 'emmc.blocks_read', lambda v: v >= stat_value(21, 'counter', 'emmc.reads'), '>= reads')
         expect_stat(24, 'counter', 'emmc.blocks_written', lambda v: v >= 0, 'present')
-        expect_stat(25, 'counter', 'emmc.io_failures', lambda v: v == 1, '== 1')
-        expect_stat(26, 'timestamp', 'emmc.last_io_failure', lambda v: v > 0, '> 0')
+        expect_stat(25, 'counter', 'emmc.io_failures', lambda v: v == killed_reads, f'== {killed_reads}')
+        expect_stat(26, 'timestamp', 'emmc.last_io_failure', lambda v: (v > 0) == (killed_reads > 0), 'set only by that failure')
         expect_stat(27, 'counter', 'emmc.command_retries', lambda v: v >= 0, 'present')
         expect_stat(28, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0')
         expect_stat(29, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(28, 'counter', 'emmc.io_time_us'), 'in 1..io_time_us')
@@ -905,7 +915,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         #
         # The IPv6 part adds what it printed, 'v6'.
         blast_sent = blast_datagrams + 1
-        frames_sent = 10632 + blast_sent + tcp_sent + v6['frames_sent']
+        frames_sent = 10632 + swap_frames + blast_sent + tcp_sent + v6['frames_sent']
         expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
         expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 21018 + v6['frames_received'], f">= {21018 + v6['frames_received']}")
         expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')

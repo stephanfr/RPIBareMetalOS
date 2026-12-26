@@ -5581,7 +5581,7 @@ namespace cli::commands
         }
 
         //  The driver manager runs hello.bin case 19 as the test-echo driver: started,
-        //      crashed twice and restarted after 100 then 200 ms, hung at EL0 and killed, restarted after 400 ms, then
+        //      crashed twice and restarted after 100 then 200 ms, the calls made meanwhile waiting for it, hung at EL0 and killed, restarted after 400 ms, then
         //      stopped by a kill while it waits for a request.  Started again, its restart delay is back to 100 ms.
 
         uint32_t CheckDriverManager(CLISessionContext &context)
@@ -5598,6 +5598,10 @@ namespace cli::commands
             }
 
             StartDriver(DriverId::TEST_ECHO);
+
+            //  Before the driver serves: the call waits for it.
+
+            failures += CheckEcho(context, 16);
 
             uint32_t process_id = AwaitManagedEcho(0);
 
@@ -5616,6 +5620,7 @@ namespace cli::commands
             for (uint32_t crash = 0; crash < 2; crash++)
             {
                 failures += EndTheDriver(context, ECHO_OP_CRASH, "a call the driver crashes on");
+                failures += CheckEcho(context, 16);     //  waits for the restart
 
                 const uint32_t restarted = AwaitManagedEcho(process_id);
 
@@ -5880,9 +5885,9 @@ namespace cli::commands
 
             constexpr uint32_t SWAPS = 5;
 
-            if (SwapDriver(DriverId::TEST_ECHO) || SwapDriver(DriverId::CONSOLE))
+            if (SwapDriver(DriverId::TEST_ECHO))
             {
-                context << "  FAIL: a swap of a stopped driver, or of one that doesn't hand over, was not refused\n";
+                context << "  FAIL: a swap of a stopped driver was not refused\n";
                 failures++;
             }
 
@@ -6106,7 +6111,7 @@ namespace cli::commands
         }
 
         //  The "HWRNG" entity, through the hw-rng driver where the board has a hardware RNG: reads across the
-        //      channel's limit, then the driver killed, reads failing, and the restarted driver serving again.
+        //      channel's limit, then the driver killed: at most the read it held fails, and the rest wait for the next.
 
         uint32_t CheckRandomNumberGenerator(CLISessionContext &context)
         {
@@ -6179,7 +6184,7 @@ namespace cli::commands
                 const DriverStatus status = GetDriverStatus(DriverId::HW_RNG);
 
                 failed_reads += read ? 0 : 1;
-                recovered = read && (failed_reads > 0) && (status.process_id != before.process_id);
+                recovered = read && (status.process_id != 0) && (status.process_id != before.process_id);
 
                 if (!recovered)
                 {
@@ -6189,7 +6194,7 @@ namespace cli::commands
 
             const DriverStatus after = GetDriverStatus(DriverId::HW_RNG);
 
-            if (!recovered || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
+            if (!recovered || (failed_reads > 1) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
             {
                 context << minstd::format(buffer, "  FAIL: the killed hw-rng driver: {} failed read(s), {} kill(s), {} start(s), recovered {}\n",
                                           failed_reads, after.kills - before.kills, after.starts - before.starts, recovered);
@@ -6203,6 +6208,44 @@ namespace cli::commands
 
             return failures;
         }
+
+        //  The console driver swapped while the CLI writes a line: whoever reads the console sees whether it is whole.
+
+        uint32_t CheckConsoleSwap(CLISessionContext &context)
+        {
+            constexpr uint32_t DIGITS = 100;
+            constexpr uint32_t SWAP_AT = 10;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const DriverStatus before = GetDriverStatus(DriverId::CONSOLE);
+            bool asked = false;
+
+            context << "  console: written through a swap ";
+
+            for (uint32_t digit = 0; digit < DIGITS; digit++)
+            {
+                asked = (digit == SWAP_AT) ? SwapDriver(DriverId::CONSOLE) : asked;
+                context << minstd::format(buffer, "{}", digit % 10);
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(5));
+            }
+
+            const bool swapped = asked && AwaitSwap(DriverId::CONSOLE, before);
+            const DriverStatus after = GetDriverStatus(DriverId::CONSOLE);
+
+            context << "\n";
+
+            if (!swapped || (after.process_id == before.process_id) || (after.kills != before.kills) ||
+                (UserDeviceOwner(UserDeviceId::CONSOLE_UART) != after.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the console driver's swap: asked {}, swapped {}, process {} then {}\n", asked, swapped,
+                                          before.process_id, after.process_id);
+                return 1;
+            }
+
+            return 0;
+        }
+
         //  The console driver killed while the CLI writes: what is written meanwhile goes out through EL2, and the
         //      restarted driver carries the console again.  The commands after this test show that its input works.
 
@@ -6252,6 +6295,56 @@ namespace cli::commands
             return 0;
         }
 
+        //  The sd-card driver swapped while the card is read: every read succeeds and returns what the card held.
+
+        uint32_t CheckSDCardSwap(CLISessionContext &context, ExternalMassMediaController &sd_card, const uint8_t *reference, uint8_t *data, uint32_t blocks)
+        {
+            using minstd::chrono::duration_cast;
+            using minstd::chrono::milliseconds;
+
+            constexpr uint32_t READS_AFTER = 10;
+            constexpr size_t BLOCK_SIZE = 512;
+            constexpr milliseconds SWAP_WAIT(10000);
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
+            const bool asked = SwapDriver(DriverId::SD_CARD);
+            const auto started = PhysicalTimer::UptimeSinceBoot();
+
+            DriverStatus after = before;
+            uint32_t reads = 0;
+            uint32_t failed_reads = 0;
+            uint32_t reads_after = 0;
+            uint32_t longest_ms = 0;
+
+            while (asked && (reads_after < READS_AFTER) && (after.failed_swaps == before.failed_swaps) &&
+                   (PhysicalTimer::UptimeSinceBoot() - started < SWAP_WAIT))
+            {
+                const auto read_started = PhysicalTimer::UptimeSinceBoot();
+                const bool read = sd_card.ReadFromBlock(data, 0, blocks).Successful() && (memcmp(data, reference, blocks * BLOCK_SIZE) == 0);
+                const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - read_started).count());
+
+                reads++;
+                failed_reads += read ? 0 : 1;
+                longest_ms = (took_ms > longest_ms) ? took_ms : longest_ms;
+                after = GetDriverStatus(DriverId::SD_CARD);
+                reads_after += (after.swaps != before.swaps) ? 1 : 0;
+            }
+
+            if ((reads_after < READS_AFTER) || (failed_reads != 0) || (after.process_id == before.process_id) || (after.kills != before.kills) ||
+                (UserDeviceOwner(UserDeviceId::SD_CARD) != after.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the sd-card driver's swap: asked {}, {} of {} read(s) failed, {} swap(s), process {} then {}\n",
+                                          asked, failed_reads, reads, after.swaps - before.swaps, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  sd-card: swapped through {} reads, and none failed; the longest took {} ms\n", reads, longest_ms);
+
+            return 0;
+        }
+
         //  Restarts a driver after a delay, from its own task, while the test's task is blocked in a call to it.
 
         class DelayedDriverRestart : public Runnable
@@ -6274,8 +6367,8 @@ namespace cli::commands
             minstd::chrono::milliseconds delay_;
         };
 
-        //  The SD card driver killed 50 ms into back-to-back 1 MB reads: the read it dies in fails, and the next one
-        //      waits for the restarted driver and reads what the card held before.  The reads repeat because one can
+        //  The SD card driver killed 50 ms into back-to-back 1 MB reads, each of many calls: the read fails if the driver held
+        //      one of them, and otherwise waits for the restarted driver and is intact, as the next read is.  The reads repeat because one can
         //      take a second under QEMU and 70 ms on a Pi 5 at 50 MHz; they stop at a failure or once the kill is seen.
 
         uint32_t CheckSDCard(CLISessionContext &context)
@@ -6287,18 +6380,18 @@ namespace cli::commands
             constexpr uint32_t CHECK_BLOCKS = 64;
             constexpr size_t BLOCK_SIZE = 512;
 
-            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
+            const DriverStatus at_first = GetDriverStatus(DriverId::SD_CARD);
 
-            if ((before.state != DriverState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != before.process_id))
+            if ((at_first.state != DriverState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != at_first.process_id))
             {
-                context << minstd::format(buffer, "  FAIL: the sd-card driver is {}, process {}\n", ToString(before.state), before.process_id);
+                context << minstd::format(buffer, "  FAIL: the sd-card driver is {}, process {}\n", ToString(at_first.state), at_first.process_id);
                 return 1;
             }
 
             ExternalMassMediaController &sd_card = GetExternalMassMediaController();
 
             uint8_t *long_read = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
-            uint8_t *reference = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(CHECK_BLOCKS * BLOCK_SIZE, 64));
+            uint8_t *reference = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
 
             if ((long_read == nullptr) || (reference == nullptr))
             {
@@ -6308,11 +6401,17 @@ namespace cli::commands
 
             uint32_t failures = 0;
 
-            if (sd_card.ReadFromBlock(reference, 0, CHECK_BLOCKS).Failed())
+            if (sd_card.ReadFromBlock(reference, 0, LONG_READ_BLOCKS).Failed())
             {
                 context << "  FAIL: the SD card read before the kill failed\n";
                 failures++;
             }
+            else
+            {
+                failures += CheckSDCardSwap(context, sd_card, reference, long_read, CHECK_BLOCKS);
+            }
+
+            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
 
             static DelayedDriverRestart restart(DriverId::SD_CARD, minstd::chrono::milliseconds(50));
 
@@ -6324,11 +6423,13 @@ namespace cli::commands
             else
             {
                 bool killed_read_failed = false;
+                bool intact = true;
 
-                for (uint32_t read = 0; (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
+                for (uint32_t read = 0; intact && (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
                      read++)
                 {
                     killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
+                    intact = killed_read_failed || (memcmp(long_read, reference, LONG_READ_BLOCKS * BLOCK_SIZE) == 0);
                 }
 
                 const uint32_t restarted = AwaitRestart(DriverId::SD_CARD, before.process_id);
@@ -6344,9 +6445,13 @@ namespace cli::commands
                 {
                     context << "  sd-card: a read failed when its driver was killed\n";
                 }
+                else if (intact)
+                {
+                    context << "  sd-card: a read outlived its driver, and was intact\n";
+                }
                 else
                 {
-                    context << "  FAIL: the read the sd-card driver was killed in succeeded\n";
+                    context << "  FAIL: a read around the sd-card driver's kill succeeded with the wrong data\n";
                     failures++;
                 }
 
@@ -6364,7 +6469,7 @@ namespace cli::commands
                 }
             }
 
-            __os_dynamic_heap_resource.deallocate(reference, CHECK_BLOCKS * BLOCK_SIZE, 64);
+            __os_dynamic_heap_resource.deallocate(reference, LONG_READ_BLOCKS * BLOCK_SIZE, 64);
             __os_dynamic_heap_resource.deallocate(long_read, LONG_READ_BLOCKS * BLOCK_SIZE, 64);
 
             if (failures == 0)
@@ -6390,7 +6495,49 @@ namespace cli::commands
             return 0;
         }
 
-        //  The usb driver killed: its successor power-cycles the controller, enumerates the bus again and lists the
+        //  The devices listed once the bus is back, or the last count seen.
+
+        int AwaitUsbDevices(UsbDeviceRecord *devices, int expected)
+        {
+            int listed = -1;
+
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && (listed != expected); poll++)
+            {
+                listed = UsbList(devices, USB_MAX_DEVICES);
+
+                if (listed != expected)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            return listed;
+        }
+
+        //  The usb driver swapped, its controller power-cycled between the two: the new one finds the same devices.
+
+        uint32_t CheckUsbSwap(CLISessionContext &context, UsbDeviceRecord *devices, int expected)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const DriverStatus before = GetDriverStatus(DriverId::USB);
+            const bool swapped = SwapDriver(DriverId::USB) && AwaitSwap(DriverId::USB, before);
+            const int listed = AwaitUsbDevices(devices, expected);
+            const DriverStatus after = GetDriverStatus(DriverId::USB);
+
+            if (!swapped || (listed != expected) || (after.process_id == before.process_id) || (after.kills != before.kills))
+            {
+                context << minstd::format(buffer, "  FAIL: the usb driver's swap: swapped {}, {} device(s) then {}, process {} then {}\n", swapped,
+                                          expected, listed, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  usb: {} device(s) listed before and after its driver was swapped\n", listed);
+
+            return 0;
+        }
+
+        //  The usb driver swapped, then killed: its successor power-cycles the controller, enumerates the bus again and lists the
         //      devices its predecessor listed.  With a mass-storage device attached the kill comes 50 ms into
         //      back-to-back reads: the read it lands in fails (or the next, which finds no driver or no device yet),
         //      and once the bus is back a read returns what the device held before.
@@ -6409,11 +6556,11 @@ namespace cli::commands
                 return 0;
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::USB);
+            const DriverState state = GetDriverStatus(DriverId::USB).state;
 
-            if (before.state != DriverState::RUNNING)
+            if (state != DriverState::RUNNING)
             {
-                context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(before.state));
+                context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(state));
                 return 1;
             }
 
@@ -6442,6 +6589,12 @@ namespace cli::commands
                 }
             }
 
+            if (CheckUsbSwap(context, devices, listed) != 0)
+            {
+                return 1;
+            }
+
+            const DriverStatus before = GetDriverStatus(DriverId::USB);
             const uint32_t storage = UsbStorageAddress(devices, listed);
             auto reference = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             auto data = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
@@ -6479,17 +6632,7 @@ namespace cli::commands
             }
 
             const uint32_t restarted = AwaitRestart(DriverId::USB, before.process_id);
-            int relisted = -1;
-
-            for (uint32_t poll = 0; (poll < MAX_POLLS) && (restarted != 0) && (relisted != listed); poll++)
-            {
-                relisted = UsbList(devices, USB_MAX_DEVICES);
-
-                if (relisted != listed)
-                {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
-                }
-            }
+            const int relisted = (restarted != 0) ? AwaitUsbDevices(devices, listed) : -1;
 
             if (storage != 0)
             {
@@ -6552,7 +6695,7 @@ namespace cli::commands
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
                                   drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
-                                  drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
+                                  drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
                                   drivers_test::CheckUsb(context);
 
         if (failures == 0)

@@ -194,7 +194,7 @@ namespace cli::commands
 
         //  'count' frames out, each echoed back, source and destination swapped, at most IN_FLIGHT at a time.
 
-        void CheckEcho(Session &session, uint32_t count, const char *label)
+        void CheckEcho(Session &session, uint32_t count, const char *label, bool report = true)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const mac_address self = session.nic.address();
@@ -264,6 +264,11 @@ namespace cli::commands
 
             if (session.Check(echoed == count, "echoes stopped arriving"))
             {
+                if (!report)
+                {
+                    return;
+                }
+
                 session.context << minstd::format(buffer, "  {}: {} frames echoed intact ({} waits for a full ring)\n", label, echoed, full);
             }
             else
@@ -321,6 +326,44 @@ namespace cli::commands
             if (session.Check(arrived == GENERATED_FRAMES, "generated frames stopped arriving"))
             {
                 session.context << minstd::format(buffer, "  {} generated frames received in sequence\n", arrived);
+            }
+        }
+
+        //  Echoes while the driver is swapped: the new one takes up the rings where they stand, so no frame is lost and
+        //      the link never goes down.
+
+        void CheckSwap(Session &session)
+        {
+            constexpr uint32_t ROUND = 200;
+            constexpr uint64_t SWAP_WAIT_MS = 10000;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const DriverStatus before = GetDriverStatus(DriverId::TEST_NIC);
+            const uint32_t link_ups = session.nic.link_ups();
+            const uint32_t failures = session.failures;
+            const uint64_t deadline = NowMs() + SWAP_WAIT_MS;
+
+            DriverStatus after = before;
+            uint32_t frames = 0;
+
+            session.Check(SwapDriver(DriverId::TEST_NIC), "the swap was refused");
+
+            while ((session.failures == failures) && (after.swaps + after.failed_swaps == before.swaps + before.failed_swaps) && (NowMs() < deadline))
+            {
+                CheckEcho(session, ROUND, "through a swap", false);
+                frames += ROUND;
+                after = GetDriverStatus(DriverId::TEST_NIC);
+            }
+
+            CheckEcho(session, ROUND, "after a swap", false);
+            frames += ROUND;
+
+            session.Check((after.swaps == before.swaps + 1) && (after.process_id != before.process_id) && (after.kills == before.kills), "the driver wasn't swapped");
+            session.Check(session.nic.link_up() && (session.nic.link_ups() == link_ups), "the link went down in a swap");
+
+            if (session.failures == failures)
+            {
+                session.context << minstd::format(buffer, "  driver {} swapped for {}: {} frames echoed intact meanwhile\n", before.process_id, after.process_id, frames);
             }
         }
 
@@ -1944,6 +1987,7 @@ namespace cli::commands
             CheckEcho(session, ECHO_FRAMES, "echo");
             CheckGenerated(session);
             CheckLinkPosts(session);
+            CheckSwap(session);
             CheckKillMidBurst(session);
             CheckHostile(session, TEST_NIC_BREAK_RX_HEAD, "receive head out of range");
             CheckHostile(session, TEST_NIC_BREAK_OVERSIZE_SLOT, "oversize slot");

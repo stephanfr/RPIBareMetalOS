@@ -54,6 +54,12 @@ namespace
     constexpr milliseconds QUIESCE_LIMIT(500);
     constexpr milliseconds PARK_LIMIT(2000);
 
+    //  Callers of a driver that starts, or exits and restarts: the reaper takes up to 2 s to release the old process.  With a
+    //      restart delay of MAX_PARKED_DELAY or more they fail at once instead.
+
+    constexpr milliseconds RESTART_PARK_LIMIT(4000);
+    constexpr milliseconds MAX_PARKED_DELAY(1000);
+
     //  Above the default of 1, at which a task never earns the counter to preempt a busy one when its wait ends: a driver
     //      sharing a core with one would serve, or read its own file, one step per tick.
 
@@ -70,8 +76,7 @@ namespace
         const char *file;                   //  a loader path: "bundle:<name>" for one in the boot bundle, else on the boot partition
         unsigned long (*argument)();        //  null: 0
         bool (*start_at_boot)();            //  null: only when asked
-        void (*before_start)();             //  on the manager's task before each start, restarts included; may sleep
-        bool hands_over;                    //  it makes the calls of uapi/driver_swap.h
+        void (*before_start)();             //  on the manager's task before each start, restarts and swaps included; may sleep
 
         minstd::string_view Name() const
         {
@@ -112,33 +117,16 @@ namespace
     }
 
     constexpr DriverDefinition DRIVERS[] = {
-        {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], EchoDriverCase, nullptr, nullptr, true},
-        {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "drivers/hw_rng.drv", nullptr, HardwareRNGPresent, nullptr, true},
-        {Expected("console", CapabilityFor(UserDeviceId::CONSOLE_UART), ChannelId::CONSOLE), "bundle:console", nullptr, Always, nullptr, false},
-        {Expected("sd-card", CapabilityFor(UserDeviceId::SD_CARD), ChannelId::SD_CARD), "bundle:sd-card", SDCardDriverArgument, Always, nullptr, false},
-        {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, false},
-        {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", WiFiDriverArgument, nullptr, CycleWiFiPower, false},
-        {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", UsbDriverArgument, UsbPresent, CycleUsbPower, false},
+        {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], EchoDriverCase, nullptr, nullptr},
+        {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "drivers/hw_rng.drv", nullptr, HardwareRNGPresent, nullptr},
+        {Expected("console", CapabilityFor(UserDeviceId::CONSOLE_UART), ChannelId::CONSOLE), "bundle:console", nullptr, Always, nullptr},
+        {Expected("sd-card", CapabilityFor(UserDeviceId::SD_CARD), ChannelId::SD_CARD), "bundle:sd-card", SDCardDriverArgument, Always, nullptr},
+        {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr},
+        {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", WiFiDriverArgument, nullptr, CycleWiFiPower},
+        {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", UsbDriverArgument, UsbPresent, CycleUsbPower},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
-
-    //  before_start resets the device, which a new driver would find in use.
-
-    constexpr bool ADriverHandsOverADeviceItResets()
-    {
-        for (const DriverDefinition &driver : DRIVERS)
-        {
-            if (driver.hands_over && (driver.before_start != nullptr))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    static_assert(!ADriverHandsOverADeviceItResets(), "a driver with a before_start can't hand over");
 
     //  The kernel refuses a cycle when a driver opens its channel; this finds one here at build time.
 
@@ -328,6 +316,11 @@ namespace
                 consider(swap_deadline_);
             }
 
+            if ((State() == DriverState::RUNNING) && (next_delay_ > FIRST_RESTART_DELAY))
+            {
+                consider(processes_[serving_.load(minstd::memory_order_acquire)].started_at_ + STABLE_RUN);
+            }
+
             if (parking_ && ((phase == SwapPhase::NONE) || (phase == SwapPhase::ADOPTING)))
             {
                 consider(park_deadline_);
@@ -427,6 +420,12 @@ namespace
                 break;
 
             case DriverState::RUNNING:
+                if ((slot.next_delay_ > FIRST_RESTART_DELAY) && (now - process.started_at_ >= STABLE_RUN))
+                {
+                    slot.next_delay_ = FIRST_RESTART_DELAY;
+                    ParkThroughRestart(id);
+                }
+
                 if (!process.Released())
                 {
                     if ((!wanted || (restart && !swapping)) && !process.killed_)
@@ -457,7 +456,7 @@ namespace
                 {
                     LogInfo("Driver '%s' (process %u) exited, and stays stopped\n", driver.Name().data(), process.Id());
                     process.id_.store(0);
-                    slot.SetState(DriverState::STOPPED);
+                    SetDown(id, DriverState::STOPPED);
                     break;
                 }
 
@@ -473,13 +472,8 @@ namespace
                     LogError("Driver '%s' stays down\n", driver.Name().data());
                     slot.wanted_.store(false, minstd::memory_order_release);
                     process.id_.store(0);
-                    slot.SetState(DriverState::REFUSED);
+                    SetDown(id, DriverState::REFUSED);
                     break;
-                }
-
-                if (duration_cast<milliseconds>(now - process.started_at_) >= STABLE_RUN)
-                {
-                    slot.next_delay_ = FIRST_RESTART_DELAY;
                 }
 
                 LogError("Driver '%s' (process %u) exited: restarting in %ld ms\n", driver.Name().data(), process.Id(), slot.next_delay_.count());
@@ -491,7 +485,7 @@ namespace
             case DriverState::RESTART_PENDING:
                 if (!wanted)
                 {
-                    slot.SetState(DriverState::STOPPED);
+                    SetDown(id, DriverState::STOPPED);
                 }
                 else if (now >= slot.restart_at_)
                 {
@@ -500,6 +494,12 @@ namespace
                 }
                 break;
             }
+        }
+
+        static void SetDown(uint32_t id, DriverState state)
+        {
+            ParkCallersWhenServerExits(DRIVERS[id].Channels().serves_, milliseconds(0));
+            slots[id].SetState(state);
         }
 
         //  Without a console or an SD card there is nothing to go on to.
@@ -567,6 +567,12 @@ namespace
                 break;
 
             case SwapPhase::HANDED_OVER:
+                if ((driver.before_start != nullptr) && !other.Released())
+                {
+                    NotifyChannelsReset(driver.Channels().serves_);
+                    driver.before_start();
+                }
+
                 if (other.Released() || !ReassignUserDevices(driver.expected.most_.devices_, slot.Serving().Id(), other.Id()) ||
                     !RebindChannels(driver.Channels().serves_, slot.Serving().Id(), other.Id()))
                 {
@@ -604,17 +610,41 @@ namespace
             DriverSlot &slot = slots[id];
             const ChannelCapabilities channels = DRIVERS[id].Channels().serves_;
 
-            if (!slot.parking_ || (slot.Phase() != SwapPhase::NONE))
+            if (slot.Phase() != SwapPhase::NONE)
             {
                 return;
             }
 
-            if ((now >= slot.park_deadline_) || (slot.State() == DriverState::STOPPED) || (slot.State() == DriverState::REFUSED))
+            if (!ChannelAdmissionClosed(channels))
             {
-                OpenChannelAdmission(channels);
+                slot.parking_ = false;
+                return;
             }
 
-            slot.parking_ = ChannelAdmissionClosed(channels);
+            //  An exit, or StartDriver(), closes admission without the manager.
+
+            if (!slot.parking_)
+            {
+                slot.parking_ = true;
+                slot.park_deadline_ = now + RESTART_PARK_LIMIT;
+            }
+
+            const DriverState state = slot.State();
+            const bool down = ((state == DriverState::STOPPED) || (state == DriverState::REFUSED)) && !slot.wanted_.load(minstd::memory_order_acquire);
+            const bool restarts_too_late = (state == DriverState::RESTART_PENDING) && (slot.restart_at_ >= slot.park_deadline_);
+
+            if ((now >= slot.park_deadline_) || down || restarts_too_late)
+            {
+                OpenChannelAdmission(channels);
+                slot.parking_ = false;
+            }
+        }
+
+        //  Callers wait through the driver's next exit if it will be restarted soon enough.
+
+        static void ParkThroughRestart(uint32_t id)
+        {
+            ParkCallersWhenServerExits(DRIVERS[id].Channels().serves_, (slots[id].next_delay_ < MAX_PARKED_DELAY) ? RESTART_PARK_LIMIT : milliseconds(0));
         }
 
         //  Discards the swap's other process.  Admission stays as it is.
@@ -664,10 +694,12 @@ namespace
 
             if (restarting)
             {
+                NotifyChannelServerExiting(process.Id());
                 LogWarning("Driver '%s' (process %u) killed to restart it\n", DRIVERS[id].Name().data(), process.Id());
             }
             else
             {
+                ParkCallersWhenServerExits(DRIVERS[id].Channels().serves_, milliseconds(0));
                 LogInfo("Driver '%s' (process %u) killed to stop it\n", DRIVERS[id].Name().data(), process.Id());
             }
 
@@ -690,6 +722,9 @@ namespace
         static void Launch(uint32_t id, time_point<nanoseconds> now)
         {
             DriverSlot &slot = slots[id];
+
+            ParkThroughRestart(id);
+            CloseChannelAdmissionUntilServed(DRIVERS[id].Channels().serves_, RESTART_PARK_LIMIT);
 
             if (DRIVERS[id].before_start != nullptr)
             {
@@ -807,6 +842,10 @@ void StartDriver(DriverId id)
     if (id < DriverId::COUNT)
     {
         slots[static_cast<uint32_t>(id)].wanted_.store(true, minstd::memory_order_release);
+
+        //  After 'wanted_', or the manager could let the callers go for a driver that isn't coming.
+
+        CloseChannelAdmissionUntilServed(DRIVERS[static_cast<uint32_t>(id)].Channels().serves_, RESTART_PARK_LIMIT);
         manager_doorbell.Ring();
     }
 }
@@ -831,7 +870,7 @@ void RestartDriver(DriverId id)
 
 bool SwapDriver(DriverId id)
 {
-    if ((id >= DriverId::COUNT) || !DRIVERS[static_cast<uint32_t>(id)].hands_over || (slots[static_cast<uint32_t>(id)].State() != DriverState::RUNNING))
+    if ((id >= DriverId::COUNT) || (slots[static_cast<uint32_t>(id)].State() != DriverState::RUNNING))
     {
         return false;
     }

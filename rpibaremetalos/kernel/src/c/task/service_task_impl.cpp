@@ -6,10 +6,18 @@
 
 #include "devices/log.h"
 #include "services/stats_db/user_statistics.h"
+#include "task/channels.h"
 #include "task/user_binary_loader.h"
 
 namespace task
 {
+    void ServiceTaskImpl::Exit()
+    {
+        NotifyChannelServerExiting(ProcessId());
+
+        TaskImpl::Exit();
+    }
+
     ValueResult<TaskResultCodes, uint64_t> ServiceTaskImpl::LoadBinary(const minstd::string &path, AddressSpace &address_space)
     {
         if (!DriverToRun().has_value())

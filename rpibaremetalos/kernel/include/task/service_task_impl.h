@@ -26,6 +26,8 @@ namespace task
         {
         }
 
+        void Exit() override;
+
     private:
 
         system_stats::UserStatisticsRegion      *user_statistics_ = nullptr;    //  the binary's statistics, from LoadUserBinary

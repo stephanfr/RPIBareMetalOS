@@ -2530,6 +2530,11 @@ int main(const StartInformation *start)
     uint64_t page;
     uint64_t data_size;
 
+    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    {
+        return 1;
+    }
+
     if ((sc_ChannelOpen(CHANNEL_NAME_TEST_NIC, &nic.channel, &page, &data_size) != CHANNEL_SUCCESS) ||
         (data_size < PACKET_RING_DATA_SIZE))
     {
@@ -2565,6 +2570,12 @@ int main(const StartInformation *start)
         if (received >= 0)
         {
             Serve(&nic);
+        }
+        else if (received == CHANNEL_QUIESCE)
+        {
+            //  The next driver takes up the rings where their positions say; frames yet to be generated are not passed on.
+
+            sc_DriverHandOver();
         }
         else if ((received != CHANNEL_EVENT) && (received != CHANNEL_TIMED_OUT))
         {
