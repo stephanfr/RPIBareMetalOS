@@ -25,7 +25,25 @@ namespace task
             return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
         }
 
-        const auto loaded = LoadDriver(path, DriverToRun()->get(), address_space, ProcessId(), user_statistics_);
+        KeptDriverFilePointer file;
+        minstd::byte_view bytes = KeptDriverFileBytes();
+        TaskResultCodes result = TaskResultCodes::SUCCESS;
+
+        if (bytes.empty())
+        {
+            DriverFileReadResult read = ReadDriverFile(path);
+
+            result = read.result_code();
+
+            if (read)
+            {
+                file = minstd::move(*read);
+                bytes = file->bytes();
+            }
+        }
+
+        const auto loaded = (result == TaskResultCodes::SUCCESS) ? LoadDriver(path, bytes, DriverToRun()->get(), address_space, ProcessId(), user_statistics_)
+                                                                 : ValueResult<TaskResultCodes, LoadedDriver>::Failure(result);
 
         if (loaded.Failed())
         {
@@ -45,6 +63,12 @@ namespace task
         }
 
         Grant(loaded.Value().grants_);
+
+        if (file)
+        {
+            OfferDriverFile(minstd::move(file));
+            NotifyDriverLoaded();
+        }
 
         return ValueResult<TaskResultCodes, uint64_t>::Success(loaded.Value().entry_);
     }

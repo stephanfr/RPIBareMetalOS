@@ -20,11 +20,19 @@
 //      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
-//  The console's and SD card's drivers are in the boot bundle (services/boot_bundle.h), and the system halts if
-//      either is missing or refused.  The others are files on the boot partition, read at every
-//      start, and one that is wanted before the partition is mounted waits for it.
+//  The console's and SD card's drivers start from the boot bundle (services/boot_bundle.h), and the system halts if
+//      either is missing or refused.  The others start from files in /drivers on the boot partition, and one that is wanted
+//      before the partition is mounted waits for it.  The file is kept in memory, for restarts.
+//
+//  A swap reads the file in /drivers, for the bundle's drivers too.  Restarts are then from that one until the driver is
+//      stopped, or for the bundle's until the system is.  If it differs from the old one and exits three times within 30 s
+//      of each start, or fails to take over, the driver goes back to the old one.  The file in /drivers stays as it is, so a
+//      start from there, at the next boot for one, runs the new one again.
 
 #include <stdint.h>
+
+#include <optional>
+#include <string_view>
 
 namespace task
 {
@@ -63,7 +71,12 @@ struct DriverStatus
     uint32_t last_restart_delay_ms;
     uint32_t swaps;
     uint32_t failed_swaps;
+    uint32_t rollbacks;
+    uint32_t version;               //  of the file restarts are from; 0 before the first is known
+    minstd::string_view last_swap_failure;
 };
+
+minstd::optional<DriverId> FindDriver(minstd::string_view name);
 
 //  Forks the manager task, which starts the drivers marked to start at boot.  Once, after the task manager starts.
 
@@ -95,6 +108,7 @@ typedef enum class TestEchoFile : uint32_t
     ALTERED,                //  one byte changed after signing
     ANOTHER_DRIVERS,        //  genuine, but the hw-rng driver's
     MISSING,
+    FAILING,                //  another version, which exits soon after it has taken over
 } TestEchoFile;
 
 void SetTestEchoFile(TestEchoFile file);
@@ -110,6 +124,10 @@ void NotifyProcessReleased(uint32_t process_id);
 //  The file of 'task', the caller, is missing or was refused, and the task is about to exit.
 
 void NotifyDriverRefused(const task::TaskImpl &task);
+
+//  A driver's process has a file for the manager to keep.
+
+void NotifyDriverLoaded();
 
 //  Waits, for a limited time, until the boot bundle's drivers serve.  False if one doesn't, which leaves the manager trying to
 //      restart it.  Doesn't return if one is refused.

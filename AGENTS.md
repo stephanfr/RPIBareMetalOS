@@ -174,10 +174,11 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
 that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
 `<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
-`/drivers` on the boot partition.  The kernel reads it at every start, so a changed driver needs only its file copied.
+`/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
+once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
 The console's and SD card's drivers are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
-which the firmware loads: a changed one needs only that file copied, and the system halts if either is missing or
-refused.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
+which the firmware loads: a changed one needs that file copied, and the system halts if either is missing or refused.
+They are in `/drivers` as well, for `driver swap`.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.
 
@@ -213,7 +214,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
-  listener gets `Released()`, as after an exit.
+  listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the

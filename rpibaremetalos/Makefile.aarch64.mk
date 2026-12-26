@@ -228,10 +228,10 @@ DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RU
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
 #  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card are
-#      in the boot bundle, and the others go in /drivers on its boot partition.
+#      in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
 
 BUNDLE_DRIVERS := console sd_card
-CARD_DRIVERS := hw_rng test_nic wifi usb
+CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
@@ -327,7 +327,7 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 user: checkdirs $(USER_BIN) $(DRIVER_FILES)
 
 BUNDLE_DRIVER_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv)
-CARD_DRIVER_FILES := $(foreach driver,$(CARD_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
+CARD_DRIVER_FILES := $(foreach driver,$(USER_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
 #  .incbin isn't in the assembler's dependency output, so the object names its images here.

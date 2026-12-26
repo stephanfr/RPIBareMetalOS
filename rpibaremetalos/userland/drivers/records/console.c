@@ -8,7 +8,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 3,
+    .version_ = 4,
     .name_ = "console",
     .devices_ = {DEVICE_NAME_CONSOLE_UART},
     .serves_ = {CHANNEL_NAME_CONSOLE},

@@ -17,6 +17,7 @@
 #include "task/kernel_trust.h"
 #include "task/channels.h"
 #include "services/driver_manager.h"
+#include "services/kept_driver_file.h"
 
 #include "platform/exception_manager.h"
 #include "platform/address_space.h"
@@ -323,6 +324,16 @@ namespace task
     protected:
         const minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> &DriverToRun() const { return expected_driver_; }
 
+        minstd::byte_view KeptDriverFileBytes() const { return kept_driver_file_; }
+
+        //  Once: the file it read and runs, for the driver manager to take.
+
+        void OfferDriverFile(KeptDriverFilePointer file)
+        {
+            read_driver_file_ = minstd::move(file);
+            driver_file_offered_.store(true, minstd::memory_order_release);
+        }
+
         //  Before the task reaches EL0.
 
         void Grant(const DriverGrants &grants)
@@ -443,6 +454,9 @@ namespace task
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;
         minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver_;    //  empty: not a driver
+        minstd::byte_view kept_driver_file_;                    //  what a driver loads from; empty: binary_path_
+        KeptDriverFilePointer read_driver_file_;                //  the taker's once driver_file_offered_ is set
+        minstd::atomic<bool> driver_file_offered_{false};
         ChannelConnections channel_connections_;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
@@ -465,6 +479,13 @@ namespace task
         //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
         const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        //  For the driver manager alone.  Empty if it has read none yet, or loaded from a kept one.
+
+        KeptDriverFilePointer TakeDriverFile()
+        {
+            return driver_file_offered_.exchange(false, minstd::memory_order_acquire) ? minstd::move(read_driver_file_) : KeptDriverFilePointer();
+        }
 
         bool Runs(const ExpectedDriver &driver) const { return expected_driver_.has_value() && (&expected_driver_->get() == &driver); }
 

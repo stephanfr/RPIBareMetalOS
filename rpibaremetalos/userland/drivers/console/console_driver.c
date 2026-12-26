@@ -127,9 +127,11 @@ static void TransmitOutput(Console *console)
         DeviceWrite32(console->uart + PL011_DR, byte);
         console->cr_sent = 0;
         console->tail++;
-    }
 
-    __atomic_store_n(tail_index, console->tail, __ATOMIC_RELEASE);
+        //  Byte by byte: the kernel sends again what a killed driver hadn't owned up to.
+
+        __atomic_store_n(tail_index, console->tail, __ATOMIC_RELEASE);
+    }
 
     SetTransmitInterrupt(console, console->tail != head);
 }

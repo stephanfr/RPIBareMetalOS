@@ -7,11 +7,13 @@
 #include <stdint.h>
 
 #include <basic_string>
+#include <result>
 
 #include "result.h"
 
 #include "platform/address_space.h"
 #include "services/driver_file.h"
+#include "services/kept_driver_file.h"
 #include "services/stats_db/user_statistics.h"
 #include "task/task_errors.h"
 #include "uapi/user_image.h"
@@ -48,9 +50,17 @@ namespace task
         DriverGrants grants_;
     };
 
-    //  The same for a driver's file: DRIVER_REFUSED if the kernel won't run it.
+    using DriverFileReadResult = minstd::pointer_result<TaskResultCodes, KeptDriverFile>;
+
+    //  From the boot partition, or for a path of "bundle:<driver>" where it lies in the boot bundle.  Unchecked.
+
+    DriverFileReadResult ReadDriverFile(const minstd::string &path);
+
+    //  As for a service, from a driver's file that is in memory: DRIVER_REFUSED if the kernel won't run it.  'path' is only
+    //      for messages.
 
     ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
+                                                          minstd::byte_view bytes,
                                                           const ExpectedDriver &expected,
                                                           AddressSpace &address_space,
                                                           uint32_t process_id,

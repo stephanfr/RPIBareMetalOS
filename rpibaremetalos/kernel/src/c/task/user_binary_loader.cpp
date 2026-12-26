@@ -373,21 +373,6 @@ namespace task
         template <typename Result, typename Map>
         Result WithImage(const minstd::string &path, Map map)
         {
-            //  A file in the boot bundle is used where it lies.
-
-            if (strncmp(path.c_str(), BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) == 0)
-            {
-                const auto file = FindInBootBundle(BootBundle(), minstd::string_view(path.c_str() + sizeof(BOOT_BUNDLE_PREFIX) - 1));
-
-                if (!file.has_value())
-                {
-                    LogError("LoadUserBinary: '%s' is not in the boot bundle\n", path.c_str());
-                    return Result::Failure(TaskResultCodes::USER_BINARY_NOT_FOUND);
-                }
-
-                return map(*file);
-            }
-
             MemoryPagePointer file_block{0};
             uint64_t image_size = 0;
 
@@ -425,7 +410,51 @@ namespace task
                                       { return MapImage(path, image.data(), image.length(), address_space, process_id, &statistics); });
     }
 
+    DriverFileReadResult ReadDriverFile(const minstd::string &path)
+    {
+        if (strncmp(path.c_str(), BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) == 0)
+        {
+            const auto in_bundle = FindInBootBundle(BootBundle(), minstd::string_view(path.c_str() + sizeof(BOOT_BUNDLE_PREFIX) - 1));
+
+            if (!in_bundle.has_value())
+            {
+                LogError("LoadUserBinary: '%s' is not in the boot bundle\n", path.c_str());
+                return minstd::unexpected(TaskResultCodes::USER_BINARY_NOT_FOUND);
+            }
+
+            KeptDriverFilePointer file = dynamic_new<KeptDriverFile>(*in_bundle);
+
+            if (!file)
+            {
+                return minstd::unexpected(TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK);
+            }
+
+            return minstd::move(file);
+        }
+
+        MemoryPagePointer file_block{0};
+        uint64_t length = 0;
+
+        const TaskResultCodes read = ReadImageFile(path, file_block, length);
+
+        if (read != TaskResultCodes::SUCCESS)
+        {
+            return minstd::unexpected(read);
+        }
+
+        KeptDriverFilePointer file = dynamic_new<KeptDriverFile>(file_block, RoundUpToPage(length), length);
+
+        if (!file)
+        {
+            MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(length));
+            return minstd::unexpected(TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK);
+        }
+
+        return minstd::move(file);
+    }
+
     ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
+                                                          minstd::byte_view bytes,
                                                           const ExpectedDriver &expected,
                                                           AddressSpace &address_space,
                                                           uint32_t process_id,
@@ -435,24 +464,21 @@ namespace task
 
         statistics = nullptr;
 
-        return WithImage<Result>(path, [&](minstd::byte_view bytes)
+        const DriverFileResult file = OpenDriverFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
+
+        if (!file)
         {
-            const DriverFileResult file = OpenDriverFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
+            LogError("Driver '%s' refused: '%s' is %s\n", expected.name_.data(), path.c_str(), ToString(file.error()).data());
+            return Result::Failure(TaskResultCodes::DRIVER_REFUSED);
+        }
 
-            if (!file)
-            {
-                LogError("Driver '%s' refused: '%s' is %s\n", expected.name_.data(), path.c_str(), ToString(file.error()).data());
-                return Result::Failure(TaskResultCodes::DRIVER_REFUSED);
-            }
+        const auto entry = MapImage(path, file->image_.data(), file->image_.length(), address_space, process_id, &statistics);
 
-            const auto entry = MapImage(path, file->image_.data(), file->image_.length(), address_space, process_id, &statistics);
+        if (entry.Failed())
+        {
+            return Result::Failure(entry.ResultCode());
+        }
 
-            if (entry.Failed())
-            {
-                return Result::Failure(entry.ResultCode());
-            }
-
-            return Result::Success(LoadedDriver{.entry_ = entry.Value(), .grants_ = file->grants_});
-        });
+        return Result::Success(LoadedDriver{.entry_ = entry.Value(), .grants_ = file->grants_});
     }
 } // namespace task

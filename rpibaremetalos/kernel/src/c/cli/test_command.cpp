@@ -6065,6 +6065,57 @@ namespace cli::commands
             return failures;
         }
 
+        //  The test-echo driver swapped for a version that takes over and then keeps exiting: after its third exit the old one
+        //      is back, from memory.
+
+        uint32_t CheckRollback(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            StartDriver(DriverId::TEST_ECHO);
+            failures += CheckEcho(context, 16);
+
+            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+
+            SetTestEchoFile(TestEchoFile::FAILING);
+
+            const bool swapped = SwapDriver(DriverId::TEST_ECHO) && AwaitSwap(DriverId::TEST_ECHO, before);
+            const DriverStatus failing = GetDriverStatus(DriverId::TEST_ECHO);
+
+            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetDriverStatus(DriverId::TEST_ECHO).rollbacks == before.rollbacks); poll++)
+            {
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            failures += CheckEcho(context, 16);
+
+            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+
+            if (!swapped || (before.version == 0) || (failing.version == before.version) || (after.version != before.version) ||
+                (after.rollbacks != before.rollbacks + 1) || (after.exits != before.exits + 3) || (after.last_restart_delay_ms != 100))
+            {
+                context << minstd::format(buffer, "  FAIL: a failing version: swapped {}, version {}, {}, then {}, {} exit(s), {} rollback(s)\n", swapped,
+                                          before.version, failing.version, after.version, after.exits - before.exits, after.rollbacks - before.rollbacks);
+                failures++;
+            }
+            else
+            {
+                context << minstd::format(buffer, "  driver rollback: version {} exited {} times, and version {} is back\n", failing.version,
+                                          after.exits - before.exits, after.version);
+            }
+
+            StopDriver(DriverId::TEST_ECHO);
+
+            if (!AwaitStopped(DriverId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop\n";
+                failures++;
+            }
+
+            return failures;
+        }
+
         //  The hw-rng driver swapped, its device with it, while the kernel reads random words.
 
         uint32_t CheckDeviceSwap(CLISessionContext &context, RandomNumberGeneratorOSEntity &rng)
@@ -6694,6 +6745,7 @@ namespace cli::commands
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
                                   drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
+                                  drivers_test::CheckRollback(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
                                   drivers_test::CheckUsb(context);

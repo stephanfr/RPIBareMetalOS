@@ -347,7 +347,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 2 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -360,6 +360,14 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                    if usb else [])]
                 if machine == 'raspi3b'
                 else ['hw-rng: no hardware RNG', 'usb: no USB controller here']))
+
+        # driver swap -- the SD card's driver again, from its file on the card it serves, and a name that isn't a driver's.
+        output = send_command('driver swap sd-card', timeout=30)
+        check('driver swap', output, "Driver 'sd-card' swapped: version 3")
+        output = send_command('driver swap nothing')
+        check('driver swap', output, "There is no driver 'nothing'")
+        output = send_command('list drivers')
+        check('list drivers', output, 'Rollbacks', 'sd-card')
 
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
@@ -745,16 +753,18 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
-        # The console, sd-card and test NIC drivers, and raspi3b's usb driver, were swapped once each: a start and a kill.
+        # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
+        # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
+        # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
         # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
         # stop it; three of those restarts were for protocol errors.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        swapped = 3 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver),
-                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped), (55, 'net.protocol_errors', 3)):
+        swapped = 4 + usb_driver
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3),
+                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

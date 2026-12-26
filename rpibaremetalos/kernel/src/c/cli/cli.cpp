@@ -14,6 +14,7 @@
 #include "cli/create_command.h"
 #include "cli/delete_command.h"
 #include "cli/halt_reboot_commands.h"
+#include "cli/driver_command.h"
 #include "cli/hypervisor_command.h"
 #include "cli/list_command.h"
 #include "cli/net_command.h"
@@ -27,7 +28,7 @@ namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<15>
+    class CLIRoot : public CLIParentCommand<16>
     {
     public:
         static const CLIRoot instance;
@@ -43,6 +44,7 @@ namespace cli
                                     commands::CLIRenameCommand::instance,
                                     commands::CLITestCommand::instance,
                                     commands::CLIHypervisorCommand::instance,
+                                    commands::CLIDriverCommand::instance,
                                     commands::CLINetCommand::instance,
                                     commands::CLIPingCommand::instance,
                                     commands::CLINslookupCommand::instance,
