@@ -145,3 +145,9 @@ sc_DriverHandOver:
     mov     w8, #SYS_DRIVER_HAND_OVER_NUMBER
     svc     #0
     ret
+
+    .globl sc_ServerRestart
+sc_ServerRestart:
+    mov     w8, #SYS_SERVER_RESTART_NUMBER
+    svc     #0
+    ret

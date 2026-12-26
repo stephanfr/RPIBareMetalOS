@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "task/basic_wait_queue.h"
 #include "task/tasks.h"
@@ -78,11 +79,24 @@ namespace task
             return process_id_;
         }
 
+        //  Only for the task that owns it: whether its last call found the driver hung.
+
+        void SetServerHung(bool hung)
+        {
+            server_hung_ = hung;
+        }
+
+        bool ServerHung() const
+        {
+            return server_hung_;
+        }
+
     private:
         template <typename Policy>
         friend class BasicChannel;
 
         const uint32_t process_id_;
+        bool server_hung_ = false;
         minstd::unique_ptr<ChannelConnection> next_exited_;
     };
 
@@ -95,7 +109,9 @@ namespace task
     //
     //  The driver can't hang a caller: a call fails at its timeout, or as soon as the driver exits (Unbind()).  A
     //      request the driver took before its caller gave up still holds the channel until the driver replies to it,
-    //      and that reply is dropped.  Callers wait their turn, each within its own timeout.
+    //      and that reply is dropped.  Callers wait their turn, each within its own timeout.  A new
+    //      caller may take a channel just freed ahead of them.  When a waiting caller loses its turn that way, the next goes
+    //      to the head of the queue, as with BasicMutex, so none starves.
     //
     //  A process calls with CallAs() and its connection.  Its waits end if it is killed.  Disconnect() tells the driver
     //      that it is gone, after its last request.  A connection outlives the driver, so a restarted driver may be told
@@ -126,6 +142,7 @@ namespace task
             ABANDONED,      //  the driver has the request, but its caller gave up
             REPLIED,
             FAILED,         //  the driver exited holding the request
+            HANDED_OFF,     //  free, but only for next_caller_
         } State;
 
         static constexpr uint32_t NO_SERVER = 0;        //  process ids start at 1
@@ -556,7 +573,6 @@ namespace task
                     break;
 
                 case State::ABANDONED:
-                    SetState(State::IDLE);
                     abandoned = true;
                     break;
 
@@ -567,7 +583,7 @@ namespace task
 
             if (abandoned)
             {
-                claim_queue_.WakeOne();
+                FreeChannel();
                 return CHANNEL_ABANDONED;
             }
 
@@ -597,6 +613,9 @@ namespace task
         uint64_t closed_until_ = 0;
         uint64_t parked_ticks_ = 0;         //  how long callers' timeouts have stood still, up to the last opening
         microseconds park_on_exit_{0};
+        bool handoff_wanted_ = false;       //  a waiting caller lost its turn to another
+
+        minstd::atomic<typename Policy::Task *> next_caller_{nullptr};      //  while HANDED_OFF; written under the claim queue's lock
 
         //  Under lock_, for the call in flight.
 
@@ -731,7 +750,9 @@ namespace task
         int Claim(uint64_t &deadline_ticks, WaitReason reason)
         {
             const uint64_t unparked_deadline = deadline_ticks;
+            const typename Policy::Task *const self = &Policy::Current();
             uint64_t arrival = 0;
+            auto position = WaitQueue::Position::TAIL;
 
             {
                 Locked locked(lock_);
@@ -742,41 +763,65 @@ namespace task
 
             for (;;)
             {
-                const auto outcome = claim_queue_.WaitOnce([this]() { return !AdmissionClosed() && ((Server() == NO_SERVER) || (GetState() == State::IDLE)); },
-                                                           reason, deadline_ticks, WaitQueue::Position::TAIL);
+                const auto outcome = claim_queue_.WaitOnce([this, self]() { return !AdmissionClosed() && ((Server() == NO_SERVER) || FreeFor(self)); },
+                                                           reason, deadline_ticks, position);
 
-                if (outcome == WaitQueue::Outcome::INTERRUPTED)
+                minstd::optional<int> claimed;
+                bool turn_unused = false;
+
                 {
-                    return CHANNEL_INTERRUPTED;
-                }
+                    Locked locked(lock_);
 
-                Locked locked(lock_);
+                    const uint64_t waited_until = deadline_ticks;
 
-                const uint64_t waited_until = deadline_ticks;
+                    deadline_ticks = ExtendedDeadline(unparked_deadline, arrival);
 
-                deadline_ticks = ExtendedDeadline(unparked_deadline, arrival);
-
-                if (!AdmissionClosed())
-                {
-                    if (Server() == NO_SERVER)
+                    if (outcome == WaitQueue::Outcome::INTERRUPTED)
                     {
-                        return CHANNEL_NO_SERVER;
+                        claimed = CHANNEL_INTERRUPTED;
                     }
-
-                    if (GetState() == State::IDLE)
+                    else if (!AdmissionClosed() && (Server() == NO_SERVER))
+                    {
+                        claimed = CHANNEL_NO_SERVER;
+                    }
+                    else if (!AdmissionClosed() && FreeFor(self))
                     {
                         SetState(State::CLAIMED);
                         return CHANNEL_SUCCESS;
                     }
+                    else if ((outcome == WaitQueue::Outcome::TIMED_OUT) && (deadline_ticks == waited_until))
+                    {
+                        //  A deadline that moved while the caller waited gets another look instead.
+
+                        claimed = (Server() == NO_SERVER) ? CHANNEL_NO_SERVER : CHANNEL_TIMED_OUT;
+                    }
+                    else if (!AdmissionClosed())
+                    {
+                        handoff_wanted_ = true;
+                    }
+
+                    turn_unused = (GetState() == State::HANDED_OFF) && FreeFor(self);
                 }
 
-                //  A deadline that moved while the caller waited gets another look.
-
-                if ((outcome == WaitQueue::Outcome::TIMED_OUT) && (deadline_ticks == waited_until))
+                if (turn_unused)
                 {
-                    return (Server() == NO_SERVER) ? CHANNEL_NO_SERVER : CHANNEL_TIMED_OUT;
+                    FreeChannel();
                 }
+
+                if (claimed)
+                {
+                    return *claimed;
+                }
+
+                position = WaitQueue::Position::HEAD;
             }
+        }
+
+        bool FreeFor(const typename Policy::Task *caller) const
+        {
+            const State state = GetState();
+
+            return (state == State::IDLE) || ((state == State::HANDED_OFF) && (next_caller_.load(minstd::memory_order_acquire) == caller));
         }
 
         template <typename Memory>
@@ -818,7 +863,7 @@ namespace task
                             continue;
                         }
 
-                        SetState(State::IDLE);
+                        SetState(State::CLAIMED);
                         withdrawn = true;
                         break;
 
@@ -835,8 +880,7 @@ namespace task
 
                 if (withdrawn)
                 {
-                    claim_queue_.WakeOne();
-                    WakeQuiescingDriver();
+                    FreeChannel();
                     return gave_up_result;
                 }
 
@@ -861,13 +905,36 @@ namespace task
 
         void FreeChannel()
         {
+            bool hand_off = false;
+
             {
                 Locked locked(lock_);
 
-                SetState(State::IDLE);
+                hand_off = handoff_wanted_;
+                handoff_wanted_ = false;
+                next_caller_.store(nullptr, minstd::memory_order_release);
+                SetState(hand_off ? State::HANDED_OFF : State::IDLE);
             }
 
-            claim_queue_.WakeOne();
+            if (hand_off)
+            {
+                //  Until this names a caller nobody can claim the channel, nor change its state.
+
+                claim_queue_.WakeOne([this](typename Policy::Task *next)
+                                     {
+                                         next_caller_.store(next, minstd::memory_order_release);
+
+                                         if (next == nullptr)
+                                         {
+                                             SetState(State::IDLE);
+                                         }
+                                     });
+            }
+            else
+            {
+                claim_queue_.WakeOne();
+            }
+
             WakeQuiescingDriver();
         }
 

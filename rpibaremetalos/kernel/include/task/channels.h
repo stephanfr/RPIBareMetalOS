@@ -80,6 +80,10 @@ int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, u
 
 int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call, uint64_t timeout_microseconds);
 
+//  Restarts the channel's driver if the task's last call to it timed out after CHANNEL_HUNG_US or more.
+
+int RestartHungServer(task::TaskImpl &task, uint32_t handle);
+
 //  The channel half of a driver swap (services/driver_manager.h), for every channel in 'channels', or that the task may
 //      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels will
 //      need.  Surrender, on the old one, unmaps them.  Rebind gives them to the new one, with the same grants as the

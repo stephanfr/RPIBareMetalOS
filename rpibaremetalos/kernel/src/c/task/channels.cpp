@@ -369,7 +369,32 @@ int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call
         return CHANNEL_INVALID_HANDLE;
     }
 
-    return channels[handle].CallAs<CallerMemory>(*task.ConnectedChannels()[handle], call, DeadlineTicks(timeout_microseconds));
+    task::ChannelConnection &connection = *task.ConnectedChannels()[handle];
+    const int result = channels[handle].CallAs<CallerMemory>(connection, call, DeadlineTicks(timeout_microseconds));
+
+    connection.SetServerHung((result == CHANNEL_TIMED_OUT) && (timeout_microseconds >= CHANNEL_HUNG_US));
+
+    return result;
+}
+
+int RestartHungServer(task::TaskImpl &task, uint32_t handle)
+{
+    if ((handle >= static_cast<uint32_t>(ChannelId::COUNT)) || !task.ConnectedChannels()[handle])
+    {
+        return CHANNEL_INVALID_HANDLE;
+    }
+
+    task::ChannelConnection &connection = *task.ConnectedChannels()[handle];
+
+    if (!connection.ServerHung())
+    {
+        return CHANNEL_NOT_PERMITTED;
+    }
+
+    connection.SetServerHung(false);
+    RestartServer(static_cast<ChannelId>(handle));
+
+    return CHANNEL_SUCCESS;
 }
 
 int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint64_t data_length)

@@ -33,8 +33,9 @@
 #define SYS_CHANNEL_RECEIVE_FROM_NUMBER 20
 #define SYS_DRIVER_TAKE_OVER_NUMBER 21
 #define SYS_DRIVER_HAND_OVER_NUMBER 22
+#define SYS_SERVER_RESTART_NUMBER   23
 
-#define NUMBER_OF_SYSTEM_CALLS 23
+#define NUMBER_OF_SYSTEM_CALLS 24
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -90,6 +91,7 @@ extern "C"
 
     int sc_ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size);
     int sc_ChannelCall(uint32_t handle, ChannelClientCall *call);
+    int sc_ServerRestart(uint32_t handle);
 
     //  Replacing a running driver: see driver_swap.h.
 

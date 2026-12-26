@@ -253,10 +253,10 @@ extern "C" void kernel_main()
 
     if (!AwaitBundleDrivers())
     {
-        printf("The console's or the SD card's driver is not serving\n");
+        printf("The console, SD card or filesystem driver is not serving\n");
     }
 
-    //  The SD card's driver runs at EL0, so the filesystems mount once the driver manager has it serving.
+    //  For the CLI's file commands: everything else reads files through the filesystem service.
 
     filesystems::MountSDCardFilesystems();
 

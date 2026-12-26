@@ -4945,6 +4945,7 @@ namespace cli::commands
         constexpr unsigned long CASE_23_EXPECT_DENIED = 0x1;
         constexpr unsigned long CASE_23_EXPECT_UNSERVED = 0x2;
         constexpr unsigned long CASE_23_HOLD = 0x4;
+        constexpr unsigned long CASE_23_HUNG = 0x8;
         constexpr int64_t CASE_23_REPORT = 0x2300;
 
         constexpr uint8_t ECHO_OP_ECHO = 1;
@@ -5646,18 +5647,25 @@ namespace cli::commands
                 failures += CheckEcho(context, 16);
             }
 
-            //  Hung: spinning at EL0, so only a kill ends it.
+            //  Hung: spinning at EL0, so only a kill ends it.  hello.bin case 23, its client, waits 10 s and has it restarted.
 
             {
-                const uint8_t request[1] = {ECHO_OP_HANG};
-                uint8_t reply[4] = {};
-                size_t reply_length = 0;
+                const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
+                HelloCase client;
 
-                failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, minstd::chrono::milliseconds(200),
-                                 CHANNEL_TIMED_OUT, "a call the driver hangs on");
+                if (Start(context, client, CASE_23, CASE_23_HUNG, NO_DEVICE_CAPABILITIES, calls_echo))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::seconds(10));
+                    AwaitReport(client);
+                    Finish(context, client);
+                    failures += Failures(context, client, "a client that restarts a hung driver");
+                }
+                else
+                {
+                    failures++;
+                    RestartDriver(DriverId::TEST_ECHO);
+                }
             }
-
-            RestartDriver(DriverId::TEST_ECHO);
 
             const uint32_t unhung = AwaitManagedEcho(process_id);
 

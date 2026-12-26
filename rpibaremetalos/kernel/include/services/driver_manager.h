@@ -20,9 +20,9 @@
 //      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
-//  The console's and SD card's drivers start from the boot bundle (services/boot_bundle.h), and the system halts if
-//      either is missing or refused.  The others start from files in /drivers on the boot partition, and one that is wanted
-//      before the partition is mounted waits for it.  The file is kept in memory, for restarts.
+//  The console's and SD card's drivers and the filesystem service start from the boot bundle (services/boot_bundle.h), and
+//      the system halts if one is missing or refused.  The others start from files in /drivers on the boot partition, and one
+//      that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
 //
 //  A swap reads the file in /drivers, for the bundle's drivers too.  Restarts are then from that one until the driver is
 //      stopped, or for the bundle's until the system is.  If it differs from the old one and exits three times within 30 s
@@ -34,6 +34,8 @@
 #include <optional>
 #include <string_view>
 
+#include "task/channel_registry.h"
+
 namespace task
 {
     class TaskImpl;
@@ -44,11 +46,11 @@ typedef enum class DriverId : uint32_t
     TEST_ECHO = 0,          //  hello.bin case 19; for testing, so not started at boot
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
-    SD_CARD,                //  the SD card; always started at boot, and the filesystems wait for it
+    SD_CARD,                //  the SD card; always started at boot, and the filesystem service waits for it
     TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
-    FILESYSTEM,             //  the SD card's files; for now only `test filesystem` starts it
+    FILESYSTEM,             //  the SD card's files; always started at boot, and the kernel reads files through it
 
     COUNT
 } DriverId;
@@ -92,6 +94,10 @@ void StopDriver(DriverId id);
 //      has presumably hung.  Ignored while the driver is being swapped.
 
 void RestartDriver(DriverId id);
+
+//  The same for the driver that serves the channel.
+
+void RestartServer(ChannelId channel);
 
 //  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running.
 

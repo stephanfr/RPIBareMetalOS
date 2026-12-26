@@ -230,8 +230,8 @@ DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/l
 #  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card are
 #      in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
 
-BUNDLE_DRIVERS := console sd_card
-CARD_DRIVERS := hw_rng test_nic wifi usb filesystem test_echo_failing
+BUNDLE_DRIVERS := console sd_card filesystem
+CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \

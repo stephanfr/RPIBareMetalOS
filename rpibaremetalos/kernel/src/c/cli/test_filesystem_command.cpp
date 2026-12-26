@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "devices/physical_timer.h"
+#include "filesystem/boot_file.h"
 #include "filesystem/filesystems.h"
 #include "heaps.h"
 #include "services/driver_manager.h"
@@ -372,6 +373,8 @@ namespace cli::commands
             const Answer again = client.Open("/hello.bin");
             const Answer read = client.Read(again.reply_.handle, 0, 1);
 
+            client.Close(again.reply_.handle);
+
             if (!restarted || !before.Gave(FILESYSTEM_SUCCESS) || !stale.Gave(FILESYSTEM_STALE_HANDLE) || !again.Gave(FILESYSTEM_SUCCESS) || !read.Gave(FILESYSTEM_SUCCESS))
             {
                 context << minstd::format(buffer, "  FAIL: a restart: {}, an old handle gave {}, {}, opening again {}, reading {}\n", restarted, stale.channel_,
@@ -415,6 +418,47 @@ namespace cli::commands
 
             return 0;
         }
+
+        //  What the kernel reads files with doesn't notice the service being restarted between two reads.
+
+        uint32_t CheckBootFile(CLISessionContext &context, Client::data_type &data)
+        {
+            line_buffer buffer;
+
+            minstd::heap_buffer<uint8_t> whole(__os_dynamic_heap_resource, FILESYSTEM_DATA_SIZE);
+            const minstd::byte_region expected(whole.data(), whole.buffer_size());
+            const minstd::byte_region pieces(data);
+
+            auto file = BootFile::Open(minstd::string_view("hello.bin"));
+            const auto missing = BootFile::Open(minstd::string_view("/no_such_file.bin"));
+
+            if (!file || missing || (missing.error() != BootFileResultCode::NOT_FOUND) || (file->Size() > expected.length()))
+            {
+                context << "  FAIL: a boot file did not open, or a missing one did\n";
+                return 1;
+            }
+
+            const size_t half = file->Size() / 2;
+            const auto all = file->Read(0, expected);
+            const auto first = file->Read(0, pieces.subregion(0, half));
+            const uint32_t starts = GetDriverStatus(DriverId::FILESYSTEM).starts;
+
+            RestartDriver(DriverId::FILESYSTEM);
+
+            const bool restarted = Await([starts]() { return GetDriverStatus(DriverId::FILESYSTEM).starts != starts; });
+            const auto rest = file->Read(half, pieces.subregion(half));
+
+            if (!restarted || !all || !first || !rest || (*all != file->Size()) || (*first + *rest != *all) ||
+                !minstd::equal_bytes(expected.view().first(*all), pieces.view().first(*all)))
+            {
+                context << "  FAIL: a boot file read across a restart differs\n";
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  a kernel reader's {} bytes are the same across a restart\n", *all);
+
+            return 0;
+        }
     } // namespace filesystem_test
 
     void CLITestFilesystemCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
@@ -436,8 +480,6 @@ namespace cli::commands
         Client client(*data);
         uint32_t failures = 0;
 
-        StartDriver(DriverId::FILESYSTEM);
-
         const Answer volume = client.Volume(FILESYSTEM_BOOT_VOLUME);
 
         if (!volume.Gave(FILESYSTEM_SUCCESS))
@@ -449,17 +491,11 @@ namespace cli::commands
         {
             context << minstd::format(buffer, "  volume 0 is '{}'\n", minstd::string_view(reinterpret_cast<const char *>(client.Data().data()), volume.data_length_));
 
-            failures += CheckFile(context, client, "/hello.bin") + CheckFile(context, client, "/drivers/sd_card.drv") +
+            //  The restart comes first: the service then sees what the CLI's commands have changed since the boot.
+
+            failures += CheckRestart(context, client) + CheckFile(context, client, "/hello.bin") + CheckFile(context, client, "/drivers/sd_card.drv") +
                         CheckFile(context, client, "/kernel8.img") + CheckListing(context, client, "/") + CheckListing(context, client, "/drivers") +
-                        CheckRefusals(context, client) + CheckFileLimit(context, client) + CheckRestart(context, client) + CheckSwap(context, client);
-        }
-
-        StopDriver(DriverId::FILESYSTEM);
-
-        if (!Await([]() { return GetDriverStatus(DriverId::FILESYSTEM).state == DriverState::STOPPED; }))
-        {
-            context << "  FAIL: the service did not stop\n";
-            failures++;
+                        CheckRefusals(context, client) + CheckFileLimit(context, client) + CheckSwap(context, client) + CheckBootFile(context, *data);
         }
 
         if (failures == 0)

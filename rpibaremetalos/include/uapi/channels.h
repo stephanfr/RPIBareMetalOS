@@ -39,6 +39,9 @@
 //                                .reply_capacity = sizeof(answer), .timeout_microseconds = 1000000};
 //      if (sc_ChannelCall(handle, &call) == CHANNEL_SUCCESS) { ... call.reply_length ... }
 //
+//  A client whose call timed out after CHANNEL_HUNG_US or more may take the driver for hung: sc_ServerRestart(handle) has it
+//      killed and started again, and calls wait for its successor.  One restart for each such call, or CHANNEL_NOT_PERMITTED.
+//
 //  A driver with clients receives with sc_ChannelReceiveFrom(handle, timeout, &from).  from.client is the process id of
 //      the request's sender, set by the kernel, or CHANNEL_KERNEL_CLIENT.  When a client exits, for any reason, one
 //      receive returns CHANNEL_CLIENT_EXITED with its id, after its last request: the driver frees what it kept for it.
@@ -74,6 +77,7 @@
 #define CHANNEL_NAME_LENGTH         32      /* including the terminating NUL */
 #define CHANNEL_POST_MAX            512
 #define CHANNEL_WAIT_FOREVER        0       /* a receive's or a client call's timeout */
+#define CHANNEL_HUNG_US             10000000
 #define CHANNEL_KERNEL_CLIENT       0       /* no process has this id */
 
 //  The control page.  Requests and replies are messages: headers and status, at most CHANNEL_MESSAGE_MAX bytes.

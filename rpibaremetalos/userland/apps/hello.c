@@ -562,6 +562,7 @@ static void ServeEchoChannel(unsigned long flags)
 #define CASE_23_EXPECT_DENIED   0x1             /* forked without the capability */
 #define CASE_23_EXPECT_UNSERVED 0x2             /* forked while no process serves the channel */
 #define CASE_23_HOLD            0x4             /* reports, then makes a call it is killed in */
+#define CASE_23_HUNG            0x8             /* hangs the driver, and has it restarted */
 
 #define CLIENT_TIMEOUT_US       1000000
 
@@ -647,6 +648,7 @@ static int CallEchoChannel(unsigned long flags)
         for (uint32_t handle = 0; handle < 32; handle++)
         {
             failures += Check(sc_ChannelCall(handle, &call) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called a channel without connecting\n");
+            failures += Check(sc_ServerRestart(handle) == CHANNEL_INVALID_HANDLE, "case 23: FAIL restarted a driver without connecting\n");
         }
 
         return failures;
@@ -696,6 +698,20 @@ static int CallEchoChannel(unsigned long flags)
         sc_ChannelCall(channel, &call);
 
         return failures + Check(0, "case 23: FAIL NOT KILLED\n");
+    }
+
+    if (flags & CASE_23_HUNG)
+    {
+        const uint8_t hang[1] = {ECHO_OP_HANG};
+        ChannelClientCall call = {.request = hang, .request_length = sizeof(hang), .reply = answer, .reply_capacity = sizeof(answer),
+                                  .timeout_microseconds = CHANNEL_HUNG_US};
+
+        failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a call to a hung driver did not time out\n");
+        failures += Check(sc_ServerRestart(channel) == CHANNEL_SUCCESS, "case 23: FAIL a hung driver was not restarted\n");
+        failures += Check(sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED, "case 23: FAIL one call allowed two restarts\n");
+        failures += Check(EchoWorks(channel), "case 23: FAIL the hung driver's successor did not answer\n");
+
+        return failures;
     }
 
     uint64_t page = 0;
@@ -770,7 +786,8 @@ static int CallEchoChannel(unsigned long flags)
     call.request = slow;
     call.request_length = sizeof(slow);
     call.timeout_microseconds = 50000;
-    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT) && EchoWorks(channel), "case 23: FAIL a slow call did not time out\n");
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a slow call did not time out\n");
+    failures += Check((sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED) && EchoWorks(channel), "case 23: FAIL a slow driver could be restarted\n");
 
     return failures;
 }

@@ -177,8 +177,8 @@ that sees only `include/uapi`.  The build signs it, with the record in `userland
 `<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
-The console's and SD card's drivers are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
-which the firmware loads: a changed one needs that file copied, and the system halts if either is missing or refused.
+The console's and SD card's drivers and the filesystem service are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
+which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused.
 They are in `/drivers` as well, for `driver swap`.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.
@@ -213,10 +213,13 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  While a
   driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
+- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), through the filesystem service.  Only the CLI's file
+  commands still use the kernel's own FAT32.  The driver manager's task may not read files: it restarts the service.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
-  call itself, through others or not, is refused.  The USB channel takes only the kernel's calls.
+  call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
+  driver restarted with `sc_ServerRestart`.  The USB channel takes only the kernel's calls.
 - **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's

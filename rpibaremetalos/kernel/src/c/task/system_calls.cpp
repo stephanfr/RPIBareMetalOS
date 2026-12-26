@@ -412,6 +412,11 @@ namespace syscall
         return result;
     }
 
+    int ServerRestart(uint32_t handle)
+    {
+        return RestartHungServer(task::TaskImpl::GetTask(), handle);
+    }
+
     int InterruptRoute(uint32_t handle, uint32_t channel)
     {
         return RouteUserDeviceInterrupt(task::TaskImpl::GetTask(), handle, channel);
@@ -504,6 +509,7 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
     {(void *)syscall::DriverTakeOver, SystemCallCallers::ANY},
     {(void *)syscall::DriverHandOver, SystemCallCallers::ANY},
+    {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

@@ -165,7 +165,7 @@ the RPi:
 | File | Description |
 |------|-------------|
 | `kernel8.img` | The OS kernel binary, signed (loaded by the GPU bootloader) |
-| `boot_bundle.bin` | What must be in memory before the SD card can be read: the EL2 hypervisor and the console's and SD card's drivers, each signed. The firmware loads it (`initramfs` in `config.txt`), so copy the matching `config.txt` too |
+| `boot_bundle.bin` | What must be in memory before the SD card can be read: the EL2 hypervisor, the console's and SD card's drivers and the filesystem service, each signed. The firmware loads it (`initramfs` in `config.txt`), so copy the matching `config.txt` too |
 | `hypervisor.bin` | The EL2 hypervisor alone, signed: only for `hypervisor update`, not for booting |
 | `supervisor.bin` | ARM stub — runs first on all 4 cores, and starts the kernel only if both signatures are good |
 | `bcm2710-rpi-3-b-plus.dtb` | Device tree — RPi 3B+ |
@@ -174,7 +174,7 @@ the RPi:
 | `cmdline.txt` | Kernel command line |
 | `sd.img` | Virtual FAT32 disk image (used by QEMU; also on real hardware) |
 | `hello.bin` | The EL0 test program (`userland/apps/hello.c`) that user tasks load from the boot partition. On a real card it is a separate file: copy it every time `hello.c` changes, or `test usertask` runs an old program |
-| `drivers/*.drv` | The signed EL0 drivers, which the kernel reads from `/drivers` on the boot partition: at start for all but the console's and SD card's, which start from the boot bundle, and for `driver swap NAME`. Copy the folder with every kernel; a driver whose file is missing stays down |
+| `drivers/*.drv` | The signed EL0 drivers, which the kernel reads from `/drivers` on the boot partition: at start for all but the console's, the SD card's and the filesystem service, which start from the boot bundle, and for `driver swap NAME`. Copy the folder with every kernel; a driver whose file is missing stays down |
 | `LICENCE.broadcom` | Required licence file for Broadcom firmware |
 
 ---

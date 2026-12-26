@@ -370,12 +370,12 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('list drivers', output, 'Rollbacks', 'sd-card')
 
         # test filesystem -- the EL0 filesystem service reads the same files and directories as the kernel's own FAT32,
-        # refuses bad requests, and is killed and swapped with files open.
+        # refuses bad requests, and is killed and swapped with files open, once under a kernel reader.
         output = send_command('test filesystem', timeout=60)
         check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
-              '/drivers: ', 'bad requests refused', 'files open at once, and one more refused',
+              '/drivers: ', 'bad requests refused', '  32 files open at once, and one more refused',
               "after a restart an open file's handle is stale, and the file opens again",
-              'the service swapped, and the file opens again')
+              'the service swapped, and the file opens again', "a kernel reader's 24576 bytes are the same across a restart")
 
         # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
         # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
@@ -762,7 +762,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
-        # test filesystem started its service, killed it to restart it, swapped it and stopped it: 3 starts, a restart, 3 kills.
+        # The filesystem service started at boot, and test filesystem killed it twice to restart it and swapped it: 4 starts,
+        # 2 restarts, 3 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
@@ -771,8 +772,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 3),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 1),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 4),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 2),
                                         (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 3), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
@@ -890,7 +891,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         expect_stat(28, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0')
         expect_stat(29, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(28, 'counter', 'emmc.io_time_us'), 'in 1..io_time_us')
         expect_stat(30, 'counter', 'emmc.controller_waits', lambda v: v >= 0, 'present')
-        expect_stat(31, 'counter', 'emmc.card_resets', lambda v: v >= 1, '>= 1')
+        # The driver reports its resets to its next caller, which may be the filesystem service, and these are the kernel's.
+        expect_stat(31, 'counter', 'emmc.card_resets', lambda v: v >= 0, 'present')
         expect_stat(32, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0')
         # High speed unless the command line keeps the card at default speed
         if 'sd_speed=default' in extra_cmdline:
@@ -1046,13 +1048,13 @@ def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
 
 
 def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
-    """The kernel stops, and says why, if the console's or the SD card's driver is missing or altered."""
+    """The kernel stops, and says why, if a driver in the boot bundle is missing or altered."""
     import tempfile
 
     with open(bundle, 'rb') as image:
         good = image.read()
 
-    _, (console, console_length), (sd_card, sd_card_length) = bundled_files(good)
+    _, (console, console_length), (sd_card, sd_card_length), (filesystem, filesystem_length) = bundled_files(good)
 
     def flipped(offset: int) -> bytes:
         return good[:offset] + bytes([good[offset] ^ 1]) + good[offset + 1:]
@@ -1060,7 +1062,9 @@ def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
     cases = (
         ('console driver altered', flipped(console + console_length - 1), 'console', 'is not signed by a key'),
         ('SD card driver altered', flipped(sd_card + sd_card_length - 1), 'sd-card', 'is not signed by a key'),
-        ('SD card driver missing', good[:sd_card] + bytes(0x1000), 'sd-card', 'is not in the boot bundle'),
+        ('SD card driver missing', good[:sd_card] + good[filesystem:], 'sd-card', 'is not in the boot bundle'),
+        ('filesystem service altered', flipped(filesystem + filesystem_length - 1), 'filesystem', 'is not signed by a key'),
+        ('filesystem service missing', good[:filesystem] + bytes(0x1000), 'filesystem', 'is not in the boot bundle'),
     )
 
     failures = 0

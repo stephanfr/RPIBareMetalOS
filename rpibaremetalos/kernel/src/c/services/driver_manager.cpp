@@ -129,7 +129,7 @@ namespace
         {Expected("test-nic", NO_DEVICE_CAPABILITIES, ChannelId::TEST_NIC), "drivers/test_nic.drv", nullptr, nullptr, nullptr, nullptr},
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", nullptr, WiFiDriverArgument, nullptr, CycleWiFiPower},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
-        {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD)), "drivers/filesystem.drv", nullptr, nullptr, nullptr, nullptr},
+        {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD)), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -592,7 +592,7 @@ namespace
             LogError("Driver '%s': version %u keeps failing, so version %u is back\n", DRIVERS[id].Name().data(), failed, slot.version_.load());
         }
 
-        //  Without a console or an SD card there is nothing to go on to.
+        //  Without a console, an SD card or its files there is nothing to go on to.
 
         static void StopForWantOf(const DriverDefinition &driver)
         {
@@ -979,6 +979,17 @@ void RestartDriver(DriverId id)
     {
         slots[static_cast<uint32_t>(id)].restart_requested_.store(true, minstd::memory_order_release);
         manager_doorbell.Ring();
+    }
+}
+
+void RestartServer(ChannelId channel)
+{
+    for (uint32_t id = 0; id < static_cast<uint32_t>(DriverId::COUNT); id++)
+    {
+        if ((DRIVERS[id].Channels().serves_ & CapabilityFor(channel)) != 0)
+        {
+            RestartDriver(static_cast<DriverId>(id));
+        }
     }
 }
 

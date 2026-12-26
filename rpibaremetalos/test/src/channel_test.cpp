@@ -571,6 +571,136 @@ namespace
         CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(1));
     }
 
+    //  C waits its turn while A, which never waits, calls again and again: each hook has the driver finish a request, and A at
+    //      once make another.  before_c_resumes then runs, with the channel handed to C.
+
+    void (*before_c_resumes)() = nullptr;
+    int barged = 0;
+
+    void BargeIn()
+    {
+        const uint8_t request[1] = {1};
+        uint8_t reply[1] = {};
+        size_t reply_length = 0;
+
+        FakeWaitPolicy::current_ = &b;
+        channel->Reply(0);
+
+        received = 0;
+        FakeWaitPolicy::current_ = &a;
+        a.on_block_ = DriverTakesTheRequest;
+        barged = channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
+        a.on_block_ = nullptr;
+    }
+
+    void BargeInOnceMore(FakeTask &)
+    {
+        BargeIn();
+
+        c.on_block_ = DriverEchoes;
+
+        if (before_c_resumes != nullptr)
+        {
+            before_c_resumes();
+        }
+    }
+
+    void BargeInAhead(FakeTask &)
+    {
+        BargeIn();
+        CHECK_EQUAL(1, received);
+
+        c.on_block_ = BargeInOnceMore;
+    }
+
+    //  C's call, of one byte.
+
+    int CallThroughBarging(void (*before_resuming)())
+    {
+        const uint8_t request[1] = {41};
+        uint8_t reply[1] = {};
+        size_t reply_length = 0;
+
+        before_c_resumes = before_resuming;
+
+        FakeWaitPolicy::current_ = &a;
+        a.on_block_ = DriverTakesTheRequest;
+        CHECK_EQUAL(CHANNEL_TIMED_OUT, channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT));
+
+        FakeWaitPolicy::current_ = &c;
+        c.on_block_ = BargeInAhead;
+
+        const int result = channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
+
+        CHECK_EQUAL((result == CHANNEL_SUCCESS) ? 42 : 0, reply[0]);
+
+        return result;
+    }
+
+    TEST(ChannelTests, ACallerThatLostItsTurnOnceIsNextWhoeverElseCalls)
+    {
+        Channel under_test;
+        Reset(under_test);
+
+        CHECK_TRUE(channel->Bind(DRIVER));
+        CHECK_EQUAL(CHANNEL_SUCCESS, CallThroughBarging(nullptr));
+        CHECK_EQUAL(CHANNEL_TIMED_OUT, barged);
+
+        CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(3));
+    }
+
+    TEST(ChannelTests, ATurnHandedToACallerPassesOnWhenItCantBeUsed)
+    {
+        Channel under_test;
+        Reset(under_test);
+
+        //  The driver exits before the caller runs.
+
+        CHECK_TRUE(channel->Bind(DRIVER));
+        CHECK_EQUAL(CHANNEL_NO_SERVER, CallThroughBarging([]() { channel->Unbind(DRIVER); }));
+        CHECK_TRUE(channel->Bind(OTHER_DRIVER));
+        CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(3));
+
+        //  Admission closes: the driver finds the channel idle, and the caller waits until it opens.
+
+        CHECK_EQUAL(CHANNEL_SUCCESS, CallThroughBarging([]()
+                                                        {
+                                                            channel->CloseAdmission(FakeWaitPolicy::now_ticks_ + 1000);
+
+                                                            c.on_block_ = [](FakeTask &)
+                                                            {
+                                                                FakeWaitPolicy::current_ = &b;
+                                                                CHECK_EQUAL(CHANNEL_SUCCESS, channel->AwaitIdle());
+                                                                channel->OpenAdmission();
+                                                                c.on_block_ = DriverEchoes;
+                                                            };
+                                                        }));
+        CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(3));
+    }
+
+    TEST(ChannelTests, ACallerThatGivesUpAfterLosingItsTurnLeavesTheChannelFree)
+    {
+        Channel under_test;
+        Reset(under_test);
+
+        CHECK_TRUE(channel->Bind(DRIVER));
+
+        const uint8_t request[1] = {1};
+        uint8_t reply[1] = {};
+        size_t reply_length = 0;
+
+        a.on_block_ = DriverTakesTheRequest;
+        CHECK_EQUAL(CHANNEL_TIMED_OUT, channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT));
+
+        FakeWaitPolicy::current_ = &c;
+        c.on_block_ = [](FakeTask &) { BargeIn(); };
+        CHECK_EQUAL(CHANNEL_TIMED_OUT, channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT));
+
+        FakeWaitPolicy::current_ = &b;
+        CHECK_EQUAL(CHANNEL_ABANDONED, channel->Reply(0));
+        CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(3));
+    }
+
     TEST(ChannelTests, DriverExitFailsTheCallItHeld)
     {
         Channel under_test;

@@ -13,7 +13,7 @@
 #include "synchronization.h"
 
 #include "devices/physical_timer.h"
-#include "filesystem/filesystems.h"
+#include "filesystem/boot_file.h"
 #include "platform/address_space_layout.h"
 #include "platform/mmu_manager.h"
 #include "platform/platform_info.h"
@@ -164,21 +164,14 @@ namespace
             return HypervisorUpdateResult::NOT_SUPPORTED;
         }
 
-        auto file = filesystems::OpenOnBootPartition(path);
+        auto file = BootFile::Open(minstd::string_view(path));
 
-        if (file.Failed())
+        if (!file)
         {
-            return HypervisorUpdateResult::FILE_NOT_FOUND;
+            return (file.error() == BootFileResultCode::NOT_FOUND) ? HypervisorUpdateResult::FILE_NOT_FOUND : HypervisorUpdateResult::FILE_UNREADABLE;
         }
 
-        auto file_size = file->Size();
-
-        if (file_size.Failed())
-        {
-            return HypervisorUpdateResult::FILE_UNREADABLE;
-        }
-
-        const size_t size = file_size.Value();
+        const size_t size = file->Size();
 
         if ((size < HYPERVISOR_HDR_SIZE) || (size > HYPERVISOR_STAGING_SIZE))
         {
@@ -192,14 +185,12 @@ namespace
             return HypervisorUpdateResult::OUT_OF_MEMORY;
         }
 
-        //  Read() reports success for a short read too.
+        const auto read = file->Read(0, minstd::byte_region(image.data(), size));
 
-        if ((file->Read(image) != filesystems::FilesystemResultCodes::SUCCESS) || (image.size() != size))
+        if (!read || (*read != size))
         {
             return HypervisorUpdateResult::FILE_UNREADABLE;
         }
-
-        file->Close();
 
         if (!Hypervisor::ImageHeaderAcceptable(image.data(), size))
         {

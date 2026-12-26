@@ -2,11 +2,11 @@
 
 #include <string.h>
 
-#include <buffer>
+#include <bytes>
 
 #include "os_entity.h"
 
-#include "filesystem/filesystems.h"
+#include "filesystem/boot_file.h"
 
 #include "devices/log.h"
 #include "heaps.h"
@@ -24,75 +24,6 @@ namespace task
         {
             return (value + BYTES_4K - 1) & ~(BYTES_4K - 1);
         }
-
-        //  minstd::buffer over memory we already own.  File::Read() takes a buffer<uint8_t>&,
-        //      and the image goes into a page block from MemoryModel::AllocateUserFrame rather
-        //      than the dynamic heap -- a user binary can be far larger than a heap
-        //      allocation should be.
-
-        class raw_buffer : public minstd::buffer<uint8_t>
-        {
-        public:
-            raw_buffer(uint8_t *data, size_t capacity)
-                : data_(data), capacity_(capacity), size_(0)
-            {
-            }
-
-            size_t buffer_size() const override { return capacity_; }
-            size_t size() const override { return size_; }
-            size_t space_remaining() const override { return capacity_ - size_; }
-
-            void clear() override { size_ = 0; }
-
-            uint8_t &operator[](size_t index) override { return data_[index]; }
-            const uint8_t &operator[](size_t index) const override { return data_[index]; }
-
-            uint8_t *data() override { return data_; }
-            const uint8_t *data() const override { return data_; }
-
-            //  Both append() overloads return how many elements were appended, as
-            //      minstd::buffer's contract says -- NOT the new size.  File::Read() adds the
-            //      return value to its file offset, so returning the size made it believe it
-            //      had read far more than it had and stop early, silently truncating every
-            //      image after its first couple of KB.
-
-            size_t append(uint8_t element) override
-            {
-                if (size_ < capacity_)
-                {
-                    data_[size_++] = element;
-                    return 1;
-                }
-
-                return 0;
-            }
-
-            size_t append(const uint8_t *block, size_t count) override
-            {
-                if (count > capacity_ - size_)
-                {
-                    count = capacity_ - size_;
-                }
-
-                memcpy(data_ + size_, block, count);
-                size_ += count;
-
-                return count;
-            }
-
-            void pop_back() override
-            {
-                if (size_ > 0)
-                {
-                    size_--;
-                }
-            }
-
-        private:
-            uint8_t *data_;
-            size_t capacity_;
-            size_t size_;
-        };
 
         //  The I-cache is PIPT on A53/A72/A76, so cleaning and invalidating through ANY
         //      alias of the physical page works -- here, the kernel VA we copied through.
@@ -122,32 +53,21 @@ namespace task
 
         TaskResultCodes ReadImageFile(const minstd::string &path, MemoryPagePointer &file_block, uint64_t &image_size)
         {
-            auto file = filesystems::OpenOnBootPartition(path.c_str());
+            auto file = BootFile::Open(minstd::string_view(path.c_str(), path.length()));
 
-            if (file.Failed())
+            if (!file)
             {
-                using filesystems::FilesystemResultCodes;
+                LogError("LoadUserBinary: cannot open '%s': %s\n", path.c_str(), ToString(file.error()).data());
 
-                LogError("LoadUserBinary: cannot open '%s': %s\n", path.c_str(), filesystems::ErrorMessage(file.ResultCode()));
-
-                const bool absent = (file.ResultCode() == FilesystemResultCodes::FILE_NOT_FOUND) || (file.ResultCode() == FilesystemResultCodes::DIRECTORY_NOT_FOUND);
-
-                return absent ? TaskResultCodes::USER_BINARY_NOT_FOUND : TaskResultCodes::USER_BINARY_UNREADABLE;
+                return (file.error() == BootFileResultCode::NOT_FOUND) ? TaskResultCodes::USER_BINARY_NOT_FOUND : TaskResultCodes::USER_BINARY_UNREADABLE;
             }
 
-            auto file_size = file->Size();
-
-            if (file_size.Failed())
-            {
-                return TaskResultCodes::USER_BINARY_UNREADABLE;
-            }
-
-            if (file_size.Value() < UserImageHeader::SIZE)
+            if (file->Size() < UserImageHeader::SIZE)
             {
                 return TaskResultCodes::USER_BINARY_MALFORMED;
             }
 
-            image_size = file_size.Value();
+            image_size = file->Size();
 
             //  Read the whole file into a kernel buffer, dereferenced through the kernel VA.
 
@@ -158,23 +78,10 @@ namespace task
                 return TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK;
             }
 
-            raw_buffer image_buffer((uint8_t *)file_block, RoundUpToPage(image_size));
+            const auto read = file->Read(0, minstd::byte_region((uint8_t *)file_block, image_size));
 
-            if (file->Read(image_buffer) != filesystems::FilesystemResultCodes::SUCCESS)
+            if (!read || (*read != image_size))
             {
-                MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
-                return TaskResultCodes::USER_BINARY_UNREADABLE;
-            }
-
-            file->Close();
-
-            //  Read() reports success for a short read too, so check that every byte arrived: a
-            //      truncated image would otherwise run with its tail silently zero.
-
-            if (image_buffer.size() != image_size)
-            {
-                LogError("LoadUserBinary: read %lu of %lu bytes of '%s'\n",
-                         (unsigned long)image_buffer.size(), (unsigned long)image_size, path.c_str());
                 MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
                 return TaskResultCodes::USER_BINARY_UNREADABLE;
             }

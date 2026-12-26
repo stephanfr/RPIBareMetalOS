@@ -14,7 +14,7 @@
 #include "devices/physical_timer.h"
 #include "devices/wifi_chip.h"
 #include "devices/wifi_scan.h"
-#include "filesystem/filesystems.h"
+#include "filesystem/boot_file.h"
 #include "heaps.h"
 #include "net/network.h"
 #include "net/ring_network_interface.h"
@@ -271,9 +271,9 @@ namespace
     {
         sent = false;
 
-        auto file = filesystems::OpenOnBootPartition(firmware.path);
+        auto file = BootFile::Open(minstd::string_view(firmware.path));
 
-        if (file.Failed())
+        if (!file)
         {
             if (!firmware.required)
             {
@@ -287,25 +287,21 @@ namespace
             return false;
         }
 
-        auto size = file->Size();
-
-        if (size.Failed() || (size.Value() == 0) || (size.Value() > firmware.max_size))
+        if ((file->Size() == 0) || (file->Size() > firmware.max_size))
         {
-            LogError("WiFi: %s is empty, too large or unreadable: the WiFi driver stops\n", firmware.path);
-            SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "empty, too large or unreadable");
+            LogError("WiFi: %s is empty or too large: the WiFi driver stops\n", firmware.path);
+            SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "empty or too large");
             StopDriver(DriverId::WIFI);
             return false;
         }
 
-        const uint32_t total = static_cast<uint32_t>(size.Value());
+        const uint32_t total = static_cast<uint32_t>(file->Size());
 
         for (uint32_t offset = 0; offset < total;)
         {
-            chunk.clear();
+            const auto read = file->Read(offset, minstd::byte_region(chunk.data(), chunk.buffer_size()));
 
-            //  Read() reports success for a short read too, so the length counts.
-
-            if ((file->Read(chunk) != filesystems::FilesystemResultCodes::SUCCESS) || (chunk.size() == 0))
+            if (!read || (*read == 0))
             {
                 LogError("WiFi: %s could not be read past byte %u\n", firmware.path, offset);
                 SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "unreadable");
@@ -313,7 +309,7 @@ namespace
                 return false;
             }
 
-            const uint32_t length = (chunk.size() < total - offset) ? static_cast<uint32_t>(chunk.size()) : total - offset;
+            const uint32_t length = static_cast<uint32_t>(*read);
             const WiFiLoadRequest request = {WIFI_REQUEST_LOAD, firmware.file, offset, total};
             WiFiResultReply reply = {};
             task::ChannelCall call;
@@ -343,7 +339,6 @@ namespace
             offset += length;
         }
 
-        file->Close();
         sent = true;
 
         return true;
@@ -1073,44 +1068,24 @@ WiFiLinkStatus GetWiFiLinkStatus()
 
 void JoinWiFiAtBoot()
 {
-    auto file = filesystems::OpenOnBootPartition(WIFI_CONFIG_PATH);
+    auto file = BootFile::Open(minstd::string_view(WIFI_CONFIG_PATH));
 
-    if (file.Failed())
+    if (!file)
     {
         return;
     }
 
-    auto size = file->Size();
-    minstd::heap_buffer<uint8_t> chunk(__os_dynamic_heap_resource, WIFI_CONFIG_MAX_SIZE);
     char text[WIFI_CONFIG_MAX_SIZE];
-    uint32_t total = 0;
+    const auto read = file->Read(0, minstd::byte_region(reinterpret_cast<uint8_t *>(text), sizeof(text)));
 
-    if (size.Failed() || (size.Value() > WIFI_CONFIG_MAX_SIZE) || (chunk.buffer_size() != WIFI_CONFIG_MAX_SIZE))
+    if (!read || (file->Size() > sizeof(text)))
     {
         LogWarning("WiFi: %s is unreadable or over %u bytes: ignored\n", WIFI_CONFIG_PATH, static_cast<uint32_t>(WIFI_CONFIG_MAX_SIZE));
-        file->Close();
+        Wipe(text, sizeof(text));
         return;
     }
 
-    //  Read() reports success for a short read too, so the length counts.
-
-    while (total < size.Value())
-    {
-        chunk.clear();
-
-        if ((file->Read(chunk) != filesystems::FilesystemResultCodes::SUCCESS) || (chunk.size() == 0))
-        {
-            break;
-        }
-
-        const uint32_t length = (chunk.size() < size.Value() - total) ? static_cast<uint32_t>(chunk.size()) : size.Value() - total;
-
-        memcpy(text + total, chunk.data(), length);
-        total += length;
-    }
-
-    file->Close();
-    Wipe(chunk.data(), chunk.buffer_size());
+    const uint32_t total = static_cast<uint32_t>(*read);
 
     WiFiConfig config;
     const WiFiConfigResult result = ParseWiFiConfig(text, total, config);

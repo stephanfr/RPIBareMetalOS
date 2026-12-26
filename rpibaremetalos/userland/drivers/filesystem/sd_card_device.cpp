@@ -13,7 +13,10 @@ namespace
 
     //  The driver's own waits give a sick card several seconds a command, so only far longer means that it has hung.
 
-    constexpr uint64_t CALL_TIMEOUT_US = 60000000;
+    constexpr uint64_t CALL_TIMEOUT_BASE_US = 10000000;
+    constexpr uint64_t CALL_TIMEOUT_PER_BLOCK_US = 100000;
+
+    static_assert(CALL_TIMEOUT_BASE_US >= CHANNEL_HUNG_US, "a driver that has hung can be restarted");
 } // namespace
 
 bool SdCardDevice::Connect()
@@ -67,7 +70,11 @@ BlockIOResultCodes SdCardDevice::Read(uint8_t *buffer, uint32_t block, uint32_t 
         {
             const int call = ReadOnce(buffer, block, blocks, result);
 
-            if ((call != CHANNEL_SERVER_EXITED) && (call != CHANNEL_NO_SERVER))
+            if (call == CHANNEL_TIMED_OUT)
+            {
+                sc_ServerRestart(channel_);
+            }
+            else if ((call != CHANNEL_SERVER_EXITED) && (call != CHANNEL_NO_SERVER))
             {
                 break;
             }
@@ -100,7 +107,7 @@ int SdCardDevice::ReadOnce(uint8_t *buffer, uint32_t block, uint32_t count, Bloc
     call.reply_capacity = sizeof(reply);
     call.data_in = buffer;
     call.data_in_capacity = bytes;
-    call.timeout_microseconds = CALL_TIMEOUT_US;
+    call.timeout_microseconds = CALL_TIMEOUT_BASE_US + (CALL_TIMEOUT_PER_BLOCK_US * count);
 
     const int outcome = sc_ChannelCall(channel_, &call);
 
