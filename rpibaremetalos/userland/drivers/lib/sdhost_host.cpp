@@ -26,8 +26,8 @@ namespace
     constexpr uint32_t SDHBLC = 0x50;
 
     constexpr uint32_t SDCMD_NEW_TIMEOUT_MS = 2000;
-    constexpr uint32_t DATA_TIMEOUT_MS = 1000; //  beyond SDTOUT's 500 ms, so the controller reports a silent card first
-    constexpr uint32_t READ_END_TIMEOUT_MS = 1;
+    constexpr uint32_t DATA_TIMEOUT_US = 1000000; //  beyond SDTOUT's 500 ms, so the controller reports a silent card first
+    constexpr uint32_t READ_END_TIMEOUT_US = 20;
     constexpr uint32_t BUSY_TIMEOUT_MS = 2000;
 
     constexpr uint32_t SDEDM_READ_THRESHOLD_SHIFT = 14;
@@ -71,12 +71,12 @@ namespace
     //  Polls 'done' briefly at full speed and then sleeping between polls, as SdhciHost's waits do; false on a timeout.
 
     template <typename Done>
-    bool Poll(uint32_t timeout_ms, Done done)
+    bool Poll(uint64_t timeout_us, Done done)
     {
         const uint64_t ticks_per_us = TicksPerMicrosecond();
         const uint64_t start = Ticks();
         const uint64_t spin_end = start + (200 * ticks_per_us);
-        const uint64_t deadline = start + (static_cast<uint64_t>(timeout_ms) * 1000 * ticks_per_us);
+        const uint64_t deadline = start + (timeout_us * ticks_per_us);
 
         for (;;)
         {
@@ -143,7 +143,7 @@ void SdhostHost::Write(uint32_t offset, uint32_t value) const
 
 bool SdhostHost::WaitFor(uint32_t offset, uint32_t mask, bool set, uint32_t timeout_ms) const
 {
-    return Poll(timeout_ms, [&]() { return ((Read(offset) & mask) != 0) == set; });
+    return Poll(static_cast<uint64_t>(timeout_ms) * 1000, [&]() { return ((Read(offset) & mask) != 0) == set; });
 }
 
 int SdhostHost::IssueCommand(uint32_t command, uint32_t argument, uint32_t timeout_ms)
@@ -283,7 +283,7 @@ int SdhostHost::TransferData(const SdhciData &data, uint32_t command)
         const uint32_t burst = (words < FIFO_BURST_WORDS) ? words : FIFO_BURST_WORDS;
         uint32_t ready = 0;
 
-        const bool moving = Poll(DATA_TIMEOUT_MS, [&]()
+        const bool moving = Poll(DATA_TIMEOUT_US, [&]()
                                  {
                                      ready = SdhostFifoWords(Read(SDEDM), write);
                                      return (ready >= burst) || ((Read(SDHSTS) & SDHSTS_TRANSFER_ERRORS) != 0);
@@ -322,11 +322,12 @@ int SdhostHost::TransferData(const SdhciData &data, uint32_t command)
 }
 
 //  A command sent while the FSM still moves a write's last words, or waits for the card to accept them, spoils the
-//      write.  A read's words are all here by now, so its FSM only gets time to check the CRC.
+//      write.  A read's words are all here by now, so its FSM only gets time to check the CRC,
+//      17 clocks: after a multi-block read it may never become idle by itself.
 
 bool SdhostHost::FinishTransfer(bool write) const
 {
-    const bool ended = Poll(write ? DATA_TIMEOUT_MS : READ_END_TIMEOUT_MS,
+    const bool ended = Poll(write ? DATA_TIMEOUT_US : READ_END_TIMEOUT_US,
                             [&]() { return SdhostTransferEndOf(Read(SDEDM), write) != SdhostTransferEnd::RUNNING; });
 
     if (!ended && write)

@@ -8,7 +8,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 5,
+    .version_ = 6,
     .name_ = "sd-card",
     .devices_ = {DEVICE_NAME_SD_CARD},
     .serves_ = {CHANNEL_NAME_SD_CARD},
