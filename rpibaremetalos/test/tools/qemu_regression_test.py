@@ -347,7 +347,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 3 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 4 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -377,7 +377,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
               "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',
               "after a restart an open file's handle is stale, and the file opens again",
-              'the service swapped, and the file opens again', "a kernel reader's 24576 bytes are the same across a restart")
+              'files stayed open, and no read failed', "a kernel reader's 28672 bytes are the same across a restart")
 
         # The CLI's file commands, which are the service's clients.  They leave nothing behind.
         for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
@@ -772,16 +772,16 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it; then started it once more, restarted it after a crash and killed it to stop it.
-        # The swap test started the driver, 11 processes to replace it, one of them let down by a test flag and
-        # restarted, and one more it was stopped in the middle of: 14 starts, 1 restart, 13 kills.  On raspi3b the
+        # The swap test started the driver, 12 processes to replace it, one of them let down by a test flag and
+        # restarted, and one more it was stopped in the middle of: 15 starts, 1 restart, 14 kills.  On raspi3b the
         # hw-rng driver was swapped once too.
         # The refused files test started it from two bad files, a missing one and its own, swapped it to a bad one and
         # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
-        # The filesystem service started at boot, and test filesystem killed it three times to restart it and swapped it, and
-        # killed the sd-card driver once: 6 starts, 4 restarts, 5 kills.
+        # The filesystem service started at boot, and test filesystem killed it three times to restart it and swapped it
+        # twice, and killed the sd-card driver once: 7 starts, 4 restarts, 6 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
@@ -790,9 +790,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 14 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 6),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 7),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 6 + 13 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 5), (55, 'net.protocol_errors', 3)):
+                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

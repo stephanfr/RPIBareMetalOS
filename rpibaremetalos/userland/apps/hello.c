@@ -305,6 +305,7 @@ static int TestDeviceCalls(unsigned long flags)
 #define ECHO_OP_WHO             9               /* replies with the process id of the request's sender */
 #define ECHO_OP_EXITS           10              /* replies with how many clients have exited, then the last one's process id */
 #define ECHO_OP_HEAP            11              /* asks for a page of heap, and replies with 1 if it got one, else 0 */
+#define ECHO_OP_STATE           12              /* replies with the swaps since the driver last started, then the failures all of them counted */
 
 #define ECHO_DATA_SIZE          0x10000         /* the test-echo channel's data area */
 
@@ -338,6 +339,75 @@ static void PutWord(volatile uint8_t *bytes, uint32_t value)
     }
 }
 
+static uint32_t GetWord(const volatile uint8_t *bytes)
+{
+    uint32_t value = 0;
+
+    for (int i = 0; i < 4; i++)
+    {
+        value |= (uint32_t)bytes[i] << (8 * i);
+    }
+
+    return value;
+}
+
+//  What the test-echo driver passes on at a swap: how many there have been, its failures, and a pattern up to the most the kernel takes.
+
+static uint8_t driver_state[DRIVER_STATE_MAX];
+
+static uint8_t DriverStateByte(uint32_t index, uint32_t swaps)
+{
+    return (uint8_t)((index * 7) + (index >> 8) + swaps);
+}
+
+static int PassDriverState(uint32_t swaps, uint32_t failures)
+{
+    PutWord(driver_state, swaps);
+    PutWord(driver_state + 4, failures);
+
+    for (uint32_t i = 8; i < sizeof(driver_state); i++)
+    {
+        driver_state[i] = DriverStateByte(i, swaps);
+    }
+
+    return sc_DriverPassState(driver_state, sizeof(driver_state));
+}
+
+static uint32_t TakeDriverState(uint32_t *swaps)
+{
+    uint32_t failures = 0;
+    uint64_t length = 1;
+
+    *swaps = 0;
+
+    const int too_small = sc_DriverTakeState(driver_state, sizeof(driver_state) - 1, &length);
+
+    if (length != 0)
+    {
+        int same = 1;
+
+        failures += Check((too_small == DRIVER_STATE_TOO_LONG) && (length == sizeof(driver_state)), "case 19: FAIL state over the capacity was not refused\n");
+        failures += Check((sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == sizeof(driver_state)),
+                          "case 19: FAIL the passed state was not given\n");
+
+        *swaps = GetWord(driver_state) + 1;
+        failures += GetWord(driver_state + 4);
+
+        for (uint32_t i = 8; i < sizeof(driver_state); i++)
+        {
+            same = same && (driver_state[i] == DriverStateByte(i, *swaps - 1));
+        }
+
+        failures += Check(same, "case 19: FAIL the passed state differs\n");
+    }
+
+    failures += Check((sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == 0), "case 19: FAIL state was given twice\n");
+    failures += Check(sc_DriverTakeState(driver_state, sizeof(driver_state), (uint64_t *)KERNEL_VA_BASE) == DRIVER_BAD_ADDRESS,
+                      "case 19: FAIL a kernel address for the state's length was not refused\n");
+
+    return failures;
+}
+
 static void ServeEchoChannel(unsigned long flags)
 {
     uint32_t channel = 0;
@@ -348,7 +418,9 @@ static void ServeEchoChannel(unsigned long flags)
     uint32_t abandoned = 0;
     uint32_t exited_clients = 0;
     uint32_t last_exited = 0;
+    uint32_t swaps = 0;
     int kept_serving = 0;
+    int passes_nothing = 0;
     ChannelRequest from;
 
     if (flags & CASE_19_NEVER_READY)
@@ -378,6 +450,8 @@ static void ServeEchoChannel(unsigned long flags)
         return;
     }
 
+    failures += TakeDriverState(&swaps);
+
     uint32_t reopened = 0xFFFFFFFF;
     uint64_t page_again = 0;
     uint64_t data_size_again = 0;
@@ -401,6 +475,7 @@ static void ServeEchoChannel(unsigned long flags)
     if (flags & CASE_19_CHECKS)
     {
         failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over with no swap\n");
+        failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
         UserGaugeSet(&hello_gauge, CASE_19_REPORT + failures);
     }
@@ -426,6 +501,7 @@ static void ServeEchoChannel(unsigned long flags)
         {
             if (flags & CASE_19_KEEPS_SERVING)
             {
+                failures += (kept_serving == 0) ? Check(PassDriverState(1000, 1000) == DRIVER_SUCCESS, "case 19: FAIL passing state on was refused\n") : 0;
                 kept_serving = 1;
                 sc_Sleep(10000);
                 continue;
@@ -436,6 +512,16 @@ static void ServeEchoChannel(unsigned long flags)
                 sc_Sleep(300000);
             }
 
+            //  After a swap called off, whose state must be gone, it hands over without any.
+
+            if (!passes_nothing)
+            {
+                failures += Check(sc_DriverPassState(driver_state, DRIVER_STATE_MAX + 1) == DRIVER_STATE_TOO_LONG, "case 19: FAIL too much state was not refused\n");
+                failures += Check(sc_DriverPassState((const void *)KERNEL_VA_BASE, 8) == DRIVER_BAD_ADDRESS, "case 19: FAIL state from the kernel was not refused\n");
+                failures += Check(PassDriverState(swaps + 1, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on was refused\n");
+                failures += Check(PassDriverState(swaps, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on again was refused\n");
+            }
+
             failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handing over returned\n");
             continue;
         }
@@ -443,6 +529,8 @@ static void ServeEchoChannel(unsigned long flags)
         if (kept_serving)
         {
             failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over to a swap called off\n");
+            failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state to a swap called off\n");
+            passes_nothing = 1;
             flags &= ~(unsigned long)CASE_19_KEEPS_SERVING;
             kept_serving = 0;
         }
@@ -520,6 +608,12 @@ static void ServeEchoChannel(unsigned long flags)
                 result = sc_ChannelReply(channel, 8, 0);
                 break;
 
+            case ECHO_OP_STATE:
+                PutWord(reply, swaps);
+                PutWord(reply + 4, failures);
+                result = sc_ChannelReply(channel, 8, 0);
+                break;
+
             case ECHO_OP_EXITS:
                 PutWord(reply, exited_clients);
                 PutWord(reply + 4, last_exited);
@@ -575,11 +669,6 @@ static void ServeEchoChannel(unsigned long flags)
 
 static uint8_t client_out[ECHO_DATA_SIZE + 8];
 static uint8_t client_in[ECHO_DATA_SIZE + 8];
-
-static uint32_t GetWord(const uint8_t *bytes)
-{
-    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
-}
 
 static int EchoWorks(uint32_t channel)
 {

@@ -7,7 +7,9 @@
 #include <string.h>
 
 #include <atomic>
+#include <buffer>
 #include <fixed_string>
+#include <memory>
 #include <minimalstdio.h>
 
 #include "devices/log.h"
@@ -20,6 +22,7 @@
 #include "devices/user_devices.h"
 #include "devices/user_device_registry.h"
 #include "devices/wifi_chip.h"
+#include "heaps.h"
 #include "services/boot_bundle.h"
 #include "services/driver_file.h"
 #include "services/driver_files.h"
@@ -33,6 +36,7 @@
 #include "task/runnable.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
+#include "task/user_access.h"
 #include "task/wait_queue.h"
 #include "uapi/driver_record.h"
 #include "uapi/driver_swap.h"
@@ -205,6 +209,80 @@ namespace
         ADOPTING,       //  the new one has them, and has yet to receive
     } SwapPhase;
 
+    using PassedState = minstd::heap_buffer<uint8_t>;
+    using PassedStatePointer = minstd::unique_ptr<PassedState>;
+
+    //  What a driver leaves for the one that replaces it.  The drivers' own calls and the manager all use it, and nothing is
+    //      allocated, freed or copied under its lock.
+
+    class DriverHandover
+    {
+    public:
+        //  Kept only if 'allowed' still holds under the lock, so that nothing follows a Discard().
+
+        template <typename Allowed>
+        bool Keep(PassedStatePointer state, Allowed allowed)
+        {
+            PassedStatePointer replaced;
+
+            Guard guard(lock_);
+
+            if (!allowed())
+            {
+                return false;
+            }
+
+            replaced = minstd::move(state_);
+            state_ = minstd::move(state);
+
+            return true;
+        }
+
+        //  Null if there is none.  One longer than 'capacity' stays.
+
+        PassedStatePointer Take(uint64_t capacity, uint64_t &length)
+        {
+            Guard guard(lock_);
+
+            length = state_ ? state_->buffer_size() : 0;
+
+            return (length <= capacity) ? minstd::move(state_) : PassedStatePointer();
+        }
+
+        void Discard()
+        {
+            uint64_t length;
+
+            Take(UINT64_MAX, length);
+        }
+
+    private:
+        class Guard
+        {
+        public:
+            explicit Guard(SpinLock &lock)
+                : lock_(lock)
+            {
+                lock_.Lock();
+            }
+
+            ~Guard()
+            {
+                lock_.Unlock();
+            }
+
+            Guard(const Guard &) = delete;
+            Guard &operator=(const Guard &) = delete;
+
+        private:
+            task::KernelWaitPolicy::IRQGuard irqs_;
+            SpinLock &lock_;
+        };
+
+        SpinLock lock_;
+        PassedStatePointer state_;
+    };
+
     //  id_ and released_ are read or written by other tasks.
 
     struct DriverProcess
@@ -263,6 +341,8 @@ namespace
         time_point<nanoseconds> swap_deadline_;     //  STAGING and QUIESCING
         time_point<nanoseconds> park_deadline_;     //  while parking_
         bool parking_ = false;
+
+        DriverHandover handover_;
 
         DriverState State() const
         {
@@ -712,8 +792,9 @@ namespace
                 if (!ChannelAdmissionClosed(driver.Channels().serves_))
                 {
                     LogInfo("Driver '%s' swapped: process %u took over from %u\n", driver.Name().data(), slot.Serving().Id(), other.Id());
-                    slot.swaps_.fetch_add(1);
                     slot.SetPhase(SwapPhase::NONE);
+                    slot.handover_.Discard();
+                    slot.swaps_.fetch_add(1);
                 }
                 else if (now >= slot.park_deadline_)
                 {
@@ -783,6 +864,7 @@ namespace
             slot.staged_file_ = KeptDriverFilePointer();
             slot.last_swap_failure_ = minstd::string_view(reason);
             slot.SetPhase(SwapPhase::NONE);
+            slot.handover_.Discard();
             slot.failed_swaps_.fetch_add(1);
         }
 
@@ -1218,4 +1300,71 @@ int HandOverDriver(task::TaskImpl &task)
     slot.swap_queue_.Wait([]() { return false; }, task::WaitReason::CHANNEL);
 
     return DRIVER_INTERRUPTED;
+}
+
+int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length)
+{
+    if (length > DRIVER_STATE_MAX)
+    {
+        return DRIVER_STATE_TOO_LONG;
+    }
+
+    const auto found = SlotOf(task);
+
+    if (!found.has_value())
+    {
+        return DRIVER_NO_SWAP;
+    }
+
+    DriverSlot &slot = found->get();
+
+    const auto quiescing = [&slot, &task]()
+    {
+        return (slot.Serving().Id() == task.ProcessId()) && (slot.Phase() == SwapPhase::QUIESCING);
+    };
+
+    if (!quiescing())
+    {
+        return DRIVER_NO_SWAP;
+    }
+
+    PassedStatePointer passed;
+
+    if (length > 0)
+    {
+        passed = dynamic_new<PassedState>(__os_dynamic_heap_resource, length);
+
+        if (!passed || (passed->buffer_size() != length))
+        {
+            return DRIVER_NO_MEMORY;
+        }
+
+        if (!task::CopyToKernelSpaceFromUserSpace(passed->data(), state, length))
+        {
+            return DRIVER_BAD_ADDRESS;
+        }
+    }
+
+    return slot.handover_.Keep(minstd::move(passed), quiescing) ? DRIVER_SUCCESS : DRIVER_NO_SWAP;
+}
+
+int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uint64_t &length)
+{
+    length = 0;
+
+    const auto found = SlotOf(task);
+
+    if (!found.has_value() || (found->get().Serving().Id() != task.ProcessId()) || (found->get().Phase() != SwapPhase::ADOPTING))
+    {
+        return DRIVER_SUCCESS;
+    }
+
+    const PassedStatePointer passed = found->get().handover_.Take(capacity, length);
+
+    if (!passed)
+    {
+        return (length == 0) ? DRIVER_SUCCESS : DRIVER_STATE_TOO_LONG;
+    }
+
+    return task::CopyToUserSpaceFromKernelSpace(state, passed->data(), length) ? DRIVER_SUCCESS : DRIVER_BAD_ADDRESS;
 }

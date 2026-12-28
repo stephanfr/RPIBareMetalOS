@@ -2391,7 +2391,6 @@ static void Serve(TestNic *nic)
         break;
 
     case TEST_NIC_REQUEST_BREAK_RING:
-        BreakRing(nic, request.count);
         break;
 
     case TEST_NIC_REQUEST_SET_LINK:
@@ -2517,6 +2516,13 @@ static void Serve(TestNic *nic)
     reply.result = result;
     *(volatile TestNicReply *)(nic->page + CHANNEL_REPLY_OFFSET) = reply;
     sc_ChannelReply(nic->channel, sizeof(reply), 0);
+
+    //  After the reply, as the kernel may kill the driver for it at once.
+
+    if (request.kind == TEST_NIC_REQUEST_BREAK_RING)
+    {
+        BreakRing(nic, request.count);
+    }
 }
 
 int main(const StartInformation *start)

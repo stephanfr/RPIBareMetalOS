@@ -6,9 +6,49 @@
 
 #include <new>
 
+#include "deadline.h"
 #include "file_service.h"
 #include "start_information.h"
 #include "system_calls.h"
+
+namespace
+{
+    //  The kernel gives a new driver 2 s from its take-over to its first receive.
+
+    constexpr uint32_t RESTORE_LIMIT_MS = 1500;
+
+    constexpr uint64_t RETRY_US = 10000;
+
+    FileService::State state;
+
+    void TakeOpenFiles(FileService &service, const Deadline &deadline)
+    {
+        uint64_t length = 0;
+
+        const int taken = sc_DriverTakeState(&state, sizeof(state), &length);
+
+        if ((length > 0) && ((taken != DRIVER_SUCCESS) || !service.Restore(state, length, deadline)))
+        {
+            sc_Write("filesystem service: the old service's open files were not understood\n");
+        }
+    }
+
+    //  Returns if the swap is called off, or its open files can't be passed on: then it serves on, and the kernel calls the swap off.
+
+    void HandOver(const FileService &service)
+    {
+        service.Save(state);
+
+        if (sc_DriverPassState(&state, sizeof(state)) == DRIVER_SUCCESS)
+        {
+            sc_DriverHandOver();
+        }
+        else
+        {
+            sc_Sleep(RETRY_US);
+        }
+    }
+} // namespace
 
 extern "C" int main(const StartInformation *start)
 {
@@ -17,6 +57,8 @@ extern "C" int main(const StartInformation *start)
         sc_Write("filesystem service: it could not take over\n");
         return 1;
     }
+
+    const Deadline restore_by(RESTORE_LIMIT_MS);
 
     uint64_t seed;
     uint32_t instance;
@@ -53,6 +95,8 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
+    TakeOpenFiles(service, restore_by);
+
     for (;;)
     {
         ChannelRequest from = {};
@@ -72,7 +116,7 @@ extern "C" int main(const StartInformation *start)
 
         if (length == CHANNEL_QUIESCE)
         {
-            sc_DriverHandOver();
+            HandOver(service);
             continue;
         }
 

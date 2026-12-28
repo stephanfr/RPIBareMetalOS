@@ -439,6 +439,21 @@ namespace syscall
         return HandOverDriver(task::TaskImpl::GetTask());
     }
 
+    //  state and length are USER pointers.
+
+    int DriverPassState(const void *state, uint64_t length)
+    {
+        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length);
+    }
+
+    int DriverTakeState(void *state, uint64_t capacity, uint64_t *length)
+    {
+        uint64_t state_length = 0;
+        const int result = TakeDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), capacity, state_length);
+
+        return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(length), &state_length, sizeof(state_length)) ? result : DRIVER_BAD_ADDRESS;
+    }
+
     void Exit()
     {
         task::Task::GetTask().Exit();
@@ -510,6 +525,8 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::DriverTakeOver, SystemCallCallers::ANY},
     {(void *)syscall::DriverHandOver, SystemCallCallers::ANY},
     {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
+    {(void *)syscall::DriverPassState, SystemCallCallers::ANY},
+    {(void *)syscall::DriverTakeState, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

@@ -16,7 +16,7 @@
 //  SwapDriver() replaces a running driver with a new process, and no call to it fails.  The new one starts and gets ready
 //      while the old one serves; then callers are parked, the old one hands over (uapi/driver_swap.h) and the new one
 //      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
-//      one serves on.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
+//      one serves on.  What the old one passes on, such as its clients' open files, is kept here for the new one.  Past that point a failure restarts the driver, with callers parked for at most 2 s in all.
 //      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
@@ -153,3 +153,8 @@ void NotifyDriverServing();
 
 int TakeOverDriver(task::TaskImpl &task);
 int HandOverDriver(task::TaskImpl &task);
+
+//  'state' is an address in the caller.  TakeDriverState() gives a length of 0 when nothing was passed on.
+
+int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length);
+int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uint64_t &length);

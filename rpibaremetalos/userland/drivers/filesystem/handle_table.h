@@ -18,8 +18,11 @@ enum class handle_result_code : uint32_t
     TOO_MANY,
 };
 
+inline constexpr uint32_t HANDLE_GENERATION_MAX = 0xFFFFFF;
+
 //  What the clients of a service have open, by handle.  A handle is good for the client it was given to, and names one Item
-//      ever: it carries the service's instance, a number that differs at each start, and its slot's generation.
+//      ever: it carries the service's instance, a number that differs at each start, and its slot's generation.  A service
+//      that takes over another's table takes its instance and every slot, unused ones too.
 //
 //      [ instance: 32 ][ generation: 24 ][ slot: 8 ]
 
@@ -40,6 +43,13 @@ private:
 public:
     using add_result = minstd::value_result<handle_result_code, uint64_t>;
     using find_result = minstd::reference_result<handle_result_code, Item>;
+
+    struct SlotRecord
+    {
+        uint32_t generation_;
+        uint32_t client_;
+        bool used_;
+    };
 
     explicit HandleTable(uint32_t instance)
         : instance_(instance)
@@ -74,7 +84,7 @@ public:
 
         slot.item_ = minstd::move(item);
         slot.client_ = client;
-        slot.generation_ = (slot.generation_ + 1) & GENERATION_MASK;
+        slot.generation_ = (slot.generation_ + 1) & HANDLE_GENERATION_MAX;
         slot.used_ = true;
 
         return HandleFor(free);
@@ -120,11 +130,40 @@ public:
         }
     }
 
+    uint32_t Instance() const
+    {
+        return instance_;
+    }
+
+    SlotRecord RecordOf(size_t index) const
+    {
+        return SlotRecord{.generation_ = slots_[index].generation_, .client_ = slots_[index].client_, .used_ = slots_[index].used_};
+    }
+
+    const Item &ItemAt(size_t index) const
+    {
+        return slots_[index].item_;
+    }
+
+    void TakeOver(uint32_t instance)
+    {
+        instance_ = instance;
+    }
+
+    void Restore(size_t index, const SlotRecord &record, Item &&item)
+    {
+        Slot &slot = slots_[index];
+
+        slot.item_ = minstd::move(item);
+        slot.client_ = record.client_;
+        slot.generation_ = record.generation_;
+        slot.used_ = record.used_;
+    }
+
 private:
     static constexpr uint64_t SLOT_MASK = 0xFF;
-    static constexpr uint32_t GENERATION_MASK = 0xFFFFFF;
 
-    const uint32_t instance_;
+    uint32_t instance_;
     Slot slots_[CAPACITY];
 
     uint64_t HandleFor(size_t index) const

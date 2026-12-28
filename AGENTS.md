@@ -226,6 +226,10 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
   listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
+- **What clients would lose in a swap is passed on:** the old driver calls `sc_DriverPassState()` before it hands over, the new
+  one `sc_DriverTakeState()` before its first receive (at most 64 KB).  The layout starts with its own number, as the two may
+  be different versions; the new one checks all of it and starts without it if it makes no sense.  The filesystem service
+  passes its open files (`service_state.h`), so handles survive a swap, though not a crash or a kill.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the

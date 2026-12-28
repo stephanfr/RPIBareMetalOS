@@ -34,8 +34,10 @@
 #define SYS_DRIVER_TAKE_OVER_NUMBER 21
 #define SYS_DRIVER_HAND_OVER_NUMBER 22
 #define SYS_SERVER_RESTART_NUMBER   23
+#define SYS_DRIVER_PASS_STATE_NUMBER 24
+#define SYS_DRIVER_TAKE_STATE_NUMBER 25
 
-#define NUMBER_OF_SYSTEM_CALLS 24
+#define NUMBER_OF_SYSTEM_CALLS 26
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -97,6 +99,8 @@ extern "C"
 
     int sc_DriverTakeOver(void);
     int sc_DriverHandOver(void);
+    int sc_DriverPassState(const void *state, uint64_t length);
+    int sc_DriverTakeState(void *state, uint64_t capacity, uint64_t *length);
 
 #ifdef __cplusplus
 }

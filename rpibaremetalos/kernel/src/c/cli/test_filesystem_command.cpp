@@ -5,6 +5,7 @@
 #include "cli/test_command.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <fixed_string>
 #include <format>
@@ -15,6 +16,7 @@
 #include "heaps.h"
 #include "services/driver_manager.h"
 #include "task/channels.h"
+#include "task/runnable.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
 #include "uapi/filesystem.h"
@@ -373,43 +375,12 @@ namespace cli::commands
             return 0;
         }
 
-        //  The service replaced: no state is handed over yet, so its files go as they do in a restart.
-
-        uint32_t CheckSwap(CLISessionContext &context, Client &client)
-        {
-            line_buffer buffer;
-
-            const Answer before = client.Open("/hello.bin");
-            const DriverStatus old = GetDriverStatus(DriverId::FILESYSTEM);
-            const bool started = SwapDriver(DriverId::FILESYSTEM);
-
-            const bool ended = started && Await([&old]()
-                                                {
-                                                    const DriverStatus now = GetDriverStatus(DriverId::FILESYSTEM);
-                                                    return now.swaps + now.failed_swaps != old.swaps + old.failed_swaps;
-                                                });
-
-            const bool swapped = ended && (GetDriverStatus(DriverId::FILESYSTEM).swaps == old.swaps + 1);
-            const Answer stale = client.Read(before.reply_.handle, 0, 1);
-            const Answer again = client.Open("/hello.bin");
-
-            if (!swapped || !before.Gave(FILESYSTEM_SUCCESS) || !stale.Gave(FILESYSTEM_STALE_HANDLE) || !again.Gave(FILESYSTEM_SUCCESS))
-            {
-                context << minstd::format(buffer, "  FAIL: a swap: {}, an old handle gave {}, {}, opening again {}\n", swapped, stale.channel_,
-                                          stale.reply_.result, again.reply_.result);
-                return 1;
-            }
-
-            context << "  the service swapped, and the file opens again\n";
-
-            return 0;
-        }
-
         //  The writing test's own directory, and what its file holds.
 
         constexpr minstd::string_view TEST_DIRECTORY("/filesystem test");
         constexpr minstd::string_view RENAMED_DIRECTORY("/filesystem test 2");
         constexpr minstd::string_view TEST_FILE("/filesystem test/written by the test.bin");
+        constexpr minstd::string_view MOVED_FILE("/filesystem test 2/written by the test.bin");
         constexpr minstd::string_view RENAMED_FILE("/filesystem test/renamed.bin");
 
         constexpr uint32_t TEST_FILE_SIZE = 200000;
@@ -458,8 +429,207 @@ namespace cli::commands
         {
             client.Change(FILESYSTEM_DELETE_FILE, TEST_FILE);
             client.Change(FILESYSTEM_DELETE_FILE, RENAMED_FILE);
+            client.Change(FILESYSTEM_DELETE_FILE, MOVED_FILE);
             client.Change(FILESYSTEM_DELETE_DIRECTORY, TEST_DIRECTORY);
             client.Change(FILESYSTEM_DELETE_DIRECTORY, RENAMED_DIRECTORY);
+        }
+
+        bool SwapService()
+        {
+            const DriverStatus old = GetDriverStatus(DriverId::FILESYSTEM);
+
+            const bool ended = SwapDriver(DriverId::FILESYSTEM) &&
+                               Await([&old]()
+                                     {
+                                         const DriverStatus now = GetDriverStatus(DriverId::FILESYSTEM);
+                                         return now.swaps + now.failed_swaps != old.swaps + old.failed_swaps;
+                                     });
+
+            return ended && (GetDriverStatus(DriverId::FILESYSTEM).swaps == old.swaps + 1);
+        }
+
+        //  Reads one open file over and over from its own task: every read must give what the first did.
+
+        class ReadStream : public Runnable
+        {
+        public:
+            explicit ReadStream(uint64_t handle)
+                : client_(data_),
+                  handle_(handle)
+            {
+            }
+
+            void Run() override
+            {
+                const Answer first = client_.Read(handle_, 0, LENGTH);
+
+                memcpy(expected_.data(), data_.data(), LENGTH);
+                failures_ += (first.Gave(FILESYSTEM_SUCCESS) && (first.data_length_ == LENGTH)) ? 0 : 1;
+
+                while (!stop_.load(minstd::memory_order_acquire))
+                {
+                    const Answer read = client_.Read(handle_, 0, LENGTH);
+
+                    reads_++;
+                    failures_ += (read.Gave(FILESYSTEM_SUCCESS) && (memcmp(expected_.data(), data_.data(), LENGTH) == 0)) ? 0 : 1;
+                }
+            }
+
+            void Stop()
+            {
+                stop_.store(true, minstd::memory_order_release);
+            }
+
+            //  Once its task has ended.
+
+            uint32_t Reads() const
+            {
+                return reads_;
+            }
+
+            uint32_t Failures() const
+            {
+                return failures_;
+            }
+
+        private:
+            static constexpr uint32_t LENGTH = 4096;
+
+            Client::data_type data_;
+            minstd::array<uint8_t, LENGTH> expected_;
+            Client client_;
+            const uint64_t handle_;
+            uint32_t reads_ = 0;
+            uint32_t failures_ = 0;
+            minstd::atomic<bool> stop_{false};
+        };
+
+        //  The service swapped twice with as many files open as a client may have, but for the one the swap itself opens.  Each stays open
+        //      as it was: one half written, in a directory renamed since, and one that another task is reading.
+
+        uint32_t CheckSwap(CLISessionContext &context, Client &client)
+        {
+            constexpr uint32_t MOST = 256;
+            constexpr uint32_t HALF = TEST_FILE_SIZE / 2;
+            constexpr uint32_t PIECE = 50000;
+
+            line_buffer buffer;
+            uint32_t failures = 0;
+
+            auto check = [&](const char *what, bool held)
+            {
+                if (!held)
+                {
+                    context << minstd::format(buffer, "  FAIL: {}\n", what);
+                    failures++;
+                }
+            };
+
+            RemoveTestFiles(client);
+
+            check("creating a directory", client.Change(FILESYSTEM_CREATE_DIRECTORY, TEST_DIRECTORY).Gave(FILESYSTEM_SUCCESS));
+
+            const Answer writer = client.Open(TEST_FILE, FILESYSTEM_OPEN_WRITE | FILESYSTEM_OPEN_CREATE);
+            const uint64_t written = writer.reply_.handle;
+
+            check("creating a file", writer.Gave(FILESYSTEM_SUCCESS));
+
+            for (uint32_t offset = 0; offset < HALF; offset += PIECE)
+            {
+                check("a write before the swap", WritePattern(client, written, offset, PIECE, 0).Gave(FILESYSTEM_SUCCESS));
+            }
+
+            check("renaming the directory of an open file",
+                  client.Change(FILESYSTEM_RENAME_DIRECTORY, TEST_DIRECTORY, RENAMED_DIRECTORY.substr(1)).Gave(FILESYSTEM_SUCCESS));
+
+            const Answer streamed = client.Open("/hello.bin");
+            auto stream = dynamic_new<ReadStream>(streamed.reply_.handle);
+            auto handles = dynamic_new<minstd::array<uint64_t, MOST>>();
+
+            using ForkResult = ValueResult<task::TaskResultCodes, UUID>;
+
+            const bool ready = stream && handles && streamed.Gave(FILESYSTEM_SUCCESS);
+            const ForkResult reader = ready ? task::GetTaskManager().ForkKernelTask(stream.get(), "read stream") : ForkResult::Failure(task::TaskResultCodes::FAILURE);
+
+            if (reader.Failed())
+            {
+                context << "  FAIL: no memory, file or task for the swap's reader\n";
+                client.Close(streamed.reply_.handle);
+                client.Close(written);
+                RemoveTestFiles(client);
+                return failures + 1;
+            }
+
+            uint32_t opened = 0;
+
+            for (Answer next = client.Open("/drivers/sd_card.drv"); next.Gave(FILESYSTEM_SUCCESS) && (opened < MOST); next = client.Open("/drivers/sd_card.drv"))
+            {
+                (*handles)[opened++] = next.reply_.handle;
+            }
+
+            check("too few files opened", opened > 2);
+
+            const uint64_t closed = (*handles)[--opened];
+
+            client.Close(closed);
+
+            const auto start = PhysicalTimer::Now();
+            const bool swapped = SwapService();
+            const milliseconds took = duration_cast<milliseconds>(PhysicalTimer::Now() - start);
+
+            check("the service was not swapped", swapped);
+            check("a file closed before the swap is open", client.Read(closed, 0, 1).Gave(FILESYSTEM_BAD_HANDLE));
+            check("a file being written opened again after the swap", client.Open(MOVED_FILE).Gave(FILESYSTEM_BUSY));
+            check("a write after the swap", WritePattern(client, written, HALF, PIECE, 0).Gave(FILESYSTEM_SUCCESS));
+            check("the service was not swapped again", SwapService());
+            check("a write after two swaps", WritePattern(client, written, HALF + PIECE, PIECE, 0).Gave(FILESYSTEM_SUCCESS));
+            check("the file written across two swaps differs", HoldsPattern(client, written, 0, 0));
+
+            const Answer reused = client.Open("/hello.bin");
+
+            check("a file opened after a swap has an old file's handle", reused.Gave(FILESYSTEM_SUCCESS) && (reused.reply_.handle != closed));
+            check("closing it", client.Close(reused.reply_.handle).Gave(FILESYSTEM_SUCCESS));
+
+            uint32_t kept = 0;
+
+            for (uint32_t i = 0; i < opened; i++)
+            {
+                const Answer read = client.Read((*handles)[i], 0, 1);
+
+                kept += (read.Gave(FILESYSTEM_SUCCESS) && (read.data_length_ == 1) && client.Close((*handles)[i]).Gave(FILESYSTEM_SUCCESS)) ? 1 : 0;
+            }
+
+            if (kept != opened)
+            {
+                context << minstd::format(buffer, "  FAIL: {} of {} files stayed open\n", kept, opened);
+                failures++;
+            }
+
+            stream->Stop();
+
+            if (auto task = task::GetTaskManager().FindTask(*reader))
+            {
+                task->Join();
+            }
+
+            if (stream->Failures() != 0)
+            {
+                context << minstd::format(buffer, "  FAIL: {} of {} reads during the swaps failed or differed\n", stream->Failures(), stream->Reads());
+                failures++;
+            }
+
+            check("closing the file that was read", client.Close(streamed.reply_.handle).Gave(FILESYSTEM_SUCCESS));
+            check("closing the file that was written", client.Close(written).Gave(FILESYSTEM_SUCCESS));
+            check("deleting the file", client.Change(FILESYSTEM_DELETE_FILE, MOVED_FILE).Gave(FILESYSTEM_SUCCESS));
+
+            RemoveTestFiles(client);
+
+            if (failures == 0)
+            {
+                context << minstd::format(buffer, "  the service swapped twice, the first in {} ms: {} files stayed open, and no read failed\n", took.count(), opened + 2);
+            }
+
+            return failures;
         }
 
         //  A directory and a file made, written, renamed and deleted.  The SD card's driver is killed under a write, and the service

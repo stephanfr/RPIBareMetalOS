@@ -85,6 +85,24 @@ namespace
         }
     }
 
+    filesystems::FileModes ModeFor(uint32_t flags)
+    {
+        using filesystems::FileModes;
+
+        return static_cast<FileModes>(static_cast<uint32_t>(FileModes::READ) |
+                                      (((flags & FILESYSTEM_OPEN_WRITE) != 0) ? static_cast<uint32_t>(FileModes::WRITE) : 0) |
+                                      (((flags & FILESYSTEM_OPEN_CREATE) != 0) ? static_cast<uint32_t>(FileModes::CREATE) : 0));
+    }
+
+    //  0, which is no file's, if it can't be told.
+
+    uint64_t LocationOf(const filesystems::File &file)
+    {
+        const auto entry = file.DirectoryEntry();
+
+        return entry.Successful() ? filesystems::fat32::FAT32OpenFileIdentity(UUID::NIL, filesystems::fat32::GetOpaqueData(*entry).directory_entry_address_).entry_location : 0;
+    }
+
     //  The channel's data area as the library's buffer, so a file's bytes are copied into it once.
 
     class DataAreaBuffer final : public minstd::buffer<uint8_t>
@@ -207,6 +225,101 @@ bool FileService::Mount()
     return volume_count_ > 0;
 }
 
+void FileService::Save(State &state) const
+{
+    state.layout_ = State::LAYOUT;
+    state.instance_ = files_.Instance();
+    state.volumes_ = volume_count_;
+    state.slot_count_ = MAX_OPEN_FILES;
+
+    for (size_t i = 0; i < MAX_OPEN_FILES; i++)
+    {
+        const FileTable::SlotRecord record = files_.RecordOf(i);
+        const OpenFile &open = files_.ItemAt(i);
+
+        state.slots_[i] = FileSlotState{.location_ = open.file_ ? LocationOf(*open.file_) : 0,
+                                        .generation_ = record.generation_,
+                                        .client_ = record.client_,
+                                        .volume_ = open.volume_,
+                                        .flags_ = open.flags_,
+                                        .used_ = record.used_ ? 1U : 0U,
+                                        .reserved_ = 0};
+    }
+}
+
+bool FileService::Restore(const State &state, uint64_t length, const Deadline &deadline)
+{
+    //  With another number of volumes, one that failed to mount may have shifted the rest.
+
+    if (!state.IsValid(length) || (state.volumes_ != volume_count_))
+    {
+        return false;
+    }
+
+    uint32_t lost = 0;
+
+    files_.TakeOver(state.instance_);
+
+    for (size_t i = 0; i < state.slot_count_; i++)
+    {
+        const FileSlotState &slot = state.slots_[i];
+        const bool used = (slot.used_ != 0);
+
+        OpenFile open = (used && !deadline.Passed()) ? Reopen(slot) : OpenFile();
+
+        lost += (used && !open.file_) ? 1 : 0;
+        files_.Restore(i, {.generation_ = slot.generation_, .client_ = slot.client_, .used_ = used}, minstd::move(open));
+    }
+
+    if (lost > 0)
+    {
+        LogError("%u open files were lost in a swap\n", lost);
+    }
+
+    return true;
+}
+
+//  Without its file_ if that fails.
+
+FileService::OpenFile FileService::Reopen(const FileSlotState &slot)
+{
+    if (slot.location_ == 0)
+    {
+        return OpenFile();
+    }
+
+    auto file = volumes_[slot.volume_]->get().OpenFileAt(slot.location_, ModeFor(slot.flags_));
+
+    if (file.Failed())
+    {
+        return OpenFile();
+    }
+
+    const auto size = file->Size();
+
+    if (size.Failed())
+    {
+        return OpenFile();
+    }
+
+    return OpenFile{.file_ = minstd::move(*file), .size_ = *size, .position_ = 0, .volume_ = slot.volume_, .flags_ = slot.flags_};
+}
+
+//  A lost file's handle is given up here, so its slot doesn't stay taken.
+
+FileService::FileTable::find_result FileService::FindOpen(uint32_t client, uint64_t handle)
+{
+    const FileTable::find_result found = files_.Find(client, handle);
+
+    if (found && !(*found).file_)
+    {
+        files_.Remove(client, handle);
+        return minstd::unexpected(handle_result_code::STALE_HANDLE);
+    }
+
+    return found;
+}
+
 FilesystemReply FileService::Serve(uint32_t client, const FilesystemRequest &request, uint64_t data_length)
 {
     if ((request.path_length > FILESYSTEM_PATH_MAX) || (request.new_name_length > FILESYSTEM_PATH_MAX - request.path_length) || (request.length > FILESYSTEM_DATA_SIZE))
@@ -255,7 +368,7 @@ FilesystemReply FileService::Serve(uint32_t client, const FilesystemRequest &req
         return NameVolume(volume);
 
     case FILESYSTEM_OPEN:
-        return Open(client, volume, path, request.flags);
+        return Open(client, request.volume, path, request.flags);
 
     case FILESYSTEM_LIST:
         return List(volume, path, request.offset);
@@ -274,18 +387,13 @@ FilesystemReply FileService::NameVolume(FAT32Filesystem &volume)
     return FilesystemReply{.result = FILESYSTEM_SUCCESS, .length = static_cast<uint32_t>(name.length()), .handle = 0, .size = 0};
 }
 
-FilesystemReply FileService::Open(uint32_t client, FAT32Filesystem &volume, minstd::string_view path, uint32_t flags)
+FilesystemReply FileService::Open(uint32_t client, uint32_t volume, minstd::string_view path, uint32_t flags)
 {
-    using filesystems::FileModes;
-
     if ((flags & ~FILESYSTEM_OPEN_FLAGS) != 0)
     {
         return Reply(FILESYSTEM_BAD_REQUEST);
     }
 
-    const bool writable = (flags & FILESYSTEM_OPEN_WRITE) != 0;
-    const FileModes mode = static_cast<FileModes>(static_cast<uint32_t>(FileModes::READ) | (writable ? static_cast<uint32_t>(FileModes::WRITE) : 0) |
-                                                  (((flags & FILESYSTEM_OPEN_CREATE) != 0) ? static_cast<uint32_t>(FileModes::CREATE) : 0));
     const minstd::optional<SplitPath> split = SplitPath::From(path);
 
     if (!split || (split->name_.length() > MAX_FILENAME_LENGTH))
@@ -293,14 +401,14 @@ FilesystemReply FileService::Open(uint32_t client, FAT32Filesystem &volume, mins
         return Reply(FILESYSTEM_BAD_PATH);
     }
 
-    auto directory = volume.GetDirectory(path_string(split->directory_.data(), split->directory_.length()));
+    auto directory = volumes_[volume]->get().GetDirectory(path_string(split->directory_.data(), split->directory_.length()));
 
     if (directory.Failed())
     {
         return Reply(directory.ResultCode());
     }
 
-    auto file = directory->OpenFile(name_string(split->name_.data(), split->name_.length()), mode);
+    auto file = directory->OpenFile(name_string(split->name_.data(), split->name_.length()), ModeFor(flags));
 
     if (file.Failed())
     {
@@ -314,7 +422,7 @@ FilesystemReply FileService::Open(uint32_t client, FAT32Filesystem &volume, mins
         return Reply(size.ResultCode());
     }
 
-    const auto handle = files_.Add(client, OpenFile{.file_ = minstd::move(*file), .size_ = *size, .position_ = 0, .writable_ = writable});
+    const auto handle = files_.Add(client, OpenFile{.file_ = minstd::move(*file), .size_ = *size, .position_ = 0, .volume_ = volume, .flags_ = flags});
 
     if (!handle)
     {
@@ -326,7 +434,7 @@ FilesystemReply FileService::Open(uint32_t client, FAT32Filesystem &volume, mins
 
 FilesystemReply FileService::Read(uint32_t client, const FilesystemRequest &request)
 {
-    const auto found = files_.Find(client, request.handle);
+    const auto found = FindOpen(client, request.handle);
 
     if (!found)
     {
@@ -371,7 +479,7 @@ FilesystemReply FileService::Read(uint32_t client, const FilesystemRequest &requ
 
 FilesystemReply FileService::Write(uint32_t client, const FilesystemRequest &request, uint64_t data_length)
 {
-    const auto found = files_.Find(client, request.handle);
+    const auto found = FindOpen(client, request.handle);
 
     if (!found)
     {
@@ -380,7 +488,7 @@ FilesystemReply FileService::Write(uint32_t client, const FilesystemRequest &req
 
     OpenFile &open = *found;
 
-    if (!open.writable_)
+    if ((open.flags_ & FILESYSTEM_OPEN_WRITE) == 0)
     {
         return Reply(FILESYSTEM_READ_ONLY);
     }
@@ -458,9 +566,16 @@ FilesystemReply FileService::Change(uint32_t operation, FAT32Filesystem &volume,
 
 FilesystemReply FileService::Close(uint32_t client, uint64_t handle)
 {
-    const handle_result_code removed = files_.Remove(client, handle);
+    const auto found = FindOpen(client, handle);
 
-    return (removed == handle_result_code::SUCCESS) ? Reply(FILESYSTEM_SUCCESS) : Reply(removed);
+    if (!found)
+    {
+        return Reply(found.error());
+    }
+
+    files_.Remove(client, handle);
+
+    return Reply(FILESYSTEM_SUCCESS);
 }
 
 FilesystemReply FileService::List(FAT32Filesystem &volume, minstd::string_view path, uint64_t first)

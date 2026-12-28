@@ -8,6 +8,7 @@
 
 #include "../../userland/drivers/filesystem/file_path.h"
 #include "../../userland/drivers/filesystem/handle_table.h"
+#include "../../userland/drivers/filesystem/service_state.h"
 #include "../../userland/library/program_heap.h"
 
 #include <memory>
@@ -19,6 +20,9 @@ namespace
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
     TEST_GROUP(HandleTableTests)
+    {};
+
+    TEST_GROUP(ServiceStateTests)
     {};
 
     TEST_GROUP(SplitPathTests)
@@ -121,6 +125,118 @@ namespace
 
         CHECK_FALSE(table.Find(CLIENT, gone).has_value());
         CHECK_EQUAL(2, **table.Find(OTHER_CLIENT, kept));
+    }
+
+    //  'to' takes over everything but the items themselves, which 'make' gives.
+
+    template <typename Make>
+    void TakeOver(const Table &from, Table &to, Make make)
+    {
+        to.TakeOver(from.Instance());
+
+        for (size_t i = 0; i < 4; i++)
+        {
+            to.Restore(i, from.RecordOf(i), from.RecordOf(i).used_ ? make(*from.ItemAt(i)) : minstd::unique_ptr<int>());
+        }
+    }
+
+    TEST(HandleTableTests, HandlesStayGoodInTheTableThatTakesOver)
+    {
+        Table before(INSTANCE);
+        Table after(INSTANCE + 1);
+
+        const uint64_t closed = *before.Add(CLIENT, dynamic_new<int>(1));
+        const uint64_t kept = *before.Add(OTHER_CLIENT, dynamic_new<int>(2));
+
+        before.Remove(CLIENT, closed);
+        TakeOver(before, after, [](int value) { return dynamic_new<int>(value * 10); });
+
+        CHECK_EQUAL(20, **after.Find(OTHER_CLIENT, kept));
+        CHECK_EQUAL(Code(handle_result_code::BAD_HANDLE), Code(after.Find(CLIENT, kept).result_code()));
+        CHECK_EQUAL(Code(handle_result_code::BAD_HANDLE), Code(after.Find(CLIENT, closed).result_code()));
+    }
+
+    TEST(HandleTableTests, ATableThatTookOverNeverGivesAnOldHandleAgain)
+    {
+        Table before(INSTANCE);
+        Table after(INSTANCE + 1);
+
+        const uint64_t closed = *before.Add(CLIENT, dynamic_new<int>(1));
+
+        before.Remove(CLIENT, closed);
+        TakeOver(before, after, [](int value) { return dynamic_new<int>(value); });
+
+        const uint64_t next = *after.Add(CLIENT, dynamic_new<int>(2));
+
+        CHECK(closed != next);
+        CHECK_EQUAL(Code(handle_result_code::BAD_HANDLE), Code(after.Find(CLIENT, closed).result_code()));
+        CHECK_EQUAL(2, **after.Find(CLIENT, next));
+    }
+
+    using State = ServiceState<4>;
+
+    State StateWithAFile()
+    {
+        State state = {};
+
+        state.layout_ = State::LAYOUT;
+        state.volumes_ = 1;
+        state.slot_count_ = 4;
+        state.slots_[2] = FileSlotState{.location_ = 5, .generation_ = HANDLE_GENERATION_MAX, .client_ = CLIENT, .volume_ = 0,
+                                        .flags_ = FILESYSTEM_OPEN_FLAGS, .used_ = 1, .reserved_ = 0};
+
+        return state;
+    }
+
+    TEST(ServiceStateTests, TakesAWholeTableOrASmallerOne)
+    {
+        State state = StateWithAFile();
+
+        CHECK_TRUE(state.IsValid(sizeof(state)));
+
+        state.slot_count_ = 3;
+        CHECK_TRUE(state.IsValid(State::LengthFor(3)));
+
+        state.slot_count_ = 0;
+        CHECK_TRUE(state.IsValid(State::LengthFor(0)));
+    }
+
+    TEST(ServiceStateTests, RefusesAnotherLayoutOrLength)
+    {
+        State state = StateWithAFile();
+
+        CHECK_FALSE(state.IsValid(0));
+        CHECK_FALSE(state.IsValid(State::LengthFor(0)));
+        CHECK_FALSE(state.IsValid(sizeof(state) - 1));
+
+        state.slot_count_ = 5;
+        CHECK_FALSE(state.IsValid(State::LengthFor(5)));
+
+        state.slot_count_ = UINT32_MAX;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
+
+        state = StateWithAFile();
+        state.layout_ = State::LAYOUT + 1;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
+    }
+
+    TEST(ServiceStateTests, RefusesAnImpossibleSlot)
+    {
+        State state = StateWithAFile();
+        state.slots_[2].volume_ = 1;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
+
+        state = StateWithAFile();
+        state.slots_[2].flags_ = FILESYSTEM_OPEN_FLAGS + 1;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
+
+        state = StateWithAFile();
+        state.slots_[0].generation_ = HANDLE_GENERATION_MAX + 1;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
+
+        state = StateWithAFile();
+        state.slots_[0].used_ = 2;
+        CHECK_FALSE(state.IsValid(sizeof(state)));
     }
 
     TEST(SplitPathTests, SplitsAtTheLastSlash)

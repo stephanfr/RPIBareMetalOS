@@ -10,8 +10,9 @@
 //  A request is a FilesystemRequest, the reply a FilesystemReply.  Volumes are numbered from 0, the one the board boots
 //      from.  A path is absolute, with '/' between names, FILESYSTEM_PATH_MAX characters at most, and not NUL terminated.
 //
-//  A file is open for the client that opened it, until it closes the file or exits.  When the service restarts its files are
-//      gone: a handle from before gives FILESYSTEM_STALE_HANDLE, never another's file, and the client opens the file again.
+//  A file is open for the client that opened it, until it closes the file or exits.  It stays open
+//      when the service is swapped, but not when it restarts: a handle from before then gives FILESYSTEM_STALE_HANDLE, never
+//      another's file, and the client opens the file again.  So may a handle after a swap, if the new service can't open its file.
 //
 //  A file opened with a flag is open to nobody else, and an open file can't be deleted or renamed: FILESYSTEM_BUSY.  Every change is
 //      on the card when its reply comes.  A call that ends without one, as its server exited, may have made its change or part of it.

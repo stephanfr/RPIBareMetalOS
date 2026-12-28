@@ -151,3 +151,15 @@ sc_ServerRestart:
     mov     w8, #SYS_SERVER_RESTART_NUMBER
     svc     #0
     ret
+
+    .globl sc_DriverPassState
+sc_DriverPassState:
+    mov     w8, #SYS_DRIVER_PASS_STATE_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_DriverTakeState
+sc_DriverTakeState:
+    mov     w8, #SYS_DRIVER_TAKE_STATE_NUMBER
+    svc     #0
+    ret

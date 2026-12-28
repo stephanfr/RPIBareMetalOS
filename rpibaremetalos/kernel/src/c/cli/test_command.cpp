@@ -5011,6 +5011,7 @@ namespace cli::commands
         constexpr uint8_t ECHO_OP_WHO = 9;
         constexpr uint8_t ECHO_OP_EXITS = 10;
         constexpr uint8_t ECHO_OP_HEAP = 11;
+        constexpr uint8_t ECHO_OP_STATE = 12;
 
         constexpr int64_t REPORT_MASK = ~int64_t{0xFF};
         constexpr int64_t CASE_GO = 2;
@@ -5936,6 +5937,25 @@ namespace cli::commands
             return 0;
         }
 
+        //  Each test-echo driver passes on how many swaps came before it, and the failures counted so far.
+
+        uint32_t CheckPassedState(CLISessionContext &context, uint32_t expected_swaps, const char *label)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            uint32_t swaps = 0;
+            uint32_t driver_failures = 0;
+
+            if (!AskEcho(context, ECHO_OP_STATE, swaps, driver_failures, "the state passed on") || (swaps != expected_swaps) || (driver_failures != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: after {} the driver was passed {} swap(s), not {}, and {} failure(s)\n", label, swaps, expected_swaps,
+                                          driver_failures);
+                return 1;
+            }
+
+            return 0;
+        }
+
         //  The test-echo driver swapped while a stream of calls runs: no call may fail, whether the swap succeeds, is called
         //      off, or fails after the old driver has handed over.
 
@@ -5994,8 +6014,12 @@ namespace cli::commands
 
             failures += CheckSwap(context, CASE_19_NEVER_READY, false, true, "a new process that is never ready");
             failures += CheckSwap(context, CASE_19_KEEPS_SERVING, true, false, "a swap to a driver that won't hand over");
+            failures += CheckPassedState(context, SWAPS + 2, "the swaps");
             failures += CheckSwap(context, 0, false, true, "a driver that won't hand over");
             failures += CheckSwap(context, 0, true, false, "a swap after one was called off");
+            failures += CheckPassedState(context, 0, "a swap that passed nothing on");
+            failures += CheckSwap(context, 0, true, false, "a swap after that");
+            failures += CheckPassedState(context, 1, "a swap after that");
 
             const uint32_t called_off_ms = stream.TakeLongest();
             const DriverStatus before_death = GetDriverStatus(DriverId::TEST_ECHO);
@@ -6007,6 +6031,8 @@ namespace cli::commands
                 context << "  FAIL: the driver was not restarted after its successor exited\n";
                 failures++;
             }
+
+            failures += CheckPassedState(context, 0, "a restart");
 
             stream.Stop();
 
