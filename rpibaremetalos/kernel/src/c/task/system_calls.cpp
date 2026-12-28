@@ -412,6 +412,46 @@ namespace syscall
         return result;
     }
 
+    int ChannelNotify(uint32_t handle, uint32_t client)
+    {
+        return NotifyOnChannel(task::TaskImpl::GetTask(), handle, client);
+    }
+
+    //  data is a USER pointer.
+
+    int ChannelMapRings(uint32_t handle, uint64_t *data)
+    {
+        uint64_t mapped = 0;
+        const int result = MapChannelRings(task::TaskImpl::GetTask(), handle, mapped);
+
+        //  The rings stay mapped: asking again gives the same answer.
+
+        if ((result == CHANNEL_SUCCESS) && !task::CopyToUserSpaceFromKernelSpace((uint64_t)data, &mapped, sizeof(mapped)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        return result;
+    }
+
+    //  events is a USER pointer, written before the wait, so it can't fail once the events are taken.
+
+    int EventWait(uint64_t timeout_microseconds, uint64_t *events)
+    {
+        uint64_t taken = 0;
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)events, &taken, sizeof(taken)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        const int result = WaitForEvents(task::TaskImpl::GetTask(), timeout_microseconds, taken);
+
+        task::CopyToUserSpaceFromKernelSpace((uint64_t)events, &taken, sizeof(taken));
+
+        return result;
+    }
+
     int ServerRestart(uint32_t handle)
     {
         return RestartHungServer(task::TaskImpl::GetTask(), handle);
@@ -527,6 +567,9 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
     {(void *)syscall::DriverPassState, SystemCallCallers::ANY},
     {(void *)syscall::DriverTakeState, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelNotify, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
+    {(void *)syscall::EventWait, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

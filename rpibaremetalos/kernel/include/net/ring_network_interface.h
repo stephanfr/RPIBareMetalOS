@@ -76,6 +76,7 @@ private:
     bool link_up_ = false;
     uint32_t link_ups_ = 0;
     bool broken_ = false;       //  from a protocol error until the driver's process is released
+    bool holds_rings_ = true;   //  until a client attaches to them, then not before the driver is next released
     minstd::optional<uint32_t> mtu_;
     minimaltcpip::mac_address ip_address_;
     uint32_t protocol_errors_ = 0;

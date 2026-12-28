@@ -215,7 +215,7 @@ network_interface::receive_result RingNetworkInterface::receive()
             return minstd::unexpected(receive_result_code::DRIVER_FAILED);
         }
 
-        if (ring_.ReceiveWaiting() == 0)
+        if (!holds_rings_ || (ring_.ReceiveWaiting() == 0))
         {
             return minstd::unexpected(receive_result_code::EMPTY);
         }
@@ -240,7 +240,7 @@ network_interface::receive_result RingNetworkInterface::receive()
             return minstd::unexpected(receive_result_code::DRIVER_FAILED);
         }
 
-        result = ring_.Receive(*frame);
+        result = holds_rings_ ? ring_.Receive(*frame) : PacketRing::Result::EMPTY;
 
         if (result == PacketRing::Result::SUCCESS)
         {
@@ -387,8 +387,14 @@ void RingNetworkInterface::Posted(const uint8_t *message, size_t length)
 
             if ((post.link_up <= 1) && (post.mtu >= MIN_MTU) && (post.mtu <= PACKET_RING_MAX_FRAME - ethernet_header::SIZE))
             {
-                link_ups_ += ((post.link_up == 1) && !link_up_) ? 1 : 0;
-                link_up_ = (post.link_up == 1);
+                //  A driver says its link is down before it gives the rings to a client.
+
+                holds_rings_ = holds_rings_ && ((post.link_up == 1) || !RingsTaken(channel_));
+
+                const bool up = (post.link_up == 1) && holds_rings_;
+
+                link_ups_ += (up && !link_up_) ? 1 : 0;
+                link_up_ = up;
                 mtu_ = post.mtu;
                 ip_address_ = mac_address(post.mac);
             }
@@ -416,7 +422,13 @@ void RingNetworkInterface::Released()
     {
         Guard guard(lock_);
 
-        ring_.Reset();
+        holds_rings_ = !RingsTaken(channel_);
+
+        if (holds_rings_)
+        {
+            ring_.Reset();
+        }
+
         link_up_ = false;
         broken_ = false;
     }

@@ -9,6 +9,7 @@
 #include "heaps.h"
 #include "single_block_memory_heap"
 #include "task/basic_channel.h"
+#include "task/basic_event_set.h"
 
 #include <string.h>
 
@@ -1618,5 +1619,168 @@ namespace
         CHECK_EQUAL(CHANNEL_SUCCESS, channel->CallAs<ExitingDriverMemory>(client, call, 0));
         CHECK_EQUAL(2, received);
         CHECK_EQUAL(OTHER_DRIVER, channel->Server());
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(ChannelEventTests)
+    {};
+#pragma GCC diagnostic pop
+
+    //  What a client was told.
+
+    class CountingSink final : public task::ChannelEventSink
+    {
+    public:
+        void Raise(uint64_t events) override
+        {
+            count_++;
+            events_ |= events;
+        }
+
+        uint32_t count_ = 0;
+        uint64_t events_ = 0;
+    };
+
+    constexpr uint64_t EVENT = 0x10;
+
+    TEST(ChannelEventTests, TheDriverNotifiesOnlyTheClientItNames)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        CountingSink sinks[3];
+        Connection clients[3];
+
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            clients[i] = make_dynamic_unique<task::ChannelConnection>(CLIENT + i, sinks[i], EVENT << i);
+            channel->Connect(*clients[i]);
+        }
+
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            CHECK_TRUE(channel->NotifyClient(CLIENT + i));
+            CHECK_EQUAL(1U, sinks[i].count_);
+            CHECK_TRUE(sinks[i].events_ == (EVENT << i));
+        }
+
+        CHECK_FALSE(channel->NotifyClient(CLIENT + 3));
+
+        //  From the middle, the end and the front of the list.
+
+        const uint32_t order[] = {1, 0, 2};
+
+        for (uint32_t i : order)
+        {
+            channel->Disconnect(minstd::move(clients[i]));
+            CHECK_FALSE(channel->NotifyClient(CLIENT + i));
+        }
+
+        CHECK_EQUAL(3U, sinks[0].count_ + sinks[1].count_ + sinks[2].count_);
+    }
+
+    TEST(ChannelEventTests, ClientsHearOfEachDriversExitAndItsSuccessorsFirstReceive)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        CountingSink sink;
+        Connection client = make_dynamic_unique<task::ChannelConnection>(CLIENT, sink, EVENT);
+
+        channel->Connect(*client);
+        channel->Connect(*client);
+        channel->BeginServing();
+        CHECK_EQUAL(1U, sink.count_);
+
+        channel->BeginServing();
+        CHECK_EQUAL(1U, sink.count_);
+
+        channel->Unbind(OTHER_DRIVER);
+        CHECK_EQUAL(1U, sink.count_);
+
+        channel->Unbind(DRIVER);
+        CHECK_EQUAL(2U, sink.count_);
+
+        CHECK_TRUE(channel->Bind(OTHER_DRIVER));
+        CHECK_EQUAL(2U, sink.count_);
+        channel->BeginServing();
+        CHECK_EQUAL(3U, sink.count_);
+
+        //  A swap.
+
+        channel->CloseAdmission(FakeWaitPolicy::now_ticks_ + 1000);
+        CHECK_TRUE(channel->Rebind(OTHER_DRIVER, DRIVER));
+        channel->Unbind(OTHER_DRIVER);
+        CHECK_EQUAL(3U, sink.count_);
+        channel->BeginServing();
+        CHECK_EQUAL(4U, sink.count_);
+
+        channel->Disconnect(minstd::move(client));
+        channel->Unbind(DRIVER);
+        CHECK_EQUAL(4U, sink.count_);
+    }
+
+    TEST(ChannelEventTests, AClientLeavesTheListWithNoDriverToTell)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        CountingSink sink;
+        Connection client = make_dynamic_unique<task::ChannelConnection>(CLIENT, sink, EVENT);
+
+        channel->Connect(*client);
+        channel->Unbind(DRIVER);
+        channel->Disconnect(minstd::move(client));
+
+        CHECK_TRUE(channel->Bind(DRIVER));
+        channel->BeginServing();
+        CHECK_EQUAL(1U, sink.count_);
+        CHECK_FALSE(channel->NotifyClient(CLIENT));
+    }
+
+    using EventSet = task::BasicEventSet<FakeWaitPolicy>;
+
+    EventSet *events = nullptr;
+
+    TEST(ChannelEventTests, EventsMergeUntilAWaitTakesThemAll)
+    {
+        Channel under_test;
+        Reset(under_test);
+
+        EventSet set;
+        uint64_t taken = 0;
+
+        set.Raise(1);
+        set.Raise(4);
+        set.Raise(1);
+        CHECK_EQUAL(CHANNEL_SUCCESS, set.Wait(0, taken));
+        CHECK_TRUE(taken == 5);
+        CHECK_EQUAL(0U, a.blocks_);
+        CHECK_TRUE(set.Take() == 0);
+
+        set.Raise(2);
+        CHECK_TRUE(set.Take() == 2);
+        CHECK_EQUAL(CHANNEL_TIMED_OUT, set.Wait(FakeWaitPolicy::now_ticks_ + 100, taken));
+        CHECK_TRUE(taken == 0);
+    }
+
+    TEST(ChannelEventTests, AnEventOrAKillEndsAWait)
+    {
+        Channel under_test;
+        Reset(under_test);
+
+        EventSet set;
+        uint64_t taken = 0;
+
+        events = &set;
+        a.on_block_ = [](FakeTask &) { events->Raise(8); };
+        CHECK_EQUAL(CHANNEL_SUCCESS, set.Wait(0, taken));
+        CHECK_TRUE(taken == 8);
+        CHECK_EQUAL(1U, a.blocks_);
+
+        a.on_block_ = Kill;
+        CHECK_EQUAL(CHANNEL_INTERRUPTED, set.Wait(0, taken));
+        CHECK_TRUE(taken == 0);
     }
 }

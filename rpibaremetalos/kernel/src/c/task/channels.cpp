@@ -52,6 +52,13 @@ namespace
     task::ChannelListener *listeners[static_cast<uint32_t>(ChannelId::COUNT)] = {};
     uint64_t channel_memory[static_cast<uint32_t>(ChannelId::COUNT)];       //  physical; 0 if it has none
 
+    //  The client that has a channel's packet rings mapped, or 0.
+
+    minstd::atomic<uint32_t> ring_clients[static_cast<uint32_t>(ChannelId::COUNT)];
+
+    static_assert((PACKET_RING_INDICES_OFFSET % CHANNEL_CONTROL_SIZE) == 0, "the rings start on a page, so that a client gets nothing else");
+    static_assert(static_cast<uint32_t>(ChannelId::COUNT) <= 64, "an event bit per channel");
+
     //  What the process serving each channel may call.  The lock is held across the check for a cycle and the Bind().
 
     task::KernelWaitPolicy::Lock graph_lock;
@@ -152,6 +159,24 @@ namespace
     uint64_t ChannelWindow(ChannelId id)
     {
         return USER_CHANNEL_BASE + (static_cast<uint64_t>(id) * USER_CHANNEL_SLOT);
+    }
+
+    //  Of a ring client's mapping, in its own window for the channel: it can't serve what it calls.
+
+    uint64_t RingsWindow(ChannelId id)
+    {
+        return ChannelWindow(id) + CHANNEL_DATA_OFFSET + PACKET_RING_INDICES_OFFSET;
+    }
+
+    constexpr size_t RINGS_SIZE = PACKET_RING_DATA_SIZE - PACKET_RING_INDICES_OFFSET;
+
+    //  Once 'process_id' has them mapped no more.
+
+    void ReleaseRings(uint32_t id, uint32_t process_id)
+    {
+        uint32_t expected = process_id;
+
+        ring_clients[id].compare_exchange_strong(expected, 0, minstd::memory_order_acq_rel);
     }
 
     //  'action' on the id of each channel in 'capabilities', until one returns false.
@@ -348,12 +373,14 @@ int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, u
 
     if (!connection)
     {
-        connection = make_dynamic_unique<task::ChannelConnection>(task.ProcessId());
+        connection = make_dynamic_unique<task::ChannelConnection>(task.ProcessId(), task.Events(), CHANNEL_EVENT_BIT(static_cast<uint32_t>(id)));
 
         if (!connection)
         {
             return CHANNEL_NO_MEMORY;
         }
+
+        channels[static_cast<uint32_t>(id)].Connect(*connection);
     }
 
     handle = static_cast<uint32_t>(id);
@@ -375,6 +402,125 @@ int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call
     connection.SetServerHung((result == CHANNEL_TIMED_OUT) && (timeout_microseconds >= CHANNEL_HUNG_US));
 
     return result;
+}
+
+void task::ProcessEvents::Raise(uint64_t events)
+{
+    events_.Raise(events);
+
+    for (task::Channel &channel : channels)
+    {
+        if ((process_id_ != 0) && (channel.Server() == process_id_))
+        {
+            channel.Signal();
+        }
+    }
+}
+
+int task::ProcessEvents::Wait(uint64_t deadline_ticks, uint64_t &events)
+{
+    return events_.Wait(deadline_ticks, events);
+}
+
+uint64_t task::ProcessEvents::Take()
+{
+    return events_.Take();
+}
+
+int NotifyOnChannel(task::TaskImpl &task, uint32_t handle, uint32_t client)
+{
+    if (client != CHANNEL_SERVER)
+    {
+        task::Channel *served = ServedChannel(task, handle);
+
+        if (served == nullptr)
+        {
+            return CHANNEL_INVALID_HANDLE;
+        }
+
+        return served->NotifyClient(client) ? CHANNEL_SUCCESS : CHANNEL_NO_CLIENT;
+    }
+
+    if ((handle >= static_cast<uint32_t>(ChannelId::COUNT)) || !task.ConnectedChannels()[handle])
+    {
+        return CHANNEL_INVALID_HANDLE;
+    }
+
+    if (!HasPacketRings(static_cast<ChannelId>(handle)))
+    {
+        return CHANNEL_NOT_PERMITTED;
+    }
+
+    if (channels[handle].Server() == 0)
+    {
+        return CHANNEL_NO_SERVER;
+    }
+
+    channels[handle].Signal();
+
+    return CHANNEL_SUCCESS;
+}
+
+int MapChannelRings(task::TaskImpl &task, uint32_t handle, uint64_t &data)
+{
+    if ((handle >= static_cast<uint32_t>(ChannelId::COUNT)) || !task.ConnectedChannels()[handle])
+    {
+        return CHANNEL_INVALID_HANDLE;
+    }
+
+    const ChannelId id = static_cast<ChannelId>(handle);
+
+    if (!HasPacketRings(id))
+    {
+        return CHANNEL_NOT_PERMITTED;
+    }
+
+    if (channel_memory[handle] == 0)
+    {
+        return CHANNEL_NO_MEMORY;
+    }
+
+    uint32_t holder = 0;
+
+    if (!ring_clients[handle].compare_exchange_strong(holder, task.ProcessId(), minstd::memory_order_acq_rel))
+    {
+        if (holder != task.ProcessId())
+        {
+            return CHANNEL_BUSY;
+        }
+    }
+    else
+    {
+        AddressSpace *space = task.UserAddressSpace();
+
+        if ((space == nullptr) ||
+            !space->MapPages(RingsWindow(id), channel_memory[handle] + CHANNEL_DATA_OFFSET + PACKET_RING_INDICES_OFFSET, RINGS_SIZE,
+                             Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, MemoryAttribute::NORMAL))
+        {
+            ReleaseRings(handle, task.ProcessId());
+            return CHANNEL_NO_MEMORY;
+        }
+    }
+
+    data = ChannelWindow(id) + CHANNEL_DATA_OFFSET;
+
+    return CHANNEL_SUCCESS;
+}
+
+bool RingsTaken(ChannelId id)
+{
+    return ring_clients[static_cast<uint32_t>(id)].load(minstd::memory_order_acquire) != 0;
+}
+
+int WaitForEvents(task::TaskImpl &task, uint64_t timeout_microseconds, uint64_t &events)
+{
+    if (timeout_microseconds == EVENT_NO_WAIT)
+    {
+        events = task.Events().Take();
+        return (events != 0) ? CHANNEL_SUCCESS : CHANNEL_TIMED_OUT;
+    }
+
+    return task.Events().Wait(DeadlineTicks(timeout_microseconds), events);
 }
 
 int RestartHungServer(task::TaskImpl &task, uint32_t handle)
@@ -497,7 +643,12 @@ bool PrepareChannels(task::TaskImpl &task)
                                                 {
                                                     const ChannelId channel = static_cast<ChannelId>(id);
                                                     return space->PrepareTables(ChannelWindow(channel), MemorySize(channel));
-                                                });
+                                                }) &&
+           ForEachChannel(task.GrantedChannels().calls_, [space](uint32_t id)
+                          {
+                              const ChannelId channel = static_cast<ChannelId>(id);
+                              return !HasPacketRings(channel) || space->PrepareTables(RingsWindow(channel), RINGS_SIZE);
+                          });
 }
 
 int AwaitIdleChannels(task::TaskImpl &task)
@@ -520,6 +671,17 @@ void SurrenderChannels(task::TaskImpl &task)
                        if (ServedChannel(task, id) != nullptr)
                        {
                            task.UserAddressSpace()->UnmapPages(ChannelWindow(static_cast<ChannelId>(id)), MemorySize(static_cast<ChannelId>(id)));
+                       }
+
+                       return true;
+                   });
+
+    ForEachChannel(task.GrantedChannels().calls_, [&task](uint32_t id)
+                   {
+                       if (ring_clients[id].load(minstd::memory_order_acquire) == task.ProcessId())
+                       {
+                           task.UserAddressSpace()->UnmapPages(RingsWindow(static_cast<ChannelId>(id)), RINGS_SIZE);
+                           ReleaseRings(id, task.ProcessId());
                        }
 
                        return true;
@@ -555,6 +717,7 @@ void ReleaseChannels(task::TaskImpl &task)
         const bool served = (process_id != 0) && (channels[id].Server() == process_id);
 
         UnbindServer(static_cast<ChannelId>(id), process_id);
+        ReleaseRings(id, process_id);
         channels[id].Disconnect(minstd::move(task.ConnectedChannels()[id]));
 
         if (served && (listeners[id] != nullptr))

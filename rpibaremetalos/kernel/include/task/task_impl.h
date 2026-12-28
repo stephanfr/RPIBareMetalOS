@@ -459,6 +459,7 @@ namespace task
         minstd::byte_view kept_driver_file_;                    //  what a driver loads from; empty: binary_path_
         KeptDriverFilePointer read_driver_file_;                //  the taker's once driver_file_offered_ is set
         minstd::atomic<bool> driver_file_offered_{false};
+        ProcessEvents events_{user_visible_id_};
         ChannelConnections channel_connections_;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
@@ -494,6 +495,8 @@ namespace task
         //  Used only by the task's own system calls, and by the reaper once it can make no more.
 
         ChannelConnections &ConnectedChannels() { return channel_connections_; }
+
+        ProcessEvents &Events() { return events_; }
 
         bool KillRequested() const { return kill_requested_.load(minstd::memory_order_seq_cst); }
 

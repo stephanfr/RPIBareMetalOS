@@ -12,8 +12,13 @@
 #include "heaps.h"
 #include "net/network.h"
 #include "net/ring_network_interface.h"
+#include "platform/address_space_layout.h"
 #include "services/driver_manager.h"
+#include "services/stats_db/system_stats.h"
+#include "services/stats_db/user_statistics.h"
 #include "task/channels.h"
+#include "task/task_impl.h"
+#include "task/task_manager_impl.h"
 #include "task/tasks.h"
 #include "uapi/packet_ring.h"
 
@@ -54,6 +59,7 @@ namespace cli::commands
         constexpr uint32_t GENERATED_FRAMES = 10000;
         constexpr uint32_t IN_FLIGHT = PACKET_RING_SLOTS - 8; //  so an echo always finds room in the receive ring
         constexpr uint32_t ETHERNET_HEADER = 14;
+        constexpr uint32_t SERVED_CALLS = 200;
 
         const mac_address PEER(0x02, 0x54, 0x4E, 0x00, 0x00, 0x02);
         const mac_address NIC(0x02, 0x54, 0x4E, 0x00, 0x00, 0x01);
@@ -1937,6 +1943,256 @@ namespace cli::commands
                                               Count(Counter::ARP_REQUESTS_SENT) - arp_requests);
         }
 
+        //  hello.bin case 26 takes the rings from the kernel: a process that echoes frames through them.
+
+        class RingClient
+        {
+        public:
+            static constexpr unsigned long SERVES = 0x1;
+            static constexpr unsigned long EXPECT_BUSY = 0x2;
+
+            RingClient(Session &session, unsigned long flags, const ChannelGrants &channels)
+                : session_(session)
+            {
+                minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
+
+                auto forked = session.context.task_manager_.ForkServiceTask(binary, CASE | (flags << 8), task::TaskDefinition{"ring client"},
+                                                                            NO_DEVICE_CAPABILITIES, channels);
+
+                if (!session.Check(forked.Successful(), "the ring client could not be started"))
+                {
+                    return;
+                }
+
+                task_id_ = forked.Value();
+
+                auto task = session.context.task_manager_.FindTask(task_id_);
+
+                process_id_ = task.has_value() ? static_cast<task::TaskImpl &>(*task).ProcessId() : 0;
+            }
+
+            uint32_t ProcessId() const
+            {
+                return process_id_;
+            }
+
+            //  How many of its checks failed, or -1 if it never reported.
+
+            int64_t AwaitReport() const
+            {
+                for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+                {
+                    const int64_t value = Read("gauge");
+
+                    if ((value & ~int64_t{0xFF}) == REPORT)
+                    {
+                        return value - REPORT;
+                    }
+
+                    PhysicalTimer::Wait(milliseconds(POLL_MS));
+                }
+
+                return -1;
+            }
+
+            //  A statistic of its own, or -1.
+
+            int64_t Read(const char *name) const
+            {
+                const auto found = system_stats::FindUserStatistic(system_stats::GetSystemStatisticsDB(), process_id_, "hello", name);
+
+                if (!found.Successful())
+                {
+                    return -1;
+                }
+
+                system_stats::UserStatisticHandle handle = *found;
+                const auto value = handle.Get();
+
+                return value.Successful() ? *value : -1;
+            }
+
+            bool Echoes() const
+            {
+                const int64_t before = Read("counter");
+
+                //  Two rounds: the one under way may have been all but done.
+
+                for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+                {
+                    if (Read("counter") >= before + 2 * ROUND)
+                    {
+                        return true;
+                    }
+
+                    PhysicalTimer::Wait(milliseconds(POLL_MS));
+                }
+
+                return false;
+            }
+
+            bool MapsOnlyTheRings() const
+            {
+                auto task = session_.context.task_manager_.FindTask(task_id_);
+
+                if (!task.has_value())
+                {
+                    return false;
+                }
+
+                const uint64_t window = USER_CHANNEL_BASE + static_cast<uint64_t>(ChannelId::TEST_NIC) * USER_CHANNEL_SLOT;
+                const AddressSpace *space = static_cast<task::TaskImpl &>(*task).UserAddressSpace();
+
+                return (space != nullptr) && !space->IsMapped(window) && !space->IsMapped(window + CHANNEL_DATA_OFFSET) &&
+                       !space->IsMapped(window + CHANNEL_DATA_OFFSET + PACKET_RING_INDICES_OFFSET - 1) &&
+                       space->IsMapped(window + CHANNEL_DATA_OFFSET + PACKET_RING_INDICES_OFFSET) &&
+                       space->IsMapped(window + CHANNEL_DATA_OFFSET + PACKET_RING_DATA_SIZE - 1);
+            }
+
+            //  Its last report, after which it exits.
+
+            void Stop(const char *what) const
+            {
+                Set(STOP);
+                session_.Check(AwaitReport() == 0, what);
+                Set(GO);
+
+                auto task = session_.context.task_manager_.FindTask(task_id_);
+
+                if (task.has_value())
+                {
+                    task->Join();
+                }
+            }
+
+        private:
+            static constexpr unsigned long CASE = 26;
+            static constexpr int64_t REPORT = 0x2600;
+            static constexpr int64_t STOP = 3;
+            static constexpr int64_t GO = 2;
+            static constexpr int64_t ROUND = 200;
+
+            Session &session_;
+            UUID task_id_;
+            uint32_t process_id_ = 0;
+
+            void Set(int64_t value) const
+            {
+                auto found = system_stats::FindUserStatistic(system_stats::GetSystemStatisticsDB(), process_id_, "hello", "gauge");
+
+                if (found.Successful())
+                {
+                    found->Visit([value](const system_stats::UserStatistic &statistic) { statistic.SetValue(value); });
+                }
+            }
+        };
+
+        //  An exited client has the rings until it is released.
+
+        bool AwaitFreeRings()
+        {
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && RingsTaken(ChannelId::TEST_NIC); poll++)
+            {
+                PhysicalTimer::Wait(milliseconds(POLL_MS));
+            }
+
+            return !RingsTaken(ChannelId::TEST_NIC);
+        }
+
+        //  A program that serves a channel and has a NIC's rings, as a network service does.
+
+        void CheckServingRingClient(Session &session)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t failures = session.failures;
+            const RingClient client(session, RingClient::SERVES,
+                                    {.serves_ = CapabilityFor(ChannelId::TEST_ECHO), .calls_ = CapabilityFor(ChannelId::TEST_NIC)});
+            uint32_t answered = 0;
+
+            session.Check(client.AwaitReport() == 0, "the serving ring client's first checks failed");
+
+            for (uint32_t i = 0; i < SERVED_CALLS; i++)
+            {
+                const uint8_t request = static_cast<uint8_t>(i);
+                uint8_t reply = 0;
+                size_t length = 0;
+
+                const int result = GetChannel(ChannelId::TEST_ECHO).Call(&request, sizeof(request), &reply, sizeof(reply), length, CALL_TIMEOUT);
+
+                answered += ((result == CHANNEL_SUCCESS) && (length == 1) && (reply == static_cast<uint8_t>(request + 1))) ? 1 : 0;
+            }
+
+            session.Check(answered == SERVED_CALLS, "the serving ring client left calls unanswered");
+            session.Check(client.Echoes(), "the serving ring client's echoes stopped");
+            client.Stop("the serving ring client failed");
+            session.Check(AwaitFreeRings(), "the serving ring client kept the rings after it exited");
+
+            if (session.failures == failures)
+            {
+                session.context << minstd::format(buffer, "  ring client that serves a channel: {} calls answered between its frames\n", answered);
+            }
+        }
+
+        //  The client keeps its frames through a swap, and attaches to a new driver after a kill.
+
+        void CheckRingClient(Session &session)
+        {
+            constexpr uint64_t SWAP_WAIT_MS = 10000;
+            const ChannelGrants calls = {.calls_ = CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::TEST_ECHO)};
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t failures = session.failures;
+            const RingClient client(session, 0, calls);
+
+            if (!session.Check(client.AwaitReport() == 0, "the ring client's first checks failed"))
+            {
+                client.Stop("the ring client failed");
+                return;
+            }
+
+            session.Check(!session.nic.link_up(), "the kernel's side kept its link once a client had the rings");
+            session.Check(client.MapsOnlyTheRings(), "the ring client has more of the channel mapped than its rings, or less");
+            session.Check(client.Echoes(), "the ring client's echoes stopped");
+
+            RingClient(session, RingClient::EXPECT_BUSY, calls).Stop("a second client was not kept from the rings");
+
+            const DriverStatus before = GetDriverStatus(DriverId::TEST_NIC);
+            const uint64_t deadline = NowMs() + SWAP_WAIT_MS;
+            DriverStatus after = before;
+
+            session.Check(SwapDriver(DriverId::TEST_NIC), "the swap was refused");
+
+            while ((after.swaps + after.failed_swaps == before.swaps + before.failed_swaps) && (NowMs() < deadline))
+            {
+                PhysicalTimer::Wait(milliseconds(POLL_MS));
+                after = GetDriverStatus(DriverId::TEST_NIC);
+            }
+
+            session.Check((after.swaps == before.swaps + 1) && client.Echoes() && (client.Read("public") == 1), "the ring client lost its driver in a swap");
+
+            RestartDriver(DriverId::TEST_NIC);
+
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && (client.Read("public") == 1); poll++)
+            {
+                PhysicalTimer::Wait(milliseconds(POLL_MS));
+            }
+
+            session.Check((client.Read("public") == 2) && client.Echoes(), "the ring client didn't attach to the new driver");
+
+            const int64_t echoed = client.Read("counter");
+
+            client.Stop("the ring client failed");
+            session.Check(AwaitFreeRings(), "the ring client kept the rings after it exited");
+            session.Check(GetDriverStatus(DriverId::TEST_NIC).starts == after.starts + 1, "the driver was restarted for more than the kill");
+
+            if (session.failures == failures)
+            {
+                session.context << minstd::format(buffer, "  ring client: {} frames echoed, through a swap and a kill\n", echoed);
+            }
+
+            CheckServingRingClient(session);
+        }
+
         void CheckLinkPosts(Session &session)
         {
             TestNicReply reply = {};
@@ -1995,6 +2251,7 @@ namespace cli::commands
             CheckStack(session);
             CheckAddressing(session);
             CheckIpv6(session);
+            CheckRingClient(session);
         }
 
         StopDriver(DriverId::TEST_NIC);

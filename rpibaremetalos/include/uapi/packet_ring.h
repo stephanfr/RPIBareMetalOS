@@ -23,7 +23,22 @@
 //
 //  The kernel treats everything the driver writes as untrusted: an index more than PACKET_RING_SLOTS from its partner,
 //      or a slot length over PACKET_RING_MAX_FRAME, is a protocol error, and the kernel restarts the driver.  When the
-//      driver's process is released, the kernel resets all four indices to 0 before its successor starts.
+//      driver's process is released, the kernel resets all four indices to 0 before its successor starts, unless a client
+//      has the rings mapped.
+//
+//  A process can take the kernel's place: a client that maps the rings (sc_ChannelMapRings), then attaches.  It calls the
+//      driver with a PacketRingAttachRequest and a token of its choosing, not 0.  The driver posts to the kernel that its link
+//      is down, on which the kernel leaves the rings alone.  Only then does it empty them, set all four indices to 0 and
+//      show the token in the PacketRingStatus, and it replies last.  The client touches the rings only once it has the
+//      reply, so neither side can act on a position from before.  From then on:
+//
+//      - the driver keeps the PacketRingStatus current, and calls sc_ChannelNotify(channel, client) where it would post;
+//      - the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) when it has filled a transmit slot.
+//
+//  A new driver doesn't know the client, unless it took over in a swap: it shows token 0 before its first receive, of
+//      which the kernel tells the client, and leaves the rings alone.  So a client looks at the token at each event,
+//      and attaches again when it isn't its own.  A driver has one client at a time, and may refuse another until that one
+//      exits.  Each side checks what the other writes, as neither trusts it.
 //
 //  Posts (sc_ChannelPost) begin with a uint32_t kind.  The driver posts PACKET_RING_POST_STATUS when it opens the
 //      channel and whenever its link changes.
@@ -40,6 +55,8 @@
 #define PACKET_RING_RX_HEAD_OFFSET      (PACKET_RING_INDICES_OFFSET + 0x80)     /* the driver's */
 #define PACKET_RING_RX_TAIL_OFFSET      (PACKET_RING_INDICES_OFFSET + 0xC0)     /* the kernel's */
 
+#define PACKET_RING_STATUS_OFFSET       (PACKET_RING_INDICES_OFFSET + 0x100)    /* the driver's: a PacketRingStatus */
+
 #define PACKET_RING_SLOTS               32          /* a power of two, so a count's slot survives the count wrapping */
 #define PACKET_RING_SLOT_SIZE           0x800
 #define PACKET_RING_FRAME_OFFSET        2           /* the frame, after the slot's uint16_t length */
@@ -54,6 +71,32 @@
 
 #define PACKET_RING_POST_STATUS         1
 #define PACKET_RING_POST_RECEIVED       2
+
+#define PACKET_RING_REQUEST_ATTACH      0x52494E47  /* "RING": apart from any driver's own requests */
+
+typedef struct PacketRingAttachRequest
+{
+    uint32_t kind;                                  //  PACKET_RING_REQUEST_ATTACH
+    uint32_t token;
+} PacketRingAttachRequest;
+
+typedef struct PacketRingAttachReply
+{
+    int32_t result;                                 //  0, or -1 if another client is attached, or for token 0
+} PacketRingAttachReply;
+
+//  The driver makes 'sequence' odd, writes the rest, then makes it even again.  A reader starts over if it was odd or has
+//      changed.
+
+typedef struct PacketRingStatus
+{
+    uint32_t sequence;
+    uint32_t token;                                 //  0: nobody is attached
+    uint32_t link_up;                               //  0 or 1
+    uint32_t mtu;
+    uint8_t mac[PACKET_RING_MAC_LENGTH];
+    uint8_t reserved[2];
+} PacketRingStatus;
 
 typedef struct PacketRingStatusPost
 {

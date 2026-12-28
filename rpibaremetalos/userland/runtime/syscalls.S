@@ -163,3 +163,21 @@ sc_DriverTakeState:
     mov     w8, #SYS_DRIVER_TAKE_STATE_NUMBER
     svc     #0
     ret
+
+    .globl sc_ChannelNotify
+sc_ChannelNotify:
+    mov     w8, #SYS_CHANNEL_NOTIFY_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelMapRings
+sc_ChannelMapRings:
+    mov     w8, #SYS_CHANNEL_MAP_RINGS_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_EventWait
+sc_EventWait:
+    mov     w8, #SYS_EVENT_WAIT_NUMBER
+    svc     #0
+    ret

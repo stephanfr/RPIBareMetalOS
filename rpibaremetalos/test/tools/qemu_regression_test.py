@@ -347,7 +347,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 4 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 5 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -377,7 +377,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
               "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',
               "after a restart an open file's handle is stale, and the file opens again",
-              'files stayed open, and no read failed', "a kernel reader's 28672 bytes are the same across a restart")
+              'files stayed open, and no read failed', "a kernel reader's 32768 bytes are the same across a restart")
 
         # The CLI's file commands, which are the service's clients.  They leave nothing behind.
         for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
@@ -405,6 +405,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # lookup, a renewal, a NAK and the release.  Then IPv6, the test NIC its router: link-local and SLAAC addresses,
         # pings both ways, DNS, UDP and TCP, a name's IPv4 address tried once its IPv6 one refused, the peer's own address
         # found taken, and DHCPv6, first for the other configuration and then a lease, its renewal and release.
+        # Last, hello.bin takes the rings from the kernel, first alone and then while it serves a channel.
         output = send_command('test net', timeout=300)
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
@@ -455,7 +456,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               "ipv6 static address: the peer's refused, found taken when checked",
               'dhcpv6: the other configuration asked for, and no address made',
               'dhcpv6: 2001:db8:0:2::15 leased once a router asked, checked before use', 'ping6 over the lease: 3 of 3 replied',
-              'dhcpv6: the lease renewed, its address kept', 'dhcpv6: the lease released when IPv6 stopped', 'ipv6 counts:')
+              'dhcpv6: the lease renewed, its address kept', 'dhcpv6: the lease released when IPv6 stopped', 'ipv6 counts:',
+              'frames echoed, through a swap and a kill', 'ring client that serves a channel: 200 calls answered between its frames')
 
         # net and ping at the CLI, with the test NIC's driver stopped.
         output = send_command('net')
@@ -786,13 +788,14 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
         # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
-        # stop it; three of those restarts were for protocol errors.
+        # stop it; three of those restarts were for protocol errors.  Its ring client saw the driver swapped and killed once
+        # more: 2 starts, 1 restart, 2 kills.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 7),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 7 + 2),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4 + 1),
+                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6 + 2), (55, 'net.protocol_errors', 3)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

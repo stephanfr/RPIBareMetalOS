@@ -234,6 +234,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
   ring's posts and `Released()`.
+- **A program can take the kernel's place on a NIC's rings:** `sc_ChannelMapRings()` maps them, and only them, for one client at a
+  time, which then attaches as `packet_ring.h` describes.  A channel has rings if `HasPacketRings()` says so
+  (`channel_registry.h`).  The kernel gets them back when the client is released and the driver starts afresh after that.
+- **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
+  calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
+  that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain

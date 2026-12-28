@@ -50,14 +50,34 @@ namespace task
     template <typename Policy>
     class BasicChannel;
 
+    //  Where a channel tells a client that there is something to look at.  Called under the channel's lock with IRQs off, so
+    //      it may wake tasks but not call that channel.
+
+    class ChannelEventSink
+    {
+    public:
+        virtual void Raise(uint64_t events) = 0;
+
+    protected:
+        ~ChannelEventSink() = default;
+    };
+
     //  A process's right to call one channel.  Its task owns it, and gives it back to the channel when it exits, so
-    //      telling the driver needs no memory then.
+    //      telling the driver needs no memory then.  Once connected (BasicChannel::Connect()) it is told of the channel's
+    //      events through 'sink', which must outlive it.
 
     class ChannelConnection
     {
     public:
         explicit ChannelConnection(uint32_t process_id)
             : process_id_(process_id)
+        {
+        }
+
+        ChannelConnection(uint32_t process_id, ChannelEventSink &sink, uint64_t event)
+            : process_id_(process_id),
+              sink_(&sink),
+              event_(event)
         {
         }
 
@@ -95,9 +115,25 @@ namespace task
         template <typename Policy>
         friend class BasicChannel;
 
+        void RaiseEvent()
+        {
+            if (sink_ != nullptr)
+            {
+                sink_->Raise(event_);
+            }
+        }
+
         const uint32_t process_id_;
+        ChannelEventSink *const sink_ = nullptr;
+        const uint64_t event_ = 0;
         bool server_hung_ = false;
         minstd::unique_ptr<ChannelConnection> next_exited_;
+
+        //  The channel's list of the connected, under its lock.
+
+        bool connected_ = false;
+        ChannelConnection *next_connected_ = nullptr;
+        ChannelConnection *previous_connected_ = nullptr;
     };
 
     //  Callers' requests to the driver process serving the channel, one at a time, and its replies.  Both travel
@@ -116,6 +152,9 @@ namespace task
     //  A process calls with CallAs() and its connection.  Its waits end if it is killed.  Disconnect() tells the driver
     //      that it is gone, after its last request.  A connection outlives the driver, so a restarted driver may be told
     //      of a client it never heard from.
+    //
+    //  A connected client is told, by an event, when its driver exits, when a new one starts to receive, and when the driver
+    //      calls NotifyClient().
     //
     //  To replace the driver without failing a call, CloseAdmission(): the driver finishes the request it has, its receives
     //      return CHANNEL_QUIESCE, and new callers wait, that time not counting against their timeouts.  Rebind() then gives
@@ -240,6 +279,7 @@ namespace task
             {
                 server_.store(server, minstd::memory_order_release);
                 new_server_ = true;
+                announce_server_.store(true, minstd::memory_order_release);
                 return true;
             }
 
@@ -333,6 +373,18 @@ namespace task
 
         bool BeginServing()
         {
+            if (announce_server_.load(minstd::memory_order_acquire))
+            {
+                {
+                    Locked locked(lock_);
+
+                    announce_server_.store(false, minstd::memory_order_relaxed);
+                    NotifyConnected();
+                }
+
+                Policy::PreemptionPoint();
+            }
+
             if (!AdmissionClosed())
             {
                 return false;
@@ -408,6 +460,7 @@ namespace task
 
             server_.store(to, minstd::memory_order_release);
             new_server_ = true;
+            announce_server_.store(true, minstd::memory_order_release);
 
             return true;
         }
@@ -431,6 +484,7 @@ namespace task
                 event_.store(false, minstd::memory_order_relaxed);
 
                 exited_clients = TakeExitedClients();
+                NotifyConnected();
 
                 switch (GetState())
                 {
@@ -452,6 +506,53 @@ namespace task
             claim_queue_.WakeAll();
         }
 
+        //  From now on 'client' is told of the channel's events, until Disconnect().
+
+        void Connect(ChannelConnection &client)
+        {
+            Locked locked(lock_);
+
+            if (client.connected_)
+            {
+                return;
+            }
+
+            client.connected_ = true;
+            client.previous_connected_ = nullptr;
+            client.next_connected_ = connected_;
+
+            if (connected_ != nullptr)
+            {
+                connected_->previous_connected_ = &client;
+            }
+
+            connected_ = &client;
+        }
+
+        //  An event for one client, from the driver.  False if no such process is connected.
+
+        bool NotifyClient(uint32_t process_id)
+        {
+            bool found = false;
+
+            {
+                Locked locked(lock_);
+
+                for (ChannelConnection *client = connected_; !found && (client != nullptr); client = client->next_connected_)
+                {
+                    if (client->process_id_ == process_id)
+                    {
+                        client->RaiseEvent();
+                        found = true;
+                    }
+                }
+            }
+
+            Policy::PreemptionPoint();
+
+            return found;
+        }
+
         //  Once the client can make no more calls.  Its driver, if the channel has one, is told.
 
         void Disconnect(ConnectionPointer client)
@@ -459,7 +560,14 @@ namespace task
             {
                 Locked locked(lock_);
 
-                if (!client || (Server() == NO_SERVER))
+                if (!client)
+                {
+                    return;
+                }
+
+                RemoveConnected(*client);
+
+                if (Server() == NO_SERVER)
                 {
                     return;
                 }
@@ -604,7 +712,10 @@ namespace task
         minstd::atomic<bool> client_exited_{false};         //  exited_clients_ isn't empty; written under lock_
         minstd::atomic<bool> admission_closed_{false};      //  written under lock_
 
+        minstd::atomic<bool> announce_server_{false};       //  its clients have yet to hear of the new driver; written under lock_
+
         ConnectionPointer exited_clients_;                  //  the driver has yet to be told; under lock_
+        ChannelConnection *connected_ = nullptr;            //  under lock_
 
         //  Under lock_.
 
@@ -639,6 +750,42 @@ namespace task
         void SetState(State state)
         {
             state_.store(static_cast<uint32_t>(state), minstd::memory_order_release);
+        }
+
+        //  Under lock_.
+
+        void NotifyConnected()
+        {
+            for (ChannelConnection *client = connected_; client != nullptr; client = client->next_connected_)
+            {
+                client->RaiseEvent();
+            }
+        }
+
+        //  Under lock_.
+
+        void RemoveConnected(ChannelConnection &client)
+        {
+            if (!client.connected_)
+            {
+                return;
+            }
+
+            if (client.previous_connected_ != nullptr)
+            {
+                client.previous_connected_->next_connected_ = client.next_connected_;
+            }
+            else
+            {
+                connected_ = client.next_connected_;
+            }
+
+            if (client.next_connected_ != nullptr)
+            {
+                client.next_connected_->previous_connected_ = client.previous_connected_;
+            }
+
+            client.connected_ = false;
         }
 
         //  Under lock_.

@@ -43,9 +43,13 @@
 //      24 -> checks its start information; the public statistic holds the first bytes of its random numbers.  Reports
 //                0x2400 + its failure count as case 18 does (a service)
 //      25 -> write the start information       -> permission fault (RO)
+//      26 -> takes the test NIC's packet rings from the kernel and echoes frames through them until the gauge is
+//                CASE_26_STOP; payload holds CASE_26_* flags.  Its counter is the frames echoed, its public statistic the
+//                times it attached.  Reports 0x2600 + its failure count when it starts to echo, and again as case 18 does
 
 #include <stdint.h>
 
+#include "packet_ring.h"
 #include "start_information.h"
 #include "system_calls.h"
 #include "user_address_space.h"
@@ -474,6 +478,8 @@ static void ServeEchoChannel(unsigned long flags)
 
     if (flags & CASE_19_CHECKS)
     {
+        failures += Check(sc_ChannelNotify(channel, 0xFFFFFFFE) == CHANNEL_NO_CLIENT, "case 19: FAIL notified a process that isn't a client\n");
+        failures += Check(sc_ChannelNotify(channel, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 19: FAIL signalled itself\n");
         failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over with no swap\n");
         failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
@@ -884,6 +890,353 @@ static int CallEchoChannel(unsigned long flags)
     call.timeout_microseconds = 50000;
     failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a slow call did not time out\n");
     failures += Check((sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED) && EchoWorks(channel), "case 23: FAIL a slow driver could be restarted\n");
+
+    return failures;
+}
+
+//  Case 26.
+
+#define CASE_26_REPORT          0x2600LL
+#define CASE_26_SERVES          0x1             /* serves the test-echo channel too, and waits for both in one receive */
+#define CASE_26_EXPECT_BUSY     0x2             /* forked while another client has the rings */
+#define CASE_26_STOP            3               /* what the kernel sets the gauge to */
+
+#define RING_FRAMES             200             /* in a round */
+#define RING_IN_FLIGHT          24              /* so an echo always finds room */
+#define RING_WAIT_US            100000
+#define RING_ROUND_SECONDS      10
+
+typedef struct RingClient
+{
+    uint32_t nic;
+    uint32_t echo;                              /* the channel it serves, with CASE_26_SERVES */
+    volatile uint8_t *echo_page;
+    uint32_t serves;
+    volatile uint8_t *data;
+    uint32_t token;
+    uint32_t tx_head;
+    uint32_t rx_tail;
+    uint32_t attached;                          /* how many times */
+} RingClient;
+
+static volatile uint32_t *RingIndex(const RingClient *client, uint32_t offset)
+{
+    return (volatile uint32_t *)(client->data + offset);
+}
+
+static uint32_t RingToken(const RingClient *client)
+{
+    volatile PacketRingStatus *status = (volatile PacketRingStatus *)(client->data + PACKET_RING_STATUS_OFFSET);
+
+    for (;;)
+    {
+        const uint32_t before = __atomic_load_n(&status->sequence, __ATOMIC_ACQUIRE);
+        const uint32_t token = status->token;
+
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+
+        if (((before & 1) == 0) && (status->sequence == before))
+        {
+            return token;
+        }
+
+        sc_Yield();
+    }
+}
+
+static int TryAttach(const RingClient *client, uint32_t token, int32_t *result)
+{
+    const PacketRingAttachRequest request = {PACKET_RING_REQUEST_ATTACH, token};
+    PacketRingAttachReply reply = {0};
+    ChannelClientCall call = {.request = &request, .request_length = sizeof(request), .reply = &reply, .reply_capacity = sizeof(reply),
+                              .timeout_microseconds = 2 * CLIENT_TIMEOUT_US};
+    const int called = sc_ChannelCall(client->nic, &call);
+
+    *result = reply.result;
+
+    return called;
+}
+
+//  The driver may be killed while it has the request, so this tries again.
+
+static int AttachRings(RingClient *client)
+{
+    for (int i = 0; i < 5; i++)
+    {
+        int32_t result = -1;
+
+        client->token++;
+
+        if ((TryAttach(client, client->token, &result) == CHANNEL_SUCCESS) && (result == 0))
+        {
+            client->tx_head = 0;
+            client->rx_tail = 0;
+            client->attached++;
+            UserGaugeSet(&hello_public, client->attached);
+            return 1;
+        }
+
+        sc_Sleep(RING_WAIT_US);
+    }
+
+    return 0;
+}
+
+//  Returns the events, or 0 at the timeout.  A request that comes meanwhile is answered.
+
+static uint64_t AwaitRingEvent(const RingClient *client)
+{
+    uint64_t events = 0;
+
+    if (!client->serves)
+    {
+        return (sc_EventWait(RING_WAIT_US, &events) == CHANNEL_SUCCESS) ? events : 0;
+    }
+
+    const int length = sc_ChannelReceive(client->echo, RING_WAIT_US, 0);
+
+    if (length >= 0)
+    {
+        client->echo_page[CHANNEL_REPLY_OFFSET] = (uint8_t)(client->echo_page[CHANNEL_REQUEST_OFFSET] + 1);
+        sc_ChannelReply(client->echo, 1, 0);
+        return CHANNEL_EVENT_BIT(client->nic);
+    }
+
+    return ((length == CHANNEL_EVENT) && (sc_EventWait(EVENT_NO_WAIT, &events) == CHANNEL_SUCCESS)) ? events : 0;
+}
+
+static uint32_t RingFrameLength(uint32_t index)
+{
+    return 60 + (index * 13) % (PACKET_RING_MAX_FRAME - 60 + 1);
+}
+
+static void SendRingFrame(RingClient *client, uint32_t index)
+{
+    volatile uint8_t *slot = client->data + PACKET_RING_TX_OFFSET + (client->tx_head & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
+    volatile uint8_t *frame = slot + PACKET_RING_FRAME_OFFSET;
+    const uint32_t length = RingFrameLength(index);
+
+    *(volatile uint16_t *)slot = (uint16_t)length;
+
+    for (uint32_t i = 0; i < length; i++)
+    {
+        frame[i] = (uint8_t)((index * 7) + i);
+    }
+
+    frame[12] = (uint8_t)(TEST_NIC_ETHERTYPE >> 8);
+    frame[13] = (uint8_t)TEST_NIC_ETHERTYPE;
+
+    client->tx_head++;
+    __atomic_store_n(RingIndex(client, PACKET_RING_TX_HEAD_OFFSET), client->tx_head, __ATOMIC_RELEASE);
+}
+
+//  The echo is the frame with its two addresses swapped.
+
+static int TakeRingFrame(RingClient *client, uint32_t index)
+{
+    const volatile uint8_t *slot = client->data + PACKET_RING_RX_OFFSET + (client->rx_tail & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
+    const volatile uint8_t *frame = slot + PACKET_RING_FRAME_OFFSET;
+    const uint32_t length = RingFrameLength(index);
+    int intact = (*(const volatile uint16_t *)slot == length);
+
+    for (uint32_t i = 0; intact && (i < length); i++)
+    {
+        const uint32_t sent_at = (i < PACKET_RING_MAC_LENGTH) ? (i + PACKET_RING_MAC_LENGTH)
+                                                             : (i < 2 * PACKET_RING_MAC_LENGTH) ? (i - PACKET_RING_MAC_LENGTH) : i;
+
+        intact = (i == 12) || (i == 13) || (frame[i] == (uint8_t)((index * 7) + sent_at));
+    }
+
+    client->rx_tail++;
+    __atomic_store_n(RingIndex(client, PACKET_RING_RX_TAIL_OFFSET), client->rx_tail, __ATOMIC_RELEASE);
+
+    return intact;
+}
+
+//  RING_FRAMES frames out and back, started again if a new driver has to be attached to.  Returns how many checks failed.
+
+static int EchoRound(RingClient *client)
+{
+    const uint64_t deadline = CounterTicks() + (RING_ROUND_SECONDS * CounterFrequency());
+    uint32_t sent = 0;
+    uint32_t echoed = 0;
+    int missed = 0;
+
+    while (echoed < RING_FRAMES)
+    {
+        if (CounterTicks() > deadline)
+        {
+            return Check(0, "case 26: FAIL echoes stopped arriving\n");
+        }
+
+        if (RingToken(client) != client->token)
+        {
+            if (!AttachRings(client))
+            {
+                return Check(0, "case 26: FAIL a new driver could not be attached to\n");
+            }
+
+            sent = 0;
+            echoed = 0;
+        }
+
+        const uint32_t before = sent;
+
+        while ((sent < RING_FRAMES) && (sent - echoed < RING_IN_FLIGHT))
+        {
+            SendRingFrame(client, sent++);
+        }
+
+        if (sent != before)
+        {
+            const int notified = sc_ChannelNotify(client->nic, CHANNEL_SERVER);
+
+            if ((notified != CHANNEL_SUCCESS) && (notified != CHANNEL_NO_SERVER))
+            {
+                return Check(0, "case 26: FAIL the driver could not be signalled\n");
+            }
+        }
+
+        const uint32_t waiting = __atomic_load_n(RingIndex(client, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - client->rx_tail;
+
+        if (waiting == 0)
+        {
+            const uint64_t events = AwaitRingEvent(client);
+
+            if ((events & ~CHANNEL_EVENT_BIT(client->nic)) != 0)
+            {
+                return Check(0, "case 26: FAIL an event for a channel it is no client of\n");
+            }
+
+            //  Once, the frame may have come just as the wait ended.
+
+            missed = ((events == 0) && (__atomic_load_n(RingIndex(client, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) != client->rx_tail)) ? missed + 1 : 0;
+
+            if (missed > 1)
+            {
+                return Check(0, "case 26: FAIL no event came for a frame\n");
+            }
+
+            continue;
+        }
+
+        if (RingToken(client) != client->token)
+        {
+            continue;
+        }
+
+        if (waiting > PACKET_RING_SLOTS)
+        {
+            return Check(0, "case 26: FAIL the receive ring's head was impossible\n");
+        }
+
+        for (uint32_t i = 0; i < waiting; i++)
+        {
+            if (!TakeRingFrame(client, echoed++))
+            {
+                return Check(0, "case 26: FAIL an echo was not the frame sent\n");
+            }
+        }
+    }
+
+    UserCounterIncrement(&hello_counter, RING_FRAMES);
+
+    return 0;
+}
+
+//  Before it is a client of anything.
+
+static int CheckUnconnected(void)
+{
+    uint64_t result = 0;
+    int failures = 0;
+
+    for (uint32_t handle = 0; handle < 32; handle++)
+    {
+        failures += Check(sc_ChannelMapRings(handle, &result) == CHANNEL_INVALID_HANDLE, "case 26: FAIL mapped rings without connecting\n");
+        failures += Check(sc_ChannelNotify(handle, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 26: FAIL signalled a driver without connecting\n");
+        failures += Check(sc_ChannelNotify(handle, ProcessId()) == CHANNEL_INVALID_HANDLE, "case 26: FAIL notified a client without serving\n");
+    }
+
+    failures += Check(sc_EventWait(EVENT_NO_WAIT, &result) == CHANNEL_TIMED_OUT, "case 26: FAIL an event before it was a client\n");
+    failures += Check(sc_EventWait(20000, &result) == CHANNEL_TIMED_OUT, "case 26: FAIL a wait for events did not time out\n");
+    failures += Check(sc_EventWait(EVENT_NO_WAIT, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 26: FAIL a kernel address for the events was not refused\n");
+
+    return failures;
+}
+
+static int UseRings(unsigned long flags)
+{
+    static RingClient client;
+    uint64_t data_size = 0;
+    uint64_t data = 0;
+    uint64_t again = 0;
+    int32_t result = 0;
+    int failures = CheckUnconnected();
+
+    client.serves = (flags & CASE_26_SERVES) != 0;
+    client.token = ProcessId() << 8;
+
+    if (client.serves)
+    {
+        uint64_t page = 0;
+
+        failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &client.echo, &page, &data_size) == CHANNEL_SUCCESS,
+                          "case 26: FAIL the test-echo channel did not open\n");
+        client.echo_page = (volatile uint8_t *)page;
+    }
+    else
+    {
+        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &client.echo, &data_size) == CHANNEL_SUCCESS,
+                          "case 26: FAIL the test-echo channel did not connect\n");
+        failures += Check(sc_ChannelMapRings(client.echo, &data) == CHANNEL_NOT_PERMITTED, "case 26: FAIL mapped rings a channel doesn't have\n");
+        failures += Check(sc_ChannelNotify(client.echo, CHANNEL_SERVER) == CHANNEL_NOT_PERMITTED, "case 26: FAIL signalled a driver without rings\n");
+    }
+
+    if ((failures != 0) || (sc_ChannelConnect(CHANNEL_NAME_TEST_NIC, &client.nic, &data_size) != CHANNEL_SUCCESS))
+    {
+        return failures + Check(0, "case 26: FAIL no test-nic channel\n");
+    }
+
+    if (flags & CASE_26_EXPECT_BUSY)
+    {
+        failures += Check(sc_ChannelMapRings(client.nic, &data) == CHANNEL_BUSY, "case 26: FAIL mapped rings another client has\n");
+        failures += Check((TryAttach(&client, 1, &result) == CHANNEL_SUCCESS) && (result == -1), "case 26: FAIL attached to rings another client has\n");
+        return failures;
+    }
+
+    failures += Check(sc_ChannelNotify(client.nic, ProcessId()) == CHANNEL_INVALID_HANDLE, "case 26: FAIL notified a client as a client\n");
+    failures += Check(sc_ChannelMapRings(client.nic, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 26: FAIL a kernel address for the rings was not refused\n");
+
+    if ((sc_ChannelMapRings(client.nic, &data) != CHANNEL_SUCCESS) || (data < S_USER_CHANNEL_BASE) || (data + data_size > S_USER_CHANNEL_TOP))
+    {
+        return failures + Check(0, "case 26: FAIL the rings could not be mapped\n");
+    }
+
+    failures += Check((sc_ChannelMapRings(client.nic, &again) == CHANNEL_SUCCESS) && (again == data), "case 26: FAIL mapping again gave a different answer\n");
+    client.data = (volatile uint8_t *)data;
+
+    failures += Check((TryAttach(&client, 0, &result) == CHANNEL_SUCCESS) && (result == -1), "case 26: FAIL attached with token 0\n");
+
+    if (!AttachRings(&client))
+    {
+        return failures + Check(0, "case 26: FAIL could not attach\n");
+    }
+
+    const volatile PacketRingStatus *status = (const volatile PacketRingStatus *)(client.data + PACKET_RING_STATUS_OFFSET);
+
+    failures += Check((status->token == client.token) && (status->link_up == 1) && (status->mtu == PACKET_RING_MAX_FRAME - 14) && (status->mac[0] == 0x02),
+                      "case 26: FAIL the driver's status was wrong\n");
+    failures += EchoRound(&client);
+
+    UserGaugeSet(&hello_gauge, CASE_26_REPORT + failures);
+
+    while ((failures == 0) && (UserStatisticGet(&hello_gauge) != CASE_26_STOP))
+    {
+        failures += EchoRound(&client);
+    }
 
     return failures;
 }
@@ -1593,6 +1946,10 @@ int main(const StartInformation *start)
             sc_Write("case 25: NOT KILLED\n");
             break;
         }
+
+        case 26:
+            ReportToTheKernel(CASE_26_REPORT + UseRings(payload));
+            break;
 
         default:
             sc_Write("unknown case\n");

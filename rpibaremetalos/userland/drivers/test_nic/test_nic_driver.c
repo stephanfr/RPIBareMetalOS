@@ -172,6 +172,10 @@ typedef struct TcpPeer
 typedef struct TestNic
 {
     uint32_t channel;
+    uint32_t client;                            /* the process attached to the rings; 0 while the kernel has them */
+    uint32_t token;
+    uint32_t link_up;
+    uint32_t detached;                          /* a client had the rings and is gone: nobody has them */
     uint8_t *page;
     uint8_t *data;
     uint32_t tx_tail;
@@ -442,12 +446,133 @@ static uint8_t *Slot(const TestNic *nic, uint32_t ring_offset, uint32_t count)
     return nic->data + ring_offset + (count & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
 }
 
-static void PostStatus(const TestNic *nic, uint32_t link_up)
+static void PostToKernel(const TestNic *nic, uint32_t link_up)
 {
     PacketRingStatusPost status = {PACKET_RING_POST_STATUS, link_up, PACKET_RING_MAX_FRAME - 14, {0}, {0}};
 
     Copy(status.mac, NIC_MAC, PACKET_RING_MAC_LENGTH);
     sc_ChannelPost(nic->channel, &status, sizeof(status));
+}
+
+static void ShowStatus(const TestNic *nic)
+{
+    volatile PacketRingStatus *status = (volatile PacketRingStatus *)(nic->data + PACKET_RING_STATUS_OFFSET);
+    const uint32_t writing = status->sequence | 1;
+
+    status->sequence = writing;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+
+    status->token = nic->token;
+    status->link_up = nic->link_up;
+    status->mtu = PACKET_RING_MAX_FRAME - 14;
+
+    for (uint32_t i = 0; i < PACKET_RING_MAC_LENGTH; i++)
+    {
+        status->mac[i] = NIC_MAC[i];
+    }
+
+    __atomic_store_n(&status->sequence, writing + 1, __ATOMIC_RELEASE);
+}
+
+static void PostStatus(TestNic *nic, uint32_t link_up)
+{
+    nic->link_up = link_up;
+    ShowStatus(nic);
+
+    if (nic->client != 0)
+    {
+        sc_ChannelNotify(nic->channel, nic->client);
+    }
+    else if (!nic->detached)
+    {
+        PostToKernel(nic, link_up);
+    }
+}
+
+//  The kernel's side is told that the link is down, so it leaves the rings alone.
+
+static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
+{
+    if ((token == 0) || (client == CHANNEL_KERNEL_CLIENT) || ((nic->client != 0) && (nic->client != client)))
+    {
+        return -1;
+    }
+
+    if ((nic->client == 0) && !nic->detached)
+    {
+        PostToKernel(nic, 0);
+    }
+
+    nic->client = client;
+    nic->token = token;
+    nic->detached = 0;
+    nic->tx_tail = 0;
+    nic->rx_head = 0;
+    nic->received_since_post = 0;
+    nic->generate_remaining = 0;
+
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        nic->tcp[i].state = TCP_FREE;
+    }
+
+    __atomic_store_n(Index(nic, PACKET_RING_TX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
+    __atomic_store_n(Index(nic, PACKET_RING_TX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
+    __atomic_store_n(Index(nic, PACKET_RING_RX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
+    __atomic_store_n(Index(nic, PACKET_RING_RX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
+
+    ShowStatus(nic);
+
+    return 0;
+}
+
+//  The rings stay idle until another client attaches: only a driver that starts afresh goes back to the kernel's side.
+
+static void ClientExited(TestNic *nic, uint32_t client)
+{
+    if ((client != 0) && (client == nic->client))
+    {
+        nic->client = 0;
+        nic->token = 0;
+        nic->detached = 1;
+        ShowStatus(nic);
+    }
+}
+
+#define PASSED_LAYOUT       1
+
+typedef struct PassedState
+{
+    uint32_t layout;
+    uint32_t client;
+    uint32_t token;
+    uint32_t link_up;
+    uint32_t detached;
+} PassedState;
+
+static void HandOver(const TestNic *nic)
+{
+    const PassedState state = {PASSED_LAYOUT, nic->client, nic->token, nic->link_up, nic->detached};
+
+    sc_DriverPassState(&state, sizeof(state));
+    sc_DriverHandOver();
+}
+
+//  Without what the old driver passed on, the client finds token 0 and attaches again.
+
+static void TakeState(TestNic *nic)
+{
+    PassedState state = {0};
+    uint64_t length = 0;
+
+    if ((sc_DriverTakeState(&state, sizeof(state), &length) == DRIVER_SUCCESS) && (length == sizeof(state)) && (state.layout == PASSED_LAYOUT) &&
+        ((state.client == 0) == (state.token == 0)) && (state.link_up <= 1))
+    {
+        nic->client = state.client;
+        nic->token = state.token;
+        nic->link_up = state.link_up;
+        nic->detached = state.detached;
+    }
 }
 
 static int ReceiveRingHasRoom(const TestNic *nic)
@@ -2204,6 +2329,11 @@ static void HandleTransmitted(TestNic *nic)
     const uint32_t head = __atomic_load_n(Index(nic, PACKET_RING_TX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
     uint8_t frame[PACKET_RING_MAX_FRAME];
 
+    if (nic->detached || (head - nic->tx_tail > PACKET_RING_SLOTS))
+    {
+        return;
+    }
+
     while (nic->tx_tail != head)
     {
         const uint8_t *slot = Slot(nic, PACKET_RING_TX_OFFSET, nic->tx_tail);
@@ -2368,8 +2498,18 @@ static void BreakRing(TestNic *nic, uint32_t how)
     }
 }
 
-static void Serve(TestNic *nic)
+static void Serve(TestNic *nic, uint32_t client, uint32_t length)
 {
+    if ((length == sizeof(PacketRingAttachRequest)) &&
+        (*(volatile uint32_t *)(nic->page + CHANNEL_REQUEST_OFFSET) == PACKET_RING_REQUEST_ATTACH))
+    {
+        const PacketRingAttachRequest attach = *(volatile PacketRingAttachRequest *)(nic->page + CHANNEL_REQUEST_OFFSET);
+
+        ((volatile PacketRingAttachReply *)(nic->page + CHANNEL_REPLY_OFFSET))->result = Attach(nic, client, attach.token);
+        sc_ChannelReply(nic->channel, sizeof(PacketRingAttachReply), 0);
+        return;
+    }
+
     const TestNicRequest request = *(volatile TestNicRequest *)(nic->page + CHANNEL_REQUEST_OFFSET);
     int32_t result = 0;
 
@@ -2554,7 +2694,9 @@ int main(const StartInformation *start)
     nic.tx_tail = __atomic_load_n(Index(&nic, PACKET_RING_TX_TAIL_OFFSET), __ATOMIC_ACQUIRE);
     nic.rx_head = __atomic_load_n(Index(&nic, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
 
-    PostStatus(&nic, 1);
+    nic.link_up = 1;
+    TakeState(&nic);
+    PostStatus(&nic, nic.link_up);
 
     for (;;)
     {
@@ -2566,22 +2708,35 @@ int main(const StartInformation *start)
         {
             const PacketRingReceivedPost received = {PACKET_RING_POST_RECEIVED};
 
-            sc_ChannelPost(nic.channel, &received, sizeof(received));
+            if (nic.client != 0)
+            {
+                sc_ChannelNotify(nic.channel, nic.client);
+            }
+            else
+            {
+                sc_ChannelPost(nic.channel, &received, sizeof(received));
+            }
+
             nic.received_since_post = 0;
         }
 
         const uint64_t timeout = ((nic.generate_remaining > 0) || TcpTimerRunning(&nic)) ? POLL_US : CHANNEL_WAIT_FOREVER;
-        const int received = sc_ChannelReceive(nic.channel, timeout, 0);
+        ChannelRequest from = {0};
+        const int received = sc_ChannelReceiveFrom(nic.channel, timeout, &from);
 
         if (received >= 0)
         {
-            Serve(&nic);
+            Serve(&nic, from.client, (uint32_t)received);
+        }
+        else if (received == CHANNEL_CLIENT_EXITED)
+        {
+            ClientExited(&nic, from.client);
         }
         else if (received == CHANNEL_QUIESCE)
         {
             //  The next driver takes up the rings where their positions say; frames yet to be generated are not passed on.
 
-            sc_DriverHandOver();
+            HandOver(&nic);
         }
         else if ((received != CHANNEL_EVENT) && (received != CHANNEL_TIMED_OUT))
         {

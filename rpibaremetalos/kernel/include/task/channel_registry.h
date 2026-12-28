@@ -101,6 +101,13 @@ struct ChannelGrants
     }
 };
 
+//  Whether its data area holds packet rings (uapi/packet_ring.h), which one client may map.
+
+constexpr bool HasPacketRings(ChannelId id)
+{
+    return (id == ChannelId::TEST_NIC) || (id == ChannelId::WIFI);
+}
+
 //  The bytes of bulk data a request or reply can carry beside its message: whole pages, at most CHANNEL_DATA_MAX.
 
 constexpr size_t ChannelDataSize(ChannelId id)

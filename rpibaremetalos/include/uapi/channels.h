@@ -47,6 +47,16 @@
 //      receive returns CHANNEL_CLIENT_EXITED with its id, after its last request: the driver frees what it kept for it.
 //      It may be a client that never called this driver.  Process ids are not reused.
 //
+//  A process has a word of pending events, a bit per channel it is a client of: CHANNEL_EVENT_BIT(handle).  A bit is set when
+//      the channel's driver calls sc_ChannelNotify(handle, client), when that driver exits, and at its successor's first
+//      receive.  Events merge, and don't say which it was: the client looks.  sc_EventWait(timeout, &events) returns
+//      CHANNEL_SUCCESS with the word, and clears it.  A client that serves a channel itself waits in its receive instead,
+//      which returns CHANNEL_EVENT; sc_EventWait(EVENT_NO_WAIT, &events) then says what for.
+//
+//  A channel with packet rings (packet_ring.h) can share them with one client.  sc_ChannelMapRings(handle, &data) maps them
+//      read-write: 'data' is where the data area would start, but only the part from PACKET_RING_INDICES_OFFSET on is there.
+//      On such a channel the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) to signal the driver.
+//
 //  sc_ChannelPost(handle, message, length) hands the kernel a message of at most CHANNEL_POST_MAX bytes, from the
 //      driver's own memory, without waiting: a device's input, say.  Only channels whose protocol defines posts take
 //      them.
@@ -73,12 +83,17 @@
 #define CHANNEL_CLIENT_EXITED       -17     /* not a failure: from sc_ChannelReceiveFrom, a client is gone */
 #define CHANNEL_CYCLE               -18     /* serving it would have the caller's requests come back to itself */
 #define CHANNEL_QUIESCE             -19     /* not a failure: from a receive, the driver is to hand over (driver_swap.h) */
+#define CHANNEL_NO_CLIENT           -20     /* no such process is a client of the channel */
 
 #define CHANNEL_NAME_LENGTH         32      /* including the terminating NUL */
 #define CHANNEL_POST_MAX            512
 #define CHANNEL_WAIT_FOREVER        0       /* a receive's or a client call's timeout */
 #define CHANNEL_HUNG_US             10000000
 #define CHANNEL_KERNEL_CLIENT       0       /* no process has this id */
+#define CHANNEL_SERVER              0       /* to sc_ChannelNotify, from a client: the channel's driver */
+
+#define CHANNEL_EVENT_BIT(handle)   (1ULL << (handle))
+#define EVENT_NO_WAIT               0xFFFFFFFFFFFFFFFFULL   /* to sc_EventWait: CHANNEL_TIMED_OUT at once if there is none */
 
 //  The control page.  Requests and replies are messages: headers and status, at most CHANNEL_MESSAGE_MAX bytes.
 

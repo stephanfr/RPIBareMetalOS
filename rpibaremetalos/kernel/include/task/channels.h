@@ -12,6 +12,7 @@
 #include <memory>
 
 #include "task/basic_channel.h"
+#include "task/basic_event_set.h"
 #include "task/channel_registry.h"
 #include "task/wait_queue.h"
 
@@ -24,6 +25,28 @@ namespace task
     //  A task's, by ChannelId: empty where it isn't connected.
 
     using ChannelConnections = minstd::array<minstd::unique_ptr<ChannelConnection>, static_cast<size_t>(ChannelId::COUNT)>;
+
+    //  A task's pending events.  They also end its receives with CHANNEL_EVENT, on whatever channels it serves.
+
+    class ProcessEvents final : public ChannelEventSink
+    {
+    public:
+        explicit ProcessEvents(const uint32_t &process_id)
+            : process_id_(process_id)
+        {
+        }
+
+        void Raise(uint64_t events) override;
+
+        //  As BasicEventSet's.
+
+        int Wait(uint64_t deadline_ticks, uint64_t &events);
+        uint64_t Take();
+
+    private:
+        const uint32_t &process_id_;
+        BasicEventSet<KernelWaitPolicy> events_;
+    };
 
     //  The kernel side of a channel whose driver posts to it, or that has to know when its driver is gone.
 
@@ -80,13 +103,23 @@ int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, u
 
 int CallOnChannel(task::TaskImpl &task, uint32_t handle, task::ChannelCall &call, uint64_t timeout_microseconds);
 
+//  See uapi/channels.h.
+
+int NotifyOnChannel(task::TaskImpl &task, uint32_t handle, uint32_t client);
+int MapChannelRings(task::TaskImpl &task, uint32_t handle, uint64_t &data);
+int WaitForEvents(task::TaskImpl &task, uint64_t timeout_microseconds, uint64_t &events);
+
+//  Whether a process has the channel's packet rings mapped, which it has until it is released, after it exits.
+
+bool RingsTaken(ChannelId id);
+
 //  Restarts the channel's driver if the task's last call to it timed out after CHANNEL_HUNG_US or more.
 
 int RestartHungServer(task::TaskImpl &task, uint32_t handle);
 
 //  The channel half of a driver swap (services/driver_manager.h), for every channel in 'channels', or that the task may
-//      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels will
-//      need.  Surrender, on the old one, unmaps them.  Rebind gives them to the new one, with the same grants as the
+//      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels, and
+//      mapping rings, will need.  Surrender, on the old one, unmaps them all.  Rebind gives them to the new one, with the same grants as the
 //      old; false if a channel wasn't the old one's or was in use.
 
 void CloseChannelAdmission(ChannelCapabilities channels, microseconds limit);

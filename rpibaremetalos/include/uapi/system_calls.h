@@ -37,7 +37,11 @@
 #define SYS_DRIVER_PASS_STATE_NUMBER 24
 #define SYS_DRIVER_TAKE_STATE_NUMBER 25
 
-#define NUMBER_OF_SYSTEM_CALLS 26
+#define SYS_CHANNEL_NOTIFY_NUMBER   26
+#define SYS_CHANNEL_MAP_RINGS_NUMBER 27
+#define SYS_EVENT_WAIT_NUMBER       28
+
+#define NUMBER_OF_SYSTEM_CALLS 29
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -94,6 +98,12 @@ extern "C"
     int sc_ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size);
     int sc_ChannelCall(uint32_t handle, ChannelClientCall *call);
     int sc_ServerRestart(uint32_t handle);
+    int sc_ChannelMapRings(uint32_t handle, uint64_t *data);
+    int sc_EventWait(uint64_t timeout_microseconds, uint64_t *events);
+
+    //  From a driver to a client, or from a client to the driver.
+
+    int sc_ChannelNotify(uint32_t handle, uint32_t client);
 
     //  Replacing a running driver: see driver_swap.h.
 
