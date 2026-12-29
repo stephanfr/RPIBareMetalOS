@@ -507,8 +507,13 @@ check_crypto_self_contained: $(CRYPTO_OBJ) $(DEPS_ROOT)/minimalcrypto/lib/aarch6
 	    echo "ERROR: the signature check calls a library or has writable data (above)"; exit 1; \
 	fi
 
+#  The TCP/IP stack belongs in the network service: the kernel has minimaltcpip's addresses, names and text only.
+
 $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
 	$(LD) $(LDFLAGS) $(OBJ) $(LDLIBS) -g -T $(LINKER_SCRIPT) -o $(ELF)
+	@if $(OBJCOPY:objcopy=nm) -C $(ELF) | grep -E ' T minimaltcpip::(network_stack::run_once|frame_|dhcp|tcp_connection_block::)'; then \
+	    echo "ERROR: the TCP/IP stack is linked into the kernel (above)"; rm -f $(ELF); exit 1; \
+	fi
 
 #  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.  abspath removes the '..'s without
 #      looking at the disk: lib/aarch64 doesn't exist until the library is first built.

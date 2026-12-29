@@ -89,7 +89,9 @@ bool RingInterface::Look()
 
     //  Its own token, unattached: a driver that broke the protocol, and that the kernel hasn't replaced yet.
 
-    if (!attached_ && ((status->token != token_) || due))
+    const bool served = attached_ || Served();
+
+    if (!attached_ && served && ((status->token != token_) || due))
     {
         attached_ = Attach();
     }
@@ -98,9 +100,9 @@ bool RingInterface::Look()
         Take(*status);
     }
 
-    if (attached_)
+    if (attached_ || !served)
     {
-        look_at_ = now + IDLE_LOOK;
+        look_at_ = now + IDLE_LOOK;     //  a driver's first receive is an event
     }
 
     const bool changed = (link_up_ != was_up) || (link_ups_ != link_ups);
@@ -126,6 +128,7 @@ minimaltcpip::network_interface::transmit_result RingInterface::transmit(const e
 {
     if (!attached_ || !link_up_)
     {
+        transmit_drops_++;
         return minstd::unexpected(transmit_result_code::LINK_DOWN);
     }
 
@@ -145,6 +148,7 @@ minimaltcpip::network_interface::transmit_result RingInterface::transmit(const e
 
     case PacketRing::Result::FULL:
         Flush();
+        transmit_drops_++;
         return minstd::unexpected(transmit_result_code::FULL);
 
     case PacketRing::Result::BAD_LENGTH:
@@ -152,6 +156,7 @@ minimaltcpip::network_interface::transmit_result RingInterface::transmit(const e
 
     default:
         DriverBrokeTheProtocol();
+        transmit_drops_++;
         return minstd::unexpected(transmit_result_code::DRIVER_FAILED);
     }
 }
@@ -264,15 +269,15 @@ RingInterface::StatusResult RingInterface::ReadStatus() const
     return minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
 }
 
-//  Not to a channel that nobody serves, where the call would wait for a driver.
+//  A call to a channel that nobody serves would wait for a driver.
+
+bool RingInterface::Served() const
+{
+    return sc_ChannelNotify(channel_, CHANNEL_SERVER) == CHANNEL_SUCCESS;
+}
 
 bool RingInterface::Attach()
 {
-    if (sc_ChannelNotify(channel_, CHANNEL_SERVER) != CHANNEL_SUCCESS)
-    {
-        return false;
-    }
-
     token_ = (token_ == UINT32_MAX) ? 1 : token_ + 1;
 
     const PacketRingAttachRequest request = {.kind = PACKET_RING_REQUEST_ATTACH, .token = token_};
@@ -347,6 +352,7 @@ void RingInterface::DriverBrokeTheProtocol()
         return;
     }
 
+    protocol_errors_++;
     sc_Write("network service: a NIC driver broke the ring protocol\n");
     sc_ServerRestart(channel_);
     look_at_ = clock_.now() + RESTART_TIME;

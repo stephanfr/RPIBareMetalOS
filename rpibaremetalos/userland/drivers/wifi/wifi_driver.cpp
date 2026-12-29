@@ -8,8 +8,8 @@
 //      kept until START boots the firmware (firmware.h) and sets it up over its bus (bus.h).  Once the firmware runs
 //      the driver polls the bus, so the firmware's frames keep draining, and its events reach the scan (scan.h) and
 //      the link (join.h).  The firmware's supplicant does WPA2's handshake.  While the link is up, Ethernet frames move
-//      between the firmware's data channel and the channel's packet rings (frames.h), and the kernel, or the client that
-//      has the rings, is told of the link and the MAC (ring_server.h).
+//      between the firmware's data channel and the channel's packet rings (frames.h), whose client is told of the link
+//      and the MAC (ring_server.h).
 //
 //  The kernel set the pins and cycled the chip's power before starting this driver, where it can.  A killed driver
 //      leaves the chip in any state; its successor resets the SDIO card and starts again from CMD0.
@@ -117,7 +117,7 @@ typedef struct WiFi
     FrameRings rings;
     RingServer server;
     uint32_t data_dropped;              //  received with the link down
-    uint32_t transmit_drops;            //  the kernel's frames not sent: the link down, or the bus failed
+    uint32_t transmit_drops;            //  the client's frames not sent: the link down, or the bus failed
     int awaiting_credit;                //  the last Transmit() left frames in the ring
     int card_interrupt;                 //  the chip's interrupt is enabled and routed to the channel
     uint32_t card_interrupts;
@@ -563,7 +563,7 @@ static void OnData(void *context, const uint8_t *frame, uint32_t length)
         return;
     }
 
-    if ((wifi.link.state != WIFI_LINK_UP) || wifi.server.detached)
+    if ((wifi.link.state != WIFI_LINK_UP) || (wifi.server.client == 0))
     {
         wifi.data_dropped++;
         return;
@@ -582,7 +582,7 @@ static void Transmit(void)
 
     wifi.awaiting_credit = 0;
 
-    if (wifi.server.detached)
+    if (wifi.server.client == 0)
     {
         return;
     }
@@ -1306,7 +1306,7 @@ extern "C" int main(const StartInformation *start)
             if (wifi.rings.received > 0)
             {
                 wifi.rings.received = 0;
-                RingServerReceived(&wifi.server);
+                RingServerNotify(&wifi.server);
             }
         }
     }

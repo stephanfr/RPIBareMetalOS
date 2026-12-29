@@ -4,13 +4,13 @@
 
 #pragma once
 
-//  Who has a NIC's packet rings (packet_ring.h), the kernel or a client, and what the driver tells them.  The frames are
-//      the driver's own business.
+//  The client that has a NIC's packet rings (packet_ring.h), and what the driver tells it.  The frames are the driver's own
+//      business.
 //
 //      RingServerOpen(&server, channel, data, mtu);      //  once the channel is open
 //      RingServerShow(&server);                          //  or RingServerSetLink(), but before the first receive
-//      RingServerSetLink(&server, mac, link_up);         //  at any time: tells whoever has the rings of a change
-//      if (!server.detached) ...                         //  move frames, then RingServerReceived(&server) after a batch
+//      RingServerSetLink(&server, mac, link_up);         //  at any time: tells the client of a change
+//      if (server.client != 0) ...                       //  move frames, then RingServerNotify(&server) after a batch
 //
 //      On PACKET_RING_REQUEST_ATTACH, RingServerAttach(); if it gives 0, the driver starts its positions from 0, then replies.
 //      On CHANNEL_CLIENT_EXITED, RingServerClientExited().
@@ -30,16 +30,14 @@ typedef struct RingServer
     uint8_t *data;                      //  the channel's data area
     uint32_t mtu;
     uint8_t mac[PACKET_RING_MAC_LENGTH];
-    uint32_t client;                    //  the process attached; 0 while the kernel has the rings
+    uint32_t client;                    //  the process attached; 0 for none, when the driver leaves the rings alone
     uint32_t token;
     uint32_t link_up;
     uint32_t link_ups;
-    uint32_t told;                      //  the link and the address were told to someone
-    uint32_t detached;                  //  the rings are a client's, gone or not attached yet: the driver leaves them alone
 } RingServer;
 
-//  With the link down.  Detached if the last driver had a client, which still has the rings.  Shows nothing yet: a client
-//      that saw no token before RingServerRestore() would attach again.
+//  With the link down and no client.  Shows nothing yet: a client that saw no token before RingServerRestore() would attach
+//      again.
 
 void RingServerOpen(RingServer *server, uint32_t channel, uint8_t *data, uint32_t mtu);
 
@@ -47,15 +45,13 @@ void RingServerShow(const RingServer *server);
 
 void RingServerSetLink(RingServer *server, const uint8_t *mac, uint32_t link_up);
 
-//  There are frames to take.
+//  The client, if there is one, that there are frames to take.
 
-void RingServerReceived(const RingServer *server);
+void RingServerNotify(const RingServer *server);
 
 //  0, or -1 with nothing changed.
 
 int32_t RingServerAttach(RingServer *server, uint32_t client, uint32_t token);
-
-//  Only a driver that starts afresh goes back to the kernel's side.
 
 void RingServerClientExited(RingServer *server, uint32_t client);
 
@@ -67,7 +63,6 @@ typedef struct RingServerState
     uint32_t token;
     uint32_t link_up;
     uint32_t link_ups;
-    uint32_t detached;
 } RingServerState;
 
 RingServerState RingServerSave(const RingServer *server);

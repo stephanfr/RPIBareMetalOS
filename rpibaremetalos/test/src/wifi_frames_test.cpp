@@ -4,12 +4,12 @@
 
 #include "cpputest_support.h"
 
-//  The WiFi driver's side of the packet rings (userland/drivers/wifi/frames.c, pure C compiled here as it is) against the kernel's
-//      side (net/packet_ring.h) over one data area.
+//  The WiFi driver's side of the packet rings (userland/drivers/wifi/frames.c, pure C compiled here as it is) against the client's
+//      side (packet_ring_client.h) over one data area.
 
 #include "../../userland/drivers/wifi/frames.c"
 
-#include "net/packet_ring.h"
+#include "../../userland/drivers/network/packet_ring_client.h"
 
 #include <string.h>
 
@@ -69,13 +69,13 @@ namespace
 
     struct Rings
     {
-        PacketRing kernel;
+        PacketRing client;
         FrameRings driver;
 
         Rings()
         {
             memset(area, 0, sizeof(area));
-            kernel.SetMemory(area);
+            client.Attached(area);
             FramesAttach(&driver, area);
         }
     };
@@ -102,7 +102,7 @@ namespace
 
             if ((sent % 7) == 6)
             {
-                while (rings.kernel.Receive(taken) == PacketRing::Result::SUCCESS)
+                while (rings.client.Receive(taken) == PacketRing::Result::SUCCESS)
                 {
                     const uint32_t expected = PACKET_RING_MIN_FRAME + (next * 37) % (PACKET_RING_MAX_FRAME - PACKET_RING_MIN_FRAME + 1);
 
@@ -134,7 +134,7 @@ namespace
         CHECK_EQUAL(FRAMES_FULL, FramesPut(&rings.driver, frame, sizeof(frame)));
         CHECK_EQUAL(1, rings.driver.statistics.receive_drops);
 
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Receive(taken)));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.client.Receive(taken)));
         CHECK_EQUAL(FRAMES_OK, FramesPut(&rings.driver, frame, sizeof(frame)));
         CHECK_EQUAL(FRAMES_FULL, FramesPut(&rings.driver, frame, sizeof(frame)));
     }
@@ -206,7 +206,7 @@ namespace
 
             Fill(bytes, 60 + i, i);
             frame = ethernet_frame(byte_view(bytes).first(60 + i));
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.client.Transmit(frame)));
         }
 
         for (uint32_t i = 0; i < 3; i++)
@@ -231,16 +231,16 @@ namespace
 
         for (uint32_t i = 0; i < PACKET_RING_SLOTS; i++)
         {
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.client.Transmit(frame)));
         }
 
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::FULL), static_cast<int>(rings.kernel.Transmit(frame)));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::FULL), static_cast<int>(rings.client.Transmit(frame)));
 
         for (uint32_t lap = 0; lap < 5 * PACKET_RING_SLOTS; lap++)
         {
             CHECK_TRUE(FramesPeek(&rings.driver, &peeked, &length));
             FramesConsume(&rings.driver);
-            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
+            CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.client.Transmit(frame)));
         }
     }
 
@@ -278,7 +278,7 @@ namespace
         CHECK_EQUAL(2, rings.driver.statistics.bad_heads);
     }
 
-    TEST(FrameRingTransmitTests, AKernelResetStartsASuccessorFromZero)
+    TEST(FrameRingTransmitTests, ASuccessorStartsFromTheIndicesItFinds)
     {
         Rings rings;
         const ethernet_frame frame = FrameOfLength(64);
@@ -287,19 +287,24 @@ namespace
 
         for (uint32_t i = 0; i < 10; i++)
         {
-            rings.kernel.Transmit(frame);
+            rings.client.Transmit(frame);
             FramesPeek(&rings.driver, &peeked, &length);
             FramesConsume(&rings.driver);
             FramesPut(&rings.driver, frame.bytes().data(), static_cast<uint32_t>(frame.length()));
         }
 
-        rings.kernel.Reset();
+        for (const uint32_t index : {PACKET_RING_TX_HEAD_OFFSET, PACKET_RING_TX_TAIL_OFFSET, PACKET_RING_RX_HEAD_OFFSET, PACKET_RING_RX_TAIL_OFFSET})
+        {
+            SetIndex(index, 0);
+        }
+
+        rings.client.Attached(area);
         FramesAttach(&rings.driver, area);
 
         CHECK_EQUAL(0, rings.driver.tx_tail);
         CHECK_EQUAL(0, rings.driver.rx_head);
         CHECK_EQUAL(0, rings.driver.statistics.received);
-        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
+        CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.client.Transmit(frame)));
         CHECK_TRUE(FramesPeek(&rings.driver, &peeked, &length));
     }
 

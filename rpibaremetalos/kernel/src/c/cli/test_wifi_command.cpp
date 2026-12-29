@@ -9,8 +9,9 @@
 #include "devices/physical_timer.h"
 #include "devices/wifi_chip.h"
 #include "devices/wifi_proxy.h"
+#include "heaps.h"
+#include "net/address_conversion.h"
 #include "net/network.h"
-#include "net/ring_network_interface.h"
 #include "services/driver_manager.h"
 #include "task/tasks.h"
 
@@ -20,13 +21,9 @@ namespace cli::commands
 
     namespace wifi_test
     {
-        using minimaltcpip::dhcp_client;
         using minimaltcpip::dns_name;
         using minimaltcpip::ipv4_address;
-        using minimaltcpip::network_stack;
         using minstd::chrono::milliseconds;
-        using EchoState = network_stack::echo_state;
-        using State = dhcp_client::client_state;
 
         //  A real network loses the odd frame, so a ping check asks for most of its echoes, not all.
 
@@ -37,6 +34,7 @@ namespace cli::commands
         constexpr milliseconds PING_INTERVAL(200);
         constexpr milliseconds POLL_INTERVAL(100);
         constexpr milliseconds RESOLVE_TIMEOUT(8000);
+        constexpr milliseconds WEB_TIMEOUT(10000);
         constexpr uint64_t LINK_WAIT_MS = 90000;            //  a driver's start, the firmware's load, a scan and a join
         constexpr uint64_t LEASE_WAIT_MS = 30000;
         constexpr uint64_t LINK_DOWN_WAIT_MS = 10000;
@@ -50,13 +48,11 @@ namespace cli::commands
         struct Session
         {
             CLISessionContext &context;
-            RingNetworkInterface &nic;
             uint32_t failures = 0;
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            Session(CLISessionContext &session_context, RingNetworkInterface &interface)
-                : context(session_context),
-                  nic(interface)
+            explicit Session(CLISessionContext &session_context)
+                : context(session_context)
             {
             }
 
@@ -102,23 +98,30 @@ namespace cli::commands
             return static_cast<int64_t>(NowMs() - start);
         }
 
-        bool LinkUp(Session &session)
+        //  As the network service has it.
+
+        bool InterfaceUp()
         {
-            return (GetWiFiLinkStatus().state == WIFI_LINK_UP) && session.nic.link_up();
+            const NetworkValue<NetworkInterface> nic = GetNetworkInterface(WIFI_INTERFACE_NAME);
+
+            return nic && (nic->link_up != 0);
         }
 
-        //  STOPPED when wlan0 isn't configured by DHCP.
-
-        network_stack::dhcp_status DhcpNow()
+        bool LinkUp()
         {
-            const DhcpStatusResult status = GetDhcpStatus(WIFI_INTERFACE_NAME);
-
-            return status ? *status : network_stack::dhcp_status();
+            return (GetWiFiLinkStatus().state == WIFI_LINK_UP) && InterfaceUp();
         }
 
-        bool Leased(const network_stack::dhcp_status &status)
+        //  Stopped when wlan0 isn't configured by DHCP.
+
+        NetworkDhcp DhcpNow()
         {
-            return (status.state_ == State::BOUND) || (status.state_ == State::RENEWING) || (status.state_ == State::REBINDING);
+            return GetDhcpStatus(WIFI_INTERFACE_NAME).value_or(NetworkDhcp{});
+        }
+
+        bool Leased(const NetworkDhcp &status)
+        {
+            return (status.state == NETWORK_DHCP_BOUND) || (status.state == NETWORK_DHCP_RENEWING) || (status.state == NETWORK_DHCP_REBINDING);
         }
 
         //  Without 'required' the result is only reported: a firewall may drop every ping past the LAN.
@@ -131,16 +134,16 @@ namespace cli::commands
 
             for (uint32_t sequence = 1; sequence <= PINGS; sequence++)
             {
-                const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+                const PingOutcome result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
 
-                if (result && (result->state_ == EchoState::REPLIED))
+                if (result.result_ == NetworkResult::SUCCESS)
                 {
                     replies++;
-                    total_us += result->round_trip_us_;
+                    total_us += result.round_trip_us_;
                 }
                 else
                 {
-                    last_failure = ToString(result);
+                    last_failure = ToString(result.result_);
                 }
 
                 Pause(PING_INTERVAL);
@@ -175,20 +178,20 @@ namespace cli::commands
 
         ipv4_address CheckLookup(Session &session, const char *name)
         {
-            const ResolveResult first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+            const LookupOutcome first = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            if (!session.Check(first && first->ipv4(), "the name didn't resolve"))
+            if (!session.Check(first.ipv4().has_value(), "the name didn't resolve"))
             {
-                session.context << minstd::format(session.buffer, "  {}: {}\n", name, ToString(first));
+                session.context << minstd::format(session.buffer, "  {}: {}\n", name, ToString(first.result_));
                 return ipv4_address();
             }
 
-            const ipv4_address address = *first->ipv4();
-            const ResolveResult again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+            const ipv4_address address = *first.ipv4();
+            const LookupOutcome again = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
 
-            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, address.to_string(), first->queries_,
-                                              (first->queries_ == 1) ? "y" : "ies");
-            session.Check(again && again->cached_ && (again->ipv4() == address), "the second lookup didn't come from the cache");
+            session.context << minstd::format(session.buffer, "  {} is {} ({} quer{})\n", name, address.to_string(), first.queries_,
+                                              (first.queries_ == 1) ? "y" : "ies");
+            session.Check((again.queries_ == 0) && (again.ipv4() == address), "the second lookup didn't come from the cache");
 
             return address;
         }
@@ -203,7 +206,7 @@ namespace cli::commands
             SWAP,
         } Replacement;
 
-        void CheckDriverReplaced(Session &session, ipv4_address peer, bool peer_answers, const network_stack::dhcp_status &before, Replacement how)
+        void CheckDriverReplaced(Session &session, ipv4_address peer, bool peer_answers, const NetworkDhcp &before, Replacement how)
         {
             const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
             const uint32_t swaps = GetDriverStatus(DriverId::WIFI).swaps;
@@ -229,14 +232,14 @@ namespace cli::commands
                     killed_ms = NowMs();
 
                     session.Check(AwaitCondition([&]()
-                                                 { return !session.nic.link_up(); },
+                                                 { return !InterfaceUp(); },
                                                  LINK_DOWN_WAIT_MS) >= 0,
                                   "wlan0's link stayed up after the driver was replaced");
                 }
 
                 if (!peer_answers)
                 {
-                    if ((killed_ms != 0) && (GetDriverStatus(DriverId::WIFI).process_id != killed) && LinkUp(session) && Leased(DhcpNow()))
+                    if ((killed_ms != 0) && (GetDriverStatus(DriverId::WIFI).process_id != killed) && LinkUp() && Leased(DhcpNow()))
                     {
                         recovered = true;
                         break;
@@ -246,8 +249,8 @@ namespace cli::commands
                     continue;
                 }
 
-                const PingResult result = Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
-                const bool answered = result && (result->state_ == EchoState::REPLIED);
+                const PingOutcome result = Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
+                const bool answered = result.result_ == NetworkResult::SUCCESS;
 
                 if ((killed_ms != 0) && answered)
                 {
@@ -260,7 +263,7 @@ namespace cli::commands
             }
 
             const DriverStatus driver = GetDriverStatus(DriverId::WIFI);
-            const network_stack::dhcp_status after = DhcpNow();
+            const NetworkDhcp after = DhcpNow();
 
             //  The driver, link and lease are checked even when pings never came back, so a restart is judged apart
             //      from the frames.
@@ -269,7 +272,7 @@ namespace cli::commands
                                                        : "the link and the lease never came back after the driver was replaced"))
             {
                 session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} running, link {}\n", killed, replaced,
-                                                  driver.process_id, LinkUp(session) ? "up" : "down");
+                                                  driver.process_id, LinkUp() ? "up" : "down");
             }
             else if (peer_answers)
             {
@@ -284,12 +287,65 @@ namespace cli::commands
 
             session.Check((driver.process_id != 0) && (driver.process_id != killed), "the same driver is still running");
             session.Check(driver.swaps == swaps + ((how == Replacement::SWAP) ? 1 : 0), "the driver wasn't swapped, or was when killed");
-            session.Check(LinkUp(session), "the link isn't up");
-            session.Check(Leased(after) && (after.lease_.ip_address_ == before.lease_.ip_address_), "wlan0 didn't keep its lease");
+            session.Check(LinkUp(), "the link isn't up");
+            session.Check(Leased(after) && (Ipv4From(after.address) == Ipv4From(before.address)), "wlan0 didn't keep its lease");
 
             if (recovered && peer_answers)
             {
                 CheckPings(session, peer, "ping after the restart");
+            }
+        }
+
+        //  The WiFi driver keeps the network joined for the next service, which the kernel tells to ask for a lease.
+
+        void CheckServiceReplaced(Session &session, ipv4_address peer, bool peer_answers, Replacement how)
+        {
+            const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
+            const DriverStatus before = GetDriverStatus(DriverId::NETWORK);
+            const uint32_t driver = GetDriverStatus(DriverId::WIFI).process_id;
+
+            if (how == Replacement::SWAP)
+            {
+                session.Check(SwapDriver(DriverId::NETWORK), "the service's swap was refused");
+            }
+            else
+            {
+                RestartDriver(DriverId::NETWORK);
+            }
+
+            const int64_t lease_ms = AwaitCondition([&]()
+                                                    { return (GetDriverStatus(DriverId::NETWORK).process_id != before.process_id) && InterfaceUp() && Leased(DhcpNow()); },
+                                                    LEASE_WAIT_MS);
+
+            if (session.Check(lease_ms >= 0, "no lease under a new network service"))
+            {
+                session.context << minstd::format(session.buffer, "  network service {} {}: {} leased under a new one {} ms later\n", before.process_id, replaced,
+                                                  Ipv4From(DhcpNow().address).to_string(), lease_ms);
+            }
+
+            session.Check(GetDriverStatus(DriverId::NETWORK).swaps == before.swaps + ((how == Replacement::SWAP) ? 1 : 0), "the service wasn't swapped, or was when killed");
+            session.Check(GetDriverStatus(DriverId::WIFI).process_id == driver, "the WiFi driver was restarted with the service");
+
+            if (peer_answers)
+            {
+                CheckPings(session, peer, "ping from the new service");
+            }
+        }
+
+        //  A web server's answer to the name, which a firewall may prevent.
+
+        void ShowWebServer(Session &session, minstd::string_view name)
+        {
+            constexpr uint8_t REQUEST[] = {'H', 'E', 'A', 'D', ' ', '/', ' ', 'H', 'T', 'T', 'P', '/', '1', '.', '0', '\r', '\n', '\r', '\n'};
+            const TcpReplyResult reply = TcpExchange(name, minimaltcpip::tcp_port(80), REQUEST, WEB_TIMEOUT, __os_dynamic_heap_resource);
+
+            if (reply)
+            {
+                session.context << minstd::format(session.buffer, "  {} port 80: {} bytes back\n", name, (*reply)->length());
+            }
+            else
+            {
+                session.context << minstd::format(session.buffer, "  {} port 80: {} (not a failure: a firewall may prevent it)\n", name, ToString(reply.result_code()));
             }
         }
     } // namespace wifi_test
@@ -324,18 +380,16 @@ namespace cli::commands
             }
         }
 
-        context << "\ntest wifi: the joined network's link, DHCP, ping and DNS, then the driver swapped and killed mid-ping\n";
+        context << "\ntest wifi: the joined network's link, DHCP, ping and DNS, then the driver, swapped and killed mid-ping, and the network service, likewise\n";
 
-        const RingNetworkInterfaceResult interface = GetWiFiInterface();
-
-        if (!WiFiPresent() || !interface)
+        if (!WiFiPresent())
         {
             context << "test wifi: no WiFi chip here\n";
             return;
         }
 
-        Session session(context, *interface);
-        network_stack::dhcp_status lease;
+        Session session(context);
+        NetworkDhcp lease = {};
 
         name = (name != nullptr) ? name : DEFAULT_NAME;
 
@@ -348,7 +402,7 @@ namespace cli::commands
         }
 
         const int64_t link_ms = AwaitCondition([&]()
-                                               { return LinkUp(session); },
+                                               { return LinkUp(); },
                                                LINK_WAIT_MS);
 
         if (session.Check(link_ms >= 0, "the link didn't come up"))
@@ -363,18 +417,19 @@ namespace cli::commands
 
             if (session.Check(lease_ms >= 0, "no DHCP lease"))
             {
-                context << minstd::format(session.buffer, "  lease {}/{}, gateway {}, DNS {}, for {} s, after {} ms\n",
-                                          lease.lease_.ip_address_.to_string(), lease.lease_.prefix_length_,
-                                          lease.lease_.gateway_ip_address_.to_string(), lease.lease_.dns_server_ip_address_.to_string(),
-                                          lease.lease_.lease_seconds_, lease_ms);
+                const ipv4_address gateway = Ipv4From(lease.gateway);
 
-                if (session.Check(!lease.lease_.gateway_ip_address_.is_unspecified(), "the lease names no gateway"))
+                context << minstd::format(session.buffer, "  lease {}/{}, gateway {}, DNS {}, for {} s, after {} ms\n",
+                                          Ipv4From(lease.address).to_string(), lease.prefix_length, gateway.to_string(), Ipv4From(lease.dns_server).to_string(),
+                                          lease.lease_seconds, lease_ms);
+
+                if (session.Check(!gateway.is_unspecified(), "the lease names no gateway"))
                 {
                     //  Some routers answer no pings at all, so another host can stand in for the gateway.
 
-                    peer = peer.is_unspecified() ? lease.lease_.gateway_ip_address_ : peer;
+                    peer = peer.is_unspecified() ? gateway : peer;
 
-                    const bool peer_answers = (CheckPings(session, peer, (peer == lease.lease_.gateway_ip_address_) ? "ping gateway" : "ping") != 0);
+                    const bool peer_answers = (CheckPings(session, peer, (peer == gateway) ? "ping gateway" : "ping") != 0);
 
                     if (!peer_answers)
                     {
@@ -388,10 +443,13 @@ namespace cli::commands
                     if (!remote.is_unspecified())
                     {
                         CheckPings(session, remote, "ping", false);
+                        ShowWebServer(session, minstd::string_view(name));
                     }
 
                     CheckDriverReplaced(session, peer, peer_answers, lease, Replacement::SWAP);
                     CheckDriverReplaced(session, peer, peer_answers, lease, Replacement::KILL);
+                    CheckServiceReplaced(session, peer, peer_answers, Replacement::SWAP);
+                    CheckServiceReplaced(session, peer, peer_answers, Replacement::KILL);
                 }
             }
         }

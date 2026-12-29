@@ -10,15 +10,15 @@
 
 #include <minimaltcpip.h>
 
-#include "uapi/packet_ring.h"
+#include "packet_ring.h"
 
 static_assert((PACKET_RING_SLOTS & (PACKET_RING_SLOTS - 1)) == 0, "the slot count is a power of two");
 static_assert(minimaltcpip::ethernet_frame::CAPACITY >= PACKET_RING_MAX_FRAME, "any frame in a slot fits an ethernet_frame");
 static_assert(PACKET_RING_FRAME_OFFSET + PACKET_RING_MAX_FRAME <= PACKET_RING_SLOT_SIZE, "a frame fits its slot");
 static_assert(PACKET_RING_DATA_SIZE <= CHANNEL_DATA_MAX, "the rings fit a channel's data area");
 
-//  The side of a channel's packet rings (uapi/packet_ring.h) that isn't the driver's, the kernel's or a client's: it fills
-//      the transmit ring and empties the receive ring.  The caller serializes the calls.
+//  The client's side of a channel's packet rings (uapi/packet_ring.h): it fills the transmit ring and empties the receive
+//      ring.  The caller serializes the calls.
 //
 //  The driver may write the memory at any time.  Its indices are read once per call and checked against this side's
 //      own, which are kept here and only published to the memory; a slot's length is read once and checked, and its
@@ -36,38 +36,13 @@ public:
         PROTOCOL_ERROR, //  the driver's: an impossible index or slot length
     } Result;
 
-    //  The channel's data area, PACKET_RING_DATA_SIZE bytes or more.  Resets the rings.
-
-    void SetMemory(uint8_t *data_area)
-    {
-        area_ = data_area;
-        Reset();
-    }
-
-    //  The same for a client the driver has just attached: it has already reset the indices in the memory.
+    //  The channel's data area, PACKET_RING_DATA_SIZE bytes or more, once the driver has reset the indices in it.
 
     void Attached(uint8_t *data_area)
     {
         area_ = data_area;
         tx_head_ = 0;
         rx_tail_ = 0;
-    }
-
-    //  Only while no driver serves the channel.
-
-    void Reset()
-    {
-        tx_head_ = 0;
-        rx_tail_ = 0;
-
-        if (area_ != nullptr)
-        {
-            __atomic_store_n(Index(PACKET_RING_TX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
-            __atomic_store_n(Index(PACKET_RING_TX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
-            __atomic_store_n(Index(PACKET_RING_RX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
-            __atomic_store_n(Index(PACKET_RING_RX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
-            __atomic_store_n(Index(PACKET_RING_STATUS_OFFSET + offsetof(PacketRingStatus, token)), 0, __ATOMIC_RELEASE);
-        }
     }
 
     Result Transmit(const minimaltcpip::ethernet_frame &frame)

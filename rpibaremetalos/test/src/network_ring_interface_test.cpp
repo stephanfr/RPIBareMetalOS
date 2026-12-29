@@ -212,7 +212,7 @@ namespace
 
     TEST(NetworkRingInterfaceTests, TriesAgainUntilTheDriverTakesIt)
     {
-        bool *const obstacles[] = {&nic.rings_free_, &nic.served_, &nic.accepts_};
+        bool *const obstacles[] = {&nic.rings_free_, &nic.accepts_};
 
         for (bool *obstacle : obstacles)
         {
@@ -230,6 +230,20 @@ namespace
             *obstacle = true;
         }
 
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+    }
+
+    TEST(NetworkRingInterfaceTests, WaitsForTheEventOfADriversFirstReceive)
+    {
+        nic.served_ = false;
+        CHECK_FALSE(interface.Look());
+        clock.now_ += RETRY;
+        CHECK_FALSE(interface.LookDue(0));
+        CHECK_EQUAL(0U, nic.attaches_);
+
+        nic.served_ = true;
+        CHECK_TRUE(interface.LookDue(CHANNEL_EVENT_BIT(NIC_CHANNEL)));
         CHECK_TRUE(interface.Look());
         CHECK_TRUE(interface.link_up());
     }

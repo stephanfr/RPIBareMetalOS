@@ -179,6 +179,22 @@ namespace
         ring_clients[id].compare_exchange_strong(expected, 0, minstd::memory_order_acq_rel);
     }
 
+    //  What the client reads on the driver's exit, which may have left the status half written.  Only while the driver, which has
+    //      stopped, still counts as the channel's server.
+
+    void ShowNoDriver(ChannelId id)
+    {
+        volatile PacketRingStatus *status =
+            reinterpret_cast<volatile PacketRingStatus *>(channels[static_cast<uint32_t>(id)].Memory() + CHANNEL_DATA_OFFSET + PACKET_RING_STATUS_OFFSET);
+        const uint32_t writing = status->sequence | 1;
+
+        status->sequence = writing;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        status->token = 0;
+        status->link_up = 0;
+        __atomic_store_n(&status->sequence, writing + 1, __ATOMIC_RELEASE);
+    }
+
     //  'action' on the id of each channel in 'capabilities', until one returns false.
 
     template <typename Action>
@@ -715,6 +731,11 @@ void ReleaseChannels(task::TaskImpl &task)
     for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
     {
         const bool served = (process_id != 0) && (channels[id].Server() == process_id);
+
+        if (served && HasPacketRings(static_cast<ChannelId>(id)))
+        {
+            ShowNoDriver(static_cast<ChannelId>(id));
+        }
 
         UnbindServer(static_cast<ChannelId>(id), process_id);
         ReleaseRings(id, process_id);

@@ -231,21 +231,24 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   one `sc_DriverTakeState()` before its first receive (at most 64 KB).  The layout starts with its own number, as the two may
   be different versions; the new one checks all of it and starts without it if it makes no sense.  The filesystem service
   passes its open files (`service_state.h`), so handles survive a swap, though not a crash or a kill.
-- **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
-  a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
-  channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
-  ring's posts and `Released()`.  Who has the rings, and what they are told, is `RingServer`'s (`userland/drivers/lib/ring_server.h`):
-  move no frames while it is `detached`.  Take the driver's own requests from the kernel only.
-- **A program can take the kernel's place on a NIC's rings:** `sc_ChannelMapRings()` maps them, and only them, for one client at a
-  time, which then attaches as `packet_ring.h` describes.  A channel has rings if `HasPacketRings()` says so
-  (`channel_registry.h`).  The kernel gets them back when the client is released and the driver starts afresh after that.
-- **The network service** (`userland/drivers/network/`) does so with `RingInterface`, and gives programs sockets
-  (`include/uapi/network.h`); so far only `test netservice` starts it, beside the kernel's own stack.  Its argument names the NICs it takes from that stack
-  (`SetNetworkServiceNics()`), and the kernel gets one back only when that NIC's driver starts again.  It has one
+- **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, for one client: the network
+  service, or a test program.  `userland/drivers/test_nic/` is the reference.  Who has the rings, and what they are told, is
+  `RingServer`'s (`userland/drivers/lib/ring_server.h`): without a client, leave the rings alone.  Take the driver's own
+  requests from the kernel only.  To add a NIC, give it a bit in the service's argument (`NETWORK_ARGUMENT_*`), a
+  `RingInterface` in the service, a row in `interfaces[]` (`net/network.cpp`) and `HasPacketRings()` (`channel_registry.h`).
+- **A client has the rings with `sc_ChannelMapRings()`,** which maps them, and only them, for one client at a time; it then attaches as
+  `packet_ring.h` describes.  When a driver exits, the kernel clears the link and the token in the rings' status, so its client
+  sees the link down until the next driver serves.  The rings are free again once the client is released and the driver has started afresh.
+- **The network service** (`userland/drivers/network/`) has the only TCP/IP stack, on the NICs' rings (`RingInterface`), and gives
+  programs and the kernel sockets (`include/uapi/network.h`).  It has one
   thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
   `SocketService` makes no system calls, so its tests run on the host.  What the stack knows of an interface goes out as the
-  structs of `network.h` (`interface_report.cpp`), and a traced frame as text, so no client parses frames.  Kernel code calls it
-  with `AskNetwork()` and `AwaitNetwork()` (`net/network_client.h`).
+  structs of `network.h` (`interface_report.cpp`), and a traced frame as text, so no client parses frames.
+- **The kernel parses no frames.**  It uses minimaltcpip for addresses and names only, and the build fails if the stack is linked
+  into it.  Its code calls the functions of `net/network.h`, and those alone call the service, with `AskNetwork()` and
+  `AwaitNetwork()` (`net/network_client.h`).
+- **The kernel keeps each interface's settings** (`net/network.cpp`), as given to `ConfigureNetworkInterface()` and the like, and
+  tells them to every new service process.  Sockets don't outlive a service: a handle is stale after an exit or a swap.
 - **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.

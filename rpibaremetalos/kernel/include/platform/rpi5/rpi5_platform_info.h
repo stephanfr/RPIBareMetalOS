@@ -24,7 +24,6 @@ public:
     uint8_t *GetMailboxRegisterBase() const override;
     uint32_t GetGPUClockRate() const override;
     uint32_t GetNumberOfCores() const override;
-    minimaltcpip::tcp_buffer_sizes GetTcpBufferSizes() const override;
 
 private:
 

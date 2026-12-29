@@ -10,6 +10,7 @@
 #include <bytes>
 #include <chrono>
 
+#include "devices/physical_timer.h"
 #include "uapi/network.h"
 
 //  The kernel's calls to the network service (uapi/network.h).  To the service all the kernel's tasks are one client.  They
@@ -40,3 +41,39 @@ NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data =
 
 NetworkAnswer AwaitNetwork(const NetworkRequest &request, minstd::chrono::milliseconds timeout, minstd::byte_view data = {},
                            minstd::byte_region received = {});
+
+//  How often something changed so far, and a wait for the next change after 'seen'.
+
+uint32_t NetworkChanges();
+void AwaitNetworkChange(uint32_t seen, minstd::chrono::microseconds timeout);
+
+//  Until 'done', looked at again whenever something changed, or 'timeout' has passed.
+
+template <typename Done>
+bool AwaitNetworkUntil(minstd::chrono::milliseconds timeout, Done &&done)
+{
+    const auto deadline = PhysicalTimer::Now() + timeout;
+
+    for (;;)
+    {
+        const uint32_t seen = NetworkChanges();
+
+        if (done())
+        {
+            return true;
+        }
+
+        const auto now = PhysicalTimer::Now();
+
+        if (now >= deadline)
+        {
+            return false;
+        }
+
+        AwaitNetworkChange(seen, minstd::chrono::duration_cast<minstd::chrono::microseconds>(deadline - now) + minstd::chrono::microseconds(1));
+    }
+}
+
+//  Until a service serves the channel as another process than 'known'; that one.
+
+uint32_t AwaitNewNetworkService(uint32_t known);

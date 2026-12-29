@@ -17,10 +17,29 @@
 #include "socket_service.h"
 #include "start_information.h"
 #include "system_calls.h"
+#include "user_statistics.h"
 #include "wifi.h"
 
 namespace
 {
+    //  Since this process started.
+
+    USER_COUNTER_STATISTIC(frames_sent, USER_STATISTIC_PUBLIC, 1, "net", "frames_sent", "Frames handed to the NIC drivers", 0);
+    USER_COUNTER_STATISTIC(frames_received, USER_STATISTIC_PUBLIC, 2, "net", "frames_received", "Frames taken from the NIC drivers", 0);
+    USER_COUNTER_STATISTIC(transmit_drops, USER_STATISTIC_PUBLIC, 3, "net", "transmit_drops", "Frames not sent: the link was down or the transmit ring full", 0);
+    USER_COUNTER_STATISTIC(protocol_errors, USER_STATISTIC_PUBLIC, 4, "net", "protocol_errors", "NIC drivers restarted for breaking the packet ring protocol", 0);
+    USER_COUNTER_STATISTIC(ip_received, USER_STATISTIC_PUBLIC, 5, "net", "ip_received", "IP datagrams received", 0);
+    USER_COUNTER_STATISTIC(ip_sent, USER_STATISTIC_PUBLIC, 6, "net", "ip_sent", "IP datagrams handed to an interface", 0);
+    USER_COUNTER_STATISTIC(ip_dropped, USER_STATISTIC_PUBLIC, 7, "net", "ip_dropped", "IP datagrams dropped: malformed, not for us, or an unknown protocol", 0);
+    USER_COUNTER_STATISTIC(arp_requests_sent, USER_STATISTIC_PUBLIC, 8, "net", "arp_requests_sent", "ARP requests sent, retries included", 0);
+    USER_COUNTER_STATISTIC(arp_failures, USER_STATISTIC_PUBLIC, 9, "net", "arp_failures", "Addresses that never answered ARP", 0);
+    USER_COUNTER_STATISTIC(icmp_echoes_answered, USER_STATISTIC_PUBLIC, 10, "net", "icmp_echoes_answered", "ICMP echo requests answered", 0);
+    USER_COUNTER_STATISTIC(icmp_echo_replies, USER_STATISTIC_PUBLIC, 11, "net", "icmp_echo_replies", "ICMP echo replies to our pings", 0);
+    USER_COUNTER_STATISTIC(udp_sent, USER_STATISTIC_PUBLIC, 12, "net", "udp_sent", "UDP datagrams sent: DHCP, DNS and sockets", 0);
+    USER_COUNTER_STATISTIC(udp_received, USER_STATISTIC_PUBLIC, 13, "net", "udp_received", "UDP datagrams received, malformed ones included", 0);
+    USER_COUNTER_STATISTIC(dhcp_leases, USER_STATISTIC_PUBLIC, 14, "net", "dhcp_leases", "DHCP leases acquired", 0);
+    USER_COUNTER_STATISTIC(dns_queries_sent, USER_STATISTIC_PUBLIC, 15, "net", "dns_queries_sent", "DNS queries sent, retries included", 0);
+
     using minimaltcpip::milliseconds;
     using minimaltcpip::network_stack;
     using minimaltcpip::stack_key;
@@ -126,6 +145,11 @@ namespace
         [[noreturn]] void Run(network_stack &stack, SocketService &service)
         {
             service_ = minstd::reference_wrapper<SocketService>(service);
+            stack_ = minstd::reference_wrapper<network_stack>(stack);
+
+            //  The kernel hears of this process, so that it tells it the interfaces' settings.
+
+            service.InterfaceChanged();
 
             for (;;)
             {
@@ -181,6 +205,7 @@ namespace
         uint32_t channel_ = 0;
         uint8_t *page_ = nullptr;
         minstd::optional<minstd::reference_wrapper<SocketService>> service_;
+        minstd::optional<minstd::reference_wrapper<network_stack>> stack_;
         minstd::array<minstd::optional<minstd::reference_wrapper<RingInterface>>, MAX_NICS> nics_;
         uint32_t nic_count_ = 0;
 
@@ -197,9 +222,49 @@ namespace
             }
 
             service_->get().TakeEvents([this](uint32_t client) { Tell(client); });
+            PublishStatistics();
 
             length_ = sc_ChannelReceiveFrom(channel_, timeout_us, &from_);
             received_ = true;
+        }
+
+        void PublishStatistics()
+        {
+            using counter = network_stack::counter;
+
+            uint64_t sent = 0;
+            uint64_t received = 0;
+            uint64_t drops = 0;
+            uint64_t errors = 0;
+
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                const RingInterface &nic = nics_[i]->get();
+
+                sent += nic.counters().frames_sent_;
+                received += nic.counters().frames_received_;
+                drops += nic.TransmitDrops();
+                errors += nic.ProtocolErrors();
+            }
+
+            const auto count = [this](counter which) { return stack_->get().count(which); };
+            const auto publish = [](UserStatisticDescriptor &statistic, uint64_t value) { UserGaugeSet(&statistic, static_cast<int64_t>(value)); };
+
+            publish(frames_sent, sent);
+            publish(frames_received, received);
+            publish(transmit_drops, drops);
+            publish(protocol_errors, errors);
+            publish(ip_received, count(counter::IP_RECEIVED));
+            publish(ip_sent, count(counter::IP_SENT));
+            publish(ip_dropped, count(counter::IP_MALFORMED) + count(counter::IP_FRAGMENTS_DROPPED) + count(counter::IP_NOT_FOR_US) + count(counter::IP_UNKNOWN_PROTOCOLS));
+            publish(arp_requests_sent, count(counter::ARP_REQUESTS_SENT));
+            publish(arp_failures, count(counter::ARP_FAILURES));
+            publish(icmp_echoes_answered, count(counter::ICMP_ECHOES_ANSWERED));
+            publish(icmp_echo_replies, count(counter::ICMP_ECHO_REPLIES));
+            publish(udp_sent, count(counter::UDP_SENT));
+            publish(udp_received, count(counter::UDP_RECEIVED));
+            publish(dhcp_leases, count(counter::DHCP_LEASES));
+            publish(dns_queries_sent, count(counter::DNS_QUERIES_SENT));
         }
 
         void Tell(uint32_t client)
@@ -270,6 +335,9 @@ namespace
             sc_ChannelReply(channel_, sizeof(reply), reply.length);
         }
     };
+
+    //  Each way: a connection moves at most one window each round trip.  256 KB carries 21 Mbit/s over 100 ms; 64 KB, on a Pi 3,
+    //      which may have only 512 MB, 26 Mbit/s over 20 ms.
 
     minimaltcpip::tcp_buffer_sizes TcpBufferSizes(uint32_t board_type)
     {

@@ -15,7 +15,8 @@ there (`wifi band any` stops it; `wifi band` alone shows it).
 
 Once joined, the network is the `wlan0` interface: it gets an address by DHCP, and `net`, `ping` and `nslookup` work
 over it.  `test wifi [PEER] [NAME]` checks all of that against the network joined, pinging PEER (the gateway unless
-given; some routers answer no pings) and looking up NAME, then kills the WiFi driver and checks it comes back.
+given; some routers answer no pings) and looking up NAME, then swaps and kills the WiFi driver and the
+network service, and checks that the network comes back each time.
 `net ipv6 wlan0` turns IPv6 on too: a link-local address, then what the network's router advertises, by SLAAC or
 DHCPv6, and `net` shows how it stands.  A link-local address names its interface, as in `ping fe80::1%wlan0`.
 `net trace wlan0` captures the ARP, unicast IPv4 and IPv6 frames that follow, and `net trace wlan0 show` lists them,

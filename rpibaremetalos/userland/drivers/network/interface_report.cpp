@@ -4,7 +4,7 @@
 
 #include "interface_report.h"
 
-#include "address_conversion.h"
+#include "net/address_conversion.h"
 
 namespace
 {

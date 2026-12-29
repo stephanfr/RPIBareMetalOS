@@ -127,11 +127,9 @@ namespace
         return 19 | (test_echo_flags.exchange(0) << 8);
     }
 
-    minstd::atomic<unsigned long> network_service_nics{NETWORK_ARGUMENT_TEST_NIC};
-
     unsigned long NetworkServiceArgument()
     {
-        return network_service_nics.load();
+        return NETWORK_ARGUMENT_TEST_NIC | (WiFiPresent() ? NETWORK_ARGUMENT_WIFI : 0);
     }
 
     constexpr const char *TEST_ECHO_FILES[] = {"drivers/test_echo.drv", "drivers/test_echo_altered.drv", "drivers/hw_rng.drv",
@@ -159,7 +157,7 @@ namespace
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", nullptr, WiFiDriverArgument, nullptr, CycleWiFiPower},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
         {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD), FILESYSTEM_MAX_HEAP), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
-        {Expected("network", NO_DEVICE_CAPABILITIES, ChannelId::NETWORK, CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::WIFI), NETWORK_MAX_HEAP), "drivers/network.drv", nullptr, NetworkServiceArgument, nullptr, nullptr},
+        {Expected("network", NO_DEVICE_CAPABILITIES, ChannelId::NETWORK, CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::WIFI), NETWORK_MAX_HEAP), "drivers/network.drv", nullptr, NetworkServiceArgument, Always, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -1133,11 +1131,6 @@ minstd::optional<DriverId> FindDriver(minstd::string_view name)
     }
 
     return minstd::nullopt;
-}
-
-void SetNetworkServiceNics(unsigned long nics)
-{
-    network_service_nics.store(nics);
 }
 
 void SetTestEchoFlags(unsigned long flags)

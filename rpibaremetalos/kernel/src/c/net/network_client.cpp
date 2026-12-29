@@ -6,7 +6,6 @@
 
 #include <atomic>
 
-#include "devices/physical_timer.h"
 #include "services/driver_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
@@ -14,7 +13,6 @@
 
 namespace
 {
-    using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;
 
@@ -25,8 +23,17 @@ namespace
     class NetworkListener final : public task::ChannelListener
     {
     public:
+        //  A new service's first post comes before it takes a request.
+
         void Posted(const uint8_t *, size_t) override
         {
+            const uint32_t service = GetChannel(ChannelId::NETWORK).Server();
+
+            if (service_.exchange(service, minstd::memory_order_acq_rel) != service)
+            {
+                (void)new_service_.WakeAll();
+            }
+
             Changed();
         }
 
@@ -47,9 +54,18 @@ namespace
             (void)waiters_.Wait([this, seen]() { return Changes() != seen; }, task::WaitReason::EVENT, timeout);
         }
 
+        uint32_t AwaitNewService(uint32_t known)
+        {
+            (void)new_service_.Wait([this, known]() { return service_.load(minstd::memory_order_acquire) != known; }, task::WaitReason::EVENT);
+
+            return service_.load(minstd::memory_order_acquire);
+        }
+
     private:
         minstd::atomic<uint32_t> changes_{0};
+        minstd::atomic<uint32_t> service_{0};       //  that posted last
         task::WaitQueue waiters_;
+        task::WaitQueue new_service_;
 
         void Changed()
         {
@@ -97,19 +113,28 @@ NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data, 
 
 NetworkAnswer AwaitNetwork(const NetworkRequest &request, milliseconds timeout, minstd::byte_view data, minstd::byte_region received)
 {
-    const auto deadline = PhysicalTimer::Now() + timeout;
+    NetworkAnswer answer;
 
-    for (;;)
-    {
-        const uint32_t seen = listener.Changes();
-        const NetworkAnswer answer = AskNetwork(request, data, received);
-        const auto now = PhysicalTimer::Now();
+    (void)AwaitNetworkUntil(timeout, [&]()
+                            {
+                                answer = AskNetwork(request, data, received);
+                                return !answer.Gave(NETWORK_WOULD_BLOCK);
+                            });
 
-        if (!answer.Gave(NETWORK_WOULD_BLOCK) || (now >= deadline))
-        {
-            return answer;
-        }
+    return answer;
+}
 
-        listener.Await(seen, duration_cast<microseconds>(deadline - now) + microseconds(1));
-    }
+uint32_t NetworkChanges()
+{
+    return listener.Changes();
+}
+
+void AwaitNetworkChange(uint32_t seen, microseconds timeout)
+{
+    listener.Await(seen, timeout);
+}
+
+uint32_t AwaitNewNetworkService(uint32_t known)
+{
+    return listener.AwaitNewService(known);
 }

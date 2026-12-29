@@ -2,11 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  The test NIC: serves the test-nic channel's packet rings (packet_ring.h) with no device behind them.  It echoes the
-//      kernel's test frames, plays the host 10.0.2.2 for its IPv4 stack -- with a DHCP server, a DNS server, a UDP
+//  The test NIC: serves the test-nic channel's packet rings (packet_ring.h) with no device behind them.  It echoes its
+//      client's test frames, plays the host 10.0.2.2 for its IPv4 stack -- with a DHCP server, a DNS server, a UDP
 //      echo, and TCP echo and discard services -- and the same host and the link's router for its IPv6 stack, with a
-//      DHCPv6 server.  On request it generates frames, pings the kernel, sends it malformed frames or breaks the ring
-//      protocol, so `test net` can check the kernel's side of the rings and its stack, its recovery from a driver
+//      DHCPv6 server.  On request it generates frames, pings the client, sends it malformed frames or breaks the ring
+//      protocol, so `test net` can check the network service: its side of the rings, its stack, its recovery from a driver
 //      killed mid-burst, and its handling of a hostile one.
 
 #include "packet_ring.h"
@@ -115,7 +115,7 @@
 #define DHCPV6_MAX_DUID     130
 #define DHCPV6_MAX_MESSAGE  512
 
-//  Where the peer sends: the kernel's MAC, the family, and the two addresses, an IPv4 one in the first four bytes.
+//  Where the peer sends: the client's MAC, the family, and the two addresses, an IPv4 one in the first four bytes.
 
 typedef struct IpPath
 {
@@ -130,7 +130,7 @@ typedef enum TcpState
     TCP_FREE = 0,
     TCP_SYN_RECEIVED,
     TCP_ESTABLISHED,
-    TCP_CLOSE_WAIT,             /* the kernel has finished: the FIN follows what is left to send */
+    TCP_CLOSE_WAIT,             /* the client has finished: the FIN follows what is left to send */
 } TcpState;
 
 typedef struct TcpEnds
@@ -150,7 +150,7 @@ typedef struct TcpSegment
     uint32_t length;
 } TcpSegment;
 
-//  A connection the kernel opened.  'buffer' holds what an echo connection has yet to have acknowledged, from SND.UNA
+//  A connection the client opened.  'buffer' holds what an echo connection has yet to have acknowledged, from SND.UNA
 //      on; SND.NXT goes back to SND.UNA when the timer runs out, and an ACK up to 'sent_max' moves it on again.
 
 typedef struct TcpPeer
@@ -178,7 +178,7 @@ typedef struct TestNic
     uint8_t *data;
     uint32_t tx_tail;
     uint32_t rx_head;
-    uint32_t received_since_post;
+    uint32_t unnotified;
     uint32_t generate_remaining;
     uint32_t generate_length;
     uint32_t generate_sequence;
@@ -455,7 +455,7 @@ static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
 
     nic->tx_tail = 0;
     nic->rx_head = 0;
-    nic->received_since_post = 0;
+    nic->unnotified = 0;
     nic->generate_remaining = 0;
 
     for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
@@ -466,7 +466,7 @@ static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
     return 0;
 }
 
-#define PASSED_LAYOUT       2
+#define PASSED_LAYOUT       3
 
 typedef struct PassedState
 {
@@ -498,9 +498,11 @@ static uint32_t TakeLinkState(TestNic *nic)
     return 1;
 }
 
+//  No: also without a client.
+
 static int ReceiveRingHasRoom(const TestNic *nic)
 {
-    return (nic->rx_head - __atomic_load_n(Index(nic, PACKET_RING_RX_TAIL_OFFSET), __ATOMIC_ACQUIRE)) < PACKET_RING_SLOTS;
+    return (nic->server.client != 0) && (nic->rx_head - __atomic_load_n(Index(nic, PACKET_RING_RX_TAIL_OFFSET), __ATOMIC_ACQUIRE)) < PACKET_RING_SLOTS;
 }
 
 //  The caller has checked there is room.
@@ -517,11 +519,11 @@ static uint8_t *NextReceiveFrame(TestNic *nic, uint32_t length)
 static void PublishReceived(TestNic *nic)
 {
     nic->rx_head++;
-    nic->received_since_post++;
+    nic->unnotified++;
     __atomic_store_n(Index(nic, PACKET_RING_RX_HEAD_OFFSET), nic->rx_head, __ATOMIC_RELEASE);
 }
 
-//  'frame' (a whole frame of 'length' bytes) to the kernel, if the ring has room.
+//  'frame' (a whole frame of 'length' bytes) to the client, if the ring has room.
 
 static void Deliver(TestNic *nic, const uint8_t *frame, uint32_t length)
 {
@@ -688,7 +690,7 @@ static void HandleArp(TestNic *nic, const uint8_t *frame, uint32_t length)
     }
 }
 
-//  An echo request the kernel sent: answered as the host it was for, or with host unreachable from the gateway.
+//  An echo request the client sent: answered as the host it was for, or with host unreachable from the gateway.
 
 //  As a gateway that knows a better one for the destination of the datagram in 'frame'.
 
@@ -814,7 +816,7 @@ static void DeliverFragment(TestNic *nic, const uint8_t *whole, uint32_t offset,
     PublishReceived(nic);
 }
 
-//  A datagram from the peer to the kernel.  FRAGMENT splits only IPv4's.
+//  A datagram from the peer to the client.  FRAGMENT splits only IPv4's.
 
 static void SendUdp(TestNic *nic, const IpPath *path, uint32_t source_port, uint32_t destination_port, const uint8_t *payload,
                     uint32_t payload_length)
@@ -1253,7 +1255,7 @@ static void ArmResend(TcpPeer *peer)
     }
 }
 
-//  What the kernel's window lets go of an echo's data, then the FIN once the kernel has finished and everything else
+//  What the client's window lets go of an echo's data, then the FIN once the client has finished and everything else
 //      has gone.
 
 static void TcpTransmit(TestNic *nic, TcpPeer *peer)
@@ -1642,7 +1644,7 @@ static void HandleTcp(TestNic *nic, const uint8_t *frame, uint32_t total, uint32
     HandleTcpSegment(nic, &path, tcp, tcp_length);
 }
 
-//  Resets each connection, at the sequence number the kernel expects next if everything it was sent arrived.
+//  Resets each connection, at the sequence number the client expects next if everything it was sent arrived.
 
 static void TcpResetAll(TestNic *nic)
 {
@@ -1720,7 +1722,7 @@ static int TcpTimerRunning(const TestNic *nic)
     return running;
 }
 
-//  The kernel's stack sends no options, so anything else isn't from it.
+//  The service's stack sends no options, so anything else isn't from it.
 
 static void HandleIPv4(TestNic *nic, const uint8_t *frame, uint32_t length)
 {
@@ -1897,7 +1899,7 @@ static void SendPings6(TestNic *nic)
     nic->ping6_pending = 0;
 }
 
-//  An echo request the kernel sent: answered as the host it was for, or with address unreachable from the router.
+//  An echo request the client sent: answered as the host it was for, or with address unreachable from the router.
 
 static void AnswerEcho6(TestNic *nic, const uint8_t *frame, const uint8_t *source, const uint8_t *destination, const uint8_t *request,
                         uint32_t length)
@@ -2252,7 +2254,7 @@ static void HandleTransmitted(TestNic *nic)
     const uint32_t head = __atomic_load_n(Index(nic, PACKET_RING_TX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
     uint8_t frame[PACKET_RING_MAX_FRAME];
 
-    if (nic->server.detached || (head - nic->tx_tail > PACKET_RING_SLOTS))
+    if ((nic->server.client == 0) || (head - nic->tx_tail > PACKET_RING_SLOTS))
     {
         return;
     }
@@ -2397,7 +2399,7 @@ static void BreakRing(TestNic *nic, uint32_t how)
     case TEST_NIC_BREAK_RX_HEAD:
         nic->rx_head += 4 * PACKET_RING_SLOTS;
         __atomic_store_n(Index(nic, PACKET_RING_RX_HEAD_OFFSET), nic->rx_head, __ATOMIC_RELEASE);
-        nic->received_since_post++;
+        nic->unnotified++;
         break;
 
     case TEST_NIC_BREAK_OVERSIZE_SLOT:
@@ -2407,14 +2409,6 @@ static void BreakRing(TestNic *nic, uint32_t how)
             PublishReceived(nic);
         }
         break;
-
-    case TEST_NIC_BREAK_BAD_POST:
-    {
-        const uint32_t kind = 0xBAD;
-
-        sc_ChannelPost(nic->channel, &kind, sizeof(kind));
-        break;
-    }
 
     default:
         break;
@@ -2439,7 +2433,7 @@ static void Serve(TestNic *nic, uint32_t client, uint32_t length)
     switch (request.kind)
     {
     case TEST_NIC_REQUEST_GENERATE:
-        if ((request.length < PACKET_RING_MIN_FRAME + 4) || (request.length > PACKET_RING_MAX_FRAME))
+        if ((nic->server.client == 0) || (request.length < PACKET_RING_MIN_FRAME + 4) || (request.length > PACKET_RING_MAX_FRAME))
         {
             result = -1;
             break;
@@ -2626,10 +2620,10 @@ int main(const StartInformation *start)
         Generate(&nic);
         TcpTimers(&nic);
 
-        if (nic.received_since_post > 0)
+        if (nic.unnotified > 0)
         {
-            RingServerReceived(&nic.server);
-            nic.received_since_post = 0;
+            RingServerNotify(&nic.server);
+            nic.unnotified = 0;
         }
 
         const uint64_t timeout = ((nic.generate_remaining > 0) || TcpTimerRunning(&nic)) ? POLL_US : CHANNEL_WAIT_FOREVER;

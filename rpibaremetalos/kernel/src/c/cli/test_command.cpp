@@ -1688,9 +1688,9 @@ namespace cli::commands
 
             //  The Reaper releases the task after its zombie grace period, then frees the region once
             //      no reader is in the database.  The handles outlive the statistics and must say so.
-            //      Every user task has been joined by now, so every region but the SD card driver's must go.
+            //      Every user task has been joined by now, so every region but the SD card driver's and the network service's must go.
 
-            constexpr uint32_t DRIVERS_REGIONS = 1;
+            constexpr uint32_t DRIVERS_REGIONS = 2;
 
             bool removed = false;
             bool freed = false;

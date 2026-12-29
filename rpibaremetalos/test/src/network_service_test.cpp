@@ -21,6 +21,7 @@
 namespace
 {
     using minimaltcpip::ethernet_frame;
+    using minimaltcpip::ipv4_address;
     using minimaltcpip::mac_address;
     using minimaltcpip::milliseconds;
     using minimaltcpip::network_activity_listener;

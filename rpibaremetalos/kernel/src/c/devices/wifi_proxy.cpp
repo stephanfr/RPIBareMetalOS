@@ -17,7 +17,6 @@
 #include "filesystem/boot_file.h"
 #include "heaps.h"
 #include "net/network.h"
-#include "net/ring_network_interface.h"
 #include "services/driver_manager.h"
 #include "task/channels.h"
 #include "task/io_doorbell.h"
@@ -29,7 +28,6 @@
 
 namespace
 {
-    using minimaltcpip::dhcp_client;
     using minimaltcpip::mac_address;
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
@@ -161,8 +159,6 @@ namespace
     class WiFiListener : public task::ChannelListener
     {
     public:
-        //  The packet ring's posts belong to wlan0, which judges them; other kinds a driver can post do no harm.
-
         void Posted(const uint8_t *message, size_t length) override
         {
             uint32_t kind = 0;
@@ -172,16 +168,7 @@ namespace
                 memcpy(&kind, message, sizeof(kind));
             }
 
-            if ((kind == PACKET_RING_POST_STATUS) || (kind == PACKET_RING_POST_RECEIVED))
-            {
-                const RingNetworkInterfaceResult interface = GetWiFiInterface();
-
-                if (interface)
-                {
-                    interface->Posted(message, length);
-                }
-            }
-            else if ((kind == WIFI_POST_CHIP_READY) && (length >= sizeof(WiFiReadyPost)))
+            if ((kind == WIFI_POST_CHIP_READY) && (length >= sizeof(WiFiReadyPost)))
             {
                 chip_ready.store(true, minstd::memory_order_release);
                 wifi_doorbell.Ring();
@@ -221,13 +208,6 @@ namespace
 
         void Released() override
         {
-            const RingNetworkInterfaceResult interface = GetWiFiInterface();
-
-            if (interface)
-            {
-                interface->Released();
-            }
-
             scan_doorbell.Ring();
 
             //  The next driver numbers its joins from 1 again.
@@ -696,29 +676,17 @@ namespace
         }
     }
 
-    bool DhcpRunning(const DhcpStatusResult &status)
-    {
-        return status.has_value();
-    }
-
     //  On link up wlan0 asks for a lease, unless it was configured by hand (`net up`) or still holds one from before
     //      the link went down.  A client still without one starts again, its back-off forgotten.
 
     void StartWiFiDhcp()
     {
-        if (!GetWiFiInterface())
-        {
-            return;
-        }
+        const NetworkValue<NetworkDhcp> status = GetDhcpStatus(WIFI_INTERFACE_NAME);
+        const bool leased = status && ((status->state == NETWORK_DHCP_BOUND) || (status->state == NETWORK_DHCP_RENEWING) || (status->state == NETWORK_DHCP_REBINDING));
 
-        const DhcpStatusResult status = GetDhcpStatus(WIFI_INTERFACE_NAME);
-        const ConfigurationResult configuration = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME);
-        const bool configured = configuration || (configuration.result_code() == NetworkResult::NO_ADDRESS);
-        const bool dhcp = DhcpRunning(status);
-        const bool leased = dhcp && ((status->state_ == dhcp_client::client_state::BOUND) || (status->state_ == dhcp_client::client_state::RENEWING) ||
-                                     (status->state_ == dhcp_client::client_state::REBINDING));
+        //  Without a status it is configured by hand, or there is no service, which is told the settings when it starts.
 
-        if (configured && (!dhcp || leased))
+        if (NetworkInterfaceConfigured(WIFI_INTERFACE_NAME) && (!status || leased))
         {
             return;
         }
@@ -733,9 +701,9 @@ namespace
 
     void ReleaseWiFiDhcp()
     {
-        if (DhcpRunning(GetDhcpStatus(WIFI_INTERFACE_NAME)))
+        if (GetDhcpStatus(WIFI_INTERFACE_NAME))
         {
-            DeconfigureNetworkInterface(WIFI_INTERFACE_NAME);
+            (void)DeconfigureNetworkInterface(WIFI_INTERFACE_NAME);
         }
     }
 

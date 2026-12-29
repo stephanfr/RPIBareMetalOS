@@ -11,6 +11,7 @@
 
 #include "devices/physical_timer.h"
 #include "heaps.h"
+#include "net/address_conversion.h"
 #include "net/network.h"
 #include "task/tasks.h"
 
@@ -22,31 +23,16 @@ namespace cli::commands
 
     namespace
     {
-        using minimaltcpip::arp_cache;
-        using minimaltcpip::arp_packet;
-        using minstd::byte_buffer;
-        using minstd::byte_view;
-        using minimaltcpip::dhcp_client;
         using minimaltcpip::dhcp_message;
         using minimaltcpip::dns_name;
-        using minimaltcpip::ethernet_frame;
-        using minimaltcpip::ethernet_header;
-        using minimaltcpip::frame_trace;
-        using minimaltcpip::icmp_message;
-        using minimaltcpip::interface_counters;
         using minimaltcpip::ip_address;
         using minimaltcpip::ipv4_address;
-        using minimaltcpip::ipv4_header;
         using minimaltcpip::ipv6_address;
-        using minimaltcpip::ipv6_addresses;
-        using minimaltcpip::ipv6_header;
         using minimaltcpip::ipv6_settings;
-        using minimaltcpip::ipv6_status;
-        using minimaltcpip::neighbour_cache;
-        using minimaltcpip::network_interface;
+        using minimaltcpip::ipv6_state;
+        using minimaltcpip::mac_address;
         using minimaltcpip::network_stack;
-        using minimaltcpip::router_list;
-        using minimaltcpip::udp_datagram;
+        using minstd::byte_buffer;
         using minstd::chrono::microseconds;
         using minstd::chrono::milliseconds;
         using ::ToString;
@@ -94,279 +80,323 @@ namespace cli::commands
             return (value > 0) && (value <= MAX_PING_COUNT);
         }
 
-        uint64_t NowMs()
+        minstd::string_view TextOf(NetworkResult result, minstd::string_view success)
         {
-            return static_cast<uint64_t>(minstd::chrono::duration_cast<milliseconds>(PhysicalTimer::Now().time_since_epoch()).count());
-        }
-
-        //  Seconds from now until 'deadline_ms', for a lease's times.
-
-        int64_t SecondsUntil(minimaltcpip::stack_time deadline)
-        {
-            const minimaltcpip::stack_time now = StackNow();
-
-            return (deadline > now) ? minstd::chrono::duration_cast<minstd::chrono::seconds>(deadline - now).count() : 0;
-        }
-
-        void ShowDhcp(CLISessionContext &context, minstd::string_view name)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const DhcpStatusResult dhcp = GetDhcpStatus(name);
-
-            if (!dhcp)
-            {
-                return;
-            }
-
-            const network_stack::dhcp_status &status = *dhcp;
-
-            if (status.lease_.ip_address_.is_unspecified())
-            {
-                if ((status.state_ == dhcp_client::client_state::SELECTING) || (status.state_ == dhcp_client::client_state::REQUESTING))
-                {
-                    context << minstd::format(buffer, "  dhcp {}, {} discover(s) sent\n", dhcp_client::to_string(status.state_), status.statistics_.discovers_);
-                }
-                else
-                {
-                    context << minstd::format(buffer, "  dhcp {}\n", dhcp_client::to_string(status.state_));
-                }
-
-                return;
-            }
-
-            if (status.lease_.lease_seconds_ == dhcp_message::INFINITE_LEASE)
-            {
-                context << minstd::format(buffer, "  dhcp {}, server {}, lease infinite\n", dhcp_client::to_string(status.state_),
-                                          status.lease_.server_.to_string());
-                return;
-            }
-
-            context << minstd::format(buffer, "  dhcp {}, server {}, lease {} s, renew in {} s, expires in {} s\n", dhcp_client::to_string(status.state_),
-                                      status.lease_.server_.to_string(), status.lease_.lease_seconds_, SecondsUntil(status.lease_.renew_),
-                                      SecondsUntil(status.lease_.expires_));
+            return (result == NetworkResult::SUCCESS) ? success : ToString(result);
         }
 
         //  Seconds from now, or "never" for no deadline.
 
-        minstd::fixed_string<24> Until(minimaltcpip::stack_time deadline)
+        minstd::fixed_string<32> Until(int64_t deadline)
         {
-            minstd::fixed_string<24> text("never");
+            minstd::fixed_string<32> text("never");
 
-            if (deadline != minimaltcpip::NO_DEADLINE)
+            if (deadline != NETWORK_NEVER)
             {
+                const int64_t now = NetworkNow();
+
                 text.clear();
-                minstd::format(text, "in {} s", SecondsUntil(deadline));
+                minstd::format(text, "in {} s", (deadline > now) ? (deadline - now) / 1000 : 0);
             }
 
             return text;
         }
 
-        minstd::string_view ToString(ipv6_addresses::address_source source)
+        minstd::fixed_string<16> OrNone(const ipv4_address &address)
+        {
+            return address.is_unspecified() ? minstd::fixed_string<16>("none") : minstd::fixed_string<16>(address.to_string().c_str());
+        }
+
+        //  Not the library's names, as those would link its DHCP clients into the kernel.
+
+        minstd::string_view DhcpText(uint32_t state)
+        {
+            switch (state)
+            {
+            case NETWORK_DHCP_STOPPED:
+                return "stopped";
+            case NETWORK_DHCP_SELECTING:
+                return "selecting";
+            case NETWORK_DHCP_REQUESTING:
+                return "requesting";
+            case NETWORK_DHCP_REBOOTING:
+                return "rebooting";
+            case NETWORK_DHCP_CHECKING:
+                return "checking";
+            case NETWORK_DHCP_BOUND:
+                return "bound";
+            case NETWORK_DHCP_RENEWING:
+                return "renewing";
+            case NETWORK_DHCP_REBINDING:
+                return "rebinding";
+            default:
+                return "unknown";
+            }
+        }
+
+        minstd::string_view Dhcpv6Text(uint32_t state)
+        {
+            switch (state)
+            {
+            case NETWORK_DHCPV6_STOPPED:
+                return "stopped";
+            case NETWORK_DHCPV6_IDLE:
+                return "idle";
+            case NETWORK_DHCPV6_SOLICITING:
+                return "soliciting";
+            case NETWORK_DHCPV6_REQUESTING:
+                return "requesting";
+            case NETWORK_DHCPV6_BOUND:
+                return "bound";
+            case NETWORK_DHCPV6_RENEWING:
+                return "renewing";
+            case NETWORK_DHCPV6_REBINDING:
+                return "rebinding";
+            case NETWORK_DHCPV6_CONFIRMING:
+                return "confirming";
+            case NETWORK_DHCPV6_DECLINING:
+                return "declining";
+            case NETWORK_DHCPV6_INFORMING:
+                return "informing";
+            case NETWORK_DHCPV6_INFORMED:
+                return "informed";
+            default:
+                return "unknown";
+            }
+        }
+
+        void ShowDhcp(CLISessionContext &context, const NetworkDhcp &dhcp)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const minstd::string_view state = DhcpText(dhcp.state);
+
+            if (Ipv4From(dhcp.address).is_unspecified())
+            {
+                if ((dhcp.state == NETWORK_DHCP_SELECTING) || (dhcp.state == NETWORK_DHCP_REQUESTING))
+                {
+                    context << minstd::format(buffer, "  dhcp {}, {} discover(s) sent\n", state, dhcp.discovers);
+                }
+                else
+                {
+                    context << minstd::format(buffer, "  dhcp {}\n", state);
+                }
+            }
+            else if (dhcp.lease_seconds == dhcp_message::INFINITE_LEASE)
+            {
+                context << minstd::format(buffer, "  dhcp {}, server {}, lease infinite\n", state, Ipv4From(dhcp.server).to_string());
+            }
+            else
+            {
+                context << minstd::format(buffer, "  dhcp {}, server {}, lease {} s, renew {}, expires {}\n", state, Ipv4From(dhcp.server).to_string(),
+                                          dhcp.lease_seconds, Until(dhcp.renew), Until(dhcp.expires));
+            }
+        }
+
+        minstd::string_view SourceText(uint32_t source)
         {
             switch (source)
             {
-            case ipv6_addresses::address_source::LINK_LOCAL:
+            case NETWORK_SOURCE_LINK_LOCAL:
                 return "link-local";
-            case ipv6_addresses::address_source::STATIC:
+            case NETWORK_SOURCE_STATIC:
                 return "static";
-            case ipv6_addresses::address_source::SLAAC:
+            case NETWORK_SOURCE_SLAAC:
                 return "SLAAC";
-            case ipv6_addresses::address_source::DHCPV6:
+            case NETWORK_SOURCE_DHCPV6:
                 return "DHCPv6";
+            default:
+                return "unknown";
             }
-
-            return "unknown";
         }
 
-        minstd::string_view ToString(ipv6_addresses::address_state state)
+        minstd::string_view StateText(const NetworkIpv6Address &address)
         {
-            switch (state)
+            switch (address.state)
             {
-            case ipv6_addresses::address_state::FREE:
-                return "free";
-            case ipv6_addresses::address_state::CHECKING:
+            case NETWORK_ADDRESS_CHECKING:
                 return "being checked";
-            case ipv6_addresses::address_state::PREFERRED:
-                return "preferred";
-            case ipv6_addresses::address_state::DEPRECATED:
-                return "deprecated";
-            case ipv6_addresses::address_state::DUPLICATE:
+            case NETWORK_ADDRESS_IN_USE:
+                return minstd::string_view((address.deprecated != 0) ? "deprecated" : "preferred");
+            case NETWORK_ADDRESS_CONFLICT:
                 return "another host has it";
+            default:
+                return "unknown";
             }
-
-            return "unknown";
         }
 
-        minstd::string_view ToString(neighbour_cache::entry_state state)
+        minstd::string_view NeighbourText(uint32_t state)
         {
             switch (state)
             {
-            case neighbour_cache::entry_state::FREE:
-                return "free";
-            case neighbour_cache::entry_state::INCOMPLETE:
+            case NETWORK_NEIGHBOUR_RESOLVING:
                 return "resolving";
-            case neighbour_cache::entry_state::REACHABLE:
+            case NETWORK_NEIGHBOUR_REACHABLE:
                 return "reachable";
-            case neighbour_cache::entry_state::STALE:
+            case NETWORK_NEIGHBOUR_STALE:
                 return "stale";
-            case neighbour_cache::entry_state::DELAY:
+            case NETWORK_NEIGHBOUR_DELAY:
                 return "delay";
-            case neighbour_cache::entry_state::PROBE:
+            case NETWORK_NEIGHBOUR_PROBE:
                 return "probe";
+            default:
+                return "unknown";
             }
-
-            return "unknown";
         }
 
-        void ShowIpv6(CLISessionContext &context, minstd::string_view name)
+        void ShowNeighbours(CLISessionContext &context, const NetworkNeighbours &neighbours, uint32_t family)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const Ipv6StatusResult ipv6 = GetIpv6Status(name);
 
-            if (!ipv6 || (ipv6->state_ == minimaltcpip::ipv6_state::OFF))
+            for (const NetworkNeighbour &neighbour : neighbours)
             {
-                return;
-            }
+                const minstd::optional<ip_address> address = AddressFrom(neighbour.address);
 
-            const ipv6_status &status = *ipv6;
+                if (!address || (neighbour.address.family != family))
+                {
+                    continue;
+                }
 
-            context << minstd::format(buffer, "  ipv6 {}, DNS {}\n", network_stack::to_string(status.state_),
-                                      status.dns_server_ ? status.dns_server_->to_string() : ipv6_address::string_type("none"));
+                const mac_address::string_type mac =
+                    (neighbour.state == NETWORK_NEIGHBOUR_RESOLVING) ? mac_address::string_type("(resolving)") : mac_address(neighbour.mac).to_string();
 
-            for (const ipv6_addresses::entry &address : status.addresses_)
-            {
-                context << minstd::format(buffer, "  inet6 {}/{}, {}, {}, valid {}\n", address.prefix_.ip_address_.to_string(), address.prefix_.length_,
-                                          ToString(address.source_), ToString(address.state_), Until(address.valid_until_));
-            }
-
-            for (const router_list::router &router : status.routers_)
-            {
-                context << minstd::format(buffer, "  router {}, expires {}\n", router.ip_address_.to_string(), Until(router.expires_));
-            }
-
-            if (status.managed_ || status.other_configuration_)
-            {
-                context << minstd::format(buffer, "  a router asks for DHCPv6: {}\n", status.managed_ ? "addresses and the rest" : "all but addresses");
-            }
-
-            if (!status.lease_.ip_address_.is_unspecified())
-            {
-                context << minstd::format(buffer, "  dhcpv6 {}, lease {}, renew {}, expires {}\n", minimaltcpip::dhcpv6_client::to_string(status.dhcpv6_state_),
-                                          status.lease_.ip_address_.to_string(), Until(status.lease_.renew_), Until(status.lease_.valid_until_));
-            }
-            else if ((status.dhcpv6_state_ != minimaltcpip::dhcpv6_client::client_state::STOPPED) &&
-                     (status.dhcpv6_state_ != minimaltcpip::dhcpv6_client::client_state::IDLE))
-            {
-                context << minstd::format(buffer, "  dhcpv6 {}\n", minimaltcpip::dhcpv6_client::to_string(status.dhcpv6_state_));
-            }
-
-            const Ipv6NeighboursResult neighbours = GetIpv6Neighbours(name);
-
-            for (uint32_t n = 0; neighbours && (n < neighbours->count_); n++)
-            {
-                const neighbour_cache::entry &neighbour = neighbours->entries_[n];
-                const bool resolved = (neighbour.state_ != neighbour_cache::entry_state::INCOMPLETE);
-
-                context << minstd::format(buffer, "  neighbour {} {}, {}\n", neighbour.ip_address_.to_string(),
-                                          resolved ? neighbour.mac_address_.to_string() : minimaltcpip::mac_address::string_type("(resolving)"),
-                                          ToString(neighbour.state_));
+                if (family == NETWORK_IPV4)
+                {
+                    context << minstd::format(buffer, "  neighbour {:<16} {}\n", address->to_string(), mac);
+                }
+                else
+                {
+                    context << minstd::format(buffer, "  neighbour {} {}, {}\n", address->to_string(), mac, NeighbourText(neighbour.state));
+                }
             }
         }
 
-        //  A static address not yet in use; DHCP shows its own check.
-
-        void ShowAddressCheck(CLISessionContext &context, minstd::string_view name)
+        void ShowIpv6(CLISessionContext &context, const NetworkIpv6Status &status)
         {
-            const AddressStatusResult status = GetAddressStatus(name);
-            const DhcpStatusResult dhcp = GetDhcpStatus(name);
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const ipv6_address dns_server = Ipv6From(status.dns_server);
+            const ipv6_address lease = Ipv6From(status.lease_address);
+            const minstd::string_view dhcpv6 = Dhcpv6Text(status.dhcpv6_state);
 
-            if (!status || dhcp)
+            context << minstd::format(buffer, "  ipv6 {}, DNS {}\n", network_stack::to_string(static_cast<ipv6_state>(status.reach)),
+                                      dns_server.is_unspecified() ? ipv6_address::string_type("none") : dns_server.to_string());
+
+            for (uint32_t i = 0; i < status.address_count; i++)
             {
-                return;
+                const NetworkIpv6Address &address = status.addresses[i];
+
+                context << minstd::format(buffer, "  inet6 {}/{}, {}, {}, valid {}\n", Ipv6From(address.bytes).to_string(), address.prefix_length,
+                                          SourceText(address.source), StateText(address), Until(address.valid_until));
             }
 
-            if (*status == network_stack::address_state::CHECKING)
+            for (uint32_t i = 0; i < status.router_count; i++)
+            {
+                context << minstd::format(buffer, "  router {}, expires {}\n", Ipv6From(status.routers[i].address).to_string(), Until(status.routers[i].expires));
+            }
+
+            if ((status.managed != 0) || (status.other_configuration != 0))
+            {
+                context << minstd::format(buffer, "  a router asks for DHCPv6: {}\n", (status.managed != 0) ? "addresses and the rest" : "all but addresses");
+            }
+
+            if (!lease.is_unspecified())
+            {
+                context << minstd::format(buffer, "  dhcpv6 {}, lease {}, renew {}, expires {}\n", dhcpv6, lease.to_string(), Until(status.lease_renew),
+                                          Until(status.lease_valid_until));
+            }
+            else if ((status.dhcpv6_state != NETWORK_DHCPV6_STOPPED) && (status.dhcpv6_state != NETWORK_DHCPV6_IDLE))
+            {
+                context << minstd::format(buffer, "  dhcpv6 {}\n", dhcpv6);
+            }
+        }
+
+        void ShowIpv4(CLISessionContext &context, minstd::string_view name, const NetworkInterface &interface)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const NetworkValue<NetworkDhcp> dhcp = GetDhcpStatus(name);
+
+            if (dhcp)
+            {
+                ShowDhcp(context, *dhcp);
+            }
+
+            if (interface.ipv4.state == NETWORK_ADDRESS_IN_USE)
+            {
+                context << minstd::format(buffer, "  inet {}/{}, gateway {}, DNS {}\n", Ipv4From(interface.ipv4.bytes).to_string(), interface.ipv4.prefix_length,
+                                          OrNone(Ipv4From(interface.gateway)), OrNone(Ipv4From(interface.dns_server)));
+            }
+            else if (!dhcp && (interface.ipv4.state == NETWORK_ADDRESS_CHECKING))
             {
                 context << "  address being checked with ARP\n";
             }
-            else if (*status == network_stack::address_state::CONFLICT)
+            else if (!dhcp && (interface.ipv4.state == NETWORK_ADDRESS_CONFLICT))
             {
                 context << "  address conflict: another host has it\n";
             }
         }
 
-        void ShowInterfaces(CLISessionContext &context)
+        void ShowInterface(CLISessionContext &context, minstd::string_view name)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const NetworkValue<NetworkInterface> interface = GetNetworkInterface(name);
 
-            for (uint32_t i = 0; i < NetworkInterfaceCount(); i++)
+            if (!interface)
             {
-                network_interface &nic = *GetNetworkInterface(i);
+                context << minstd::format(buffer, "{}: {}\n", name, ToString(interface.result_code()));
+                return;
+            }
 
-                const interface_counters counters = nic.counters();
-                const minstd::optional<uint32_t> mtu = nic.mtu();
-                minstd::fixed_string<16> mtu_text("unknown");
+            minstd::fixed_string<16> mtu("unknown");
 
-                if (mtu)
-                {
-                    minstd::format(mtu_text, "{}", *mtu);
-                }
+            if (interface->mtu != 0)
+            {
+                minstd::format(mtu, "{}", interface->mtu);
+            }
 
-                context << minstd::format(buffer, "{}: link {}, MAC {}, MTU {}\n", nic.name(), nic.link_up() ? "up" : "down",
-                                          nic.address().to_string(), mtu_text);
-                context << minstd::format(buffer, "  {} frames ({} bytes) received, {} ({} bytes) sent\n", counters.frames_received_,
-                                          counters.bytes_received_, counters.frames_sent_, counters.bytes_sent_);
+            context << minstd::format(buffer, "{}: link {}, MAC {}, MTU {}\n", name, (interface->link_up != 0) ? "up" : "down",
+                                      mac_address(interface->mac).to_string(), mtu);
+            context << minstd::format(buffer, "  {} frames ({} bytes) received, {} ({} bytes) sent\n", interface->frames_received, interface->bytes_received,
+                                      interface->frames_sent, interface->bytes_sent);
 
-                const ConfigurationResult configured = GetNetworkInterfaceConfiguration(nic.name());
+            const NetworkValue<NetworkIpv6Status> ipv6 = GetIpv6Status(name);
+            const bool has_ipv4 = interface->ipv4_mode != NETWORK_OFF;
+            const bool has_ipv6 = ipv6 && (ipv6->reach != NETWORK_REACH_OFF);
 
-                if (!configured && (configured.result_code() != NetworkResult::NO_ADDRESS))
-                {
-                    context << "  not configured\n";
-                    continue;
-                }
+            if (!has_ipv4 && !has_ipv6)
+            {
+                context << "  not configured\n";
+                return;
+            }
 
-                ShowDhcp(context, nic.name());
+            const NetworkValue<NetworkNeighbours> neighbours = GetNeighbours(name);
 
-                if (!configured)
-                {
-                    ShowAddressCheck(context, nic.name());
-                    ShowIpv6(context, nic.name());
-                    continue;
-                }
+            if (has_ipv4)
+            {
+                ShowIpv4(context, name, *interface);
+                ShowNeighbours(context, neighbours.value_or(NetworkNeighbours()), NETWORK_IPV4);
+            }
 
-                const network_stack::configuration &configuration = *configured;
-
-                context << minstd::format(buffer, "  inet {}/{}, gateway {}, DNS {}\n", configuration.ip_address_.to_string(),
-                                          configuration.prefix_length_,
-                                          configuration.gateway_ip_address_.is_unspecified() ? "none" : configuration.gateway_ip_address_.to_string(),
-                                          configuration.dns_server_ip_address_.is_unspecified() ? "none" : configuration.dns_server_ip_address_.to_string());
-
-                const NeighboursResult neighbours = GetNeighbours(nic.name());
-
-                for (uint32_t n = 0; neighbours && (n < neighbours->count_); n++)
-                {
-                    const arp_cache::entry &neighbour = neighbours->entries_[n];
-                    const bool resolved = (neighbour.state_ == arp_cache::entry_state::RESOLVED);
-
-                    context << minstd::format(buffer, "  neighbour {:<16} {}\n", neighbour.ip_address_.to_string(),
-                                              resolved ? neighbour.mac_address_.to_string() : "(resolving)");
-                }
-
-                ShowIpv6(context, nic.name());
+            if (has_ipv6)
+            {
+                ShowIpv6(context, *ipv6);
+                ShowNeighbours(context, neighbours.value_or(NetworkNeighbours()), NETWORK_IPV6);
             }
         }
 
         void ShowCounters(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const NetworkValue<NetworkCounters> counters = GetNetworkCounters();
+
+            if (!counters)
+            {
+                return;
+            }
 
             context << "counters:\n";
 
-            for (uint32_t i = 0; i < static_cast<uint32_t>(network_stack::counter::COUNT); i++)
+            for (const NetworkCounter &counter : *counters)
             {
-                const network_stack::counter counter = static_cast<network_stack::counter>(i);
-
-                context << minstd::format(buffer, "  {:<24} {}\n", network_stack::to_string(counter), GetNetworkCounter(counter));
+                context << minstd::format(buffer, "  {:<24} {}\n", counter.name, counter.value);
             }
         }
 
@@ -404,8 +434,7 @@ namespace cli::commands
 
             const NetworkResult result = ConfigureNetworkInterface(minstd::string_view(name), configuration);
 
-            context << minstd::format(buffer, "{}: {}\n", name,
-                                      (result == NetworkResult::SUCCESS) ? "configured, checking the address with ARP" : ToString(result));
+            context << minstd::format(buffer, "{}: {}\n", name, TextOf(result, "configured, checking the address with ARP"));
         }
 
         void Dhcp(CommandParser &parser, CLISessionContext &context)
@@ -421,7 +450,7 @@ namespace cli::commands
 
             const NetworkResult result = StartDhcp(minstd::string_view(name));
 
-            context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "DHCP started" : ToString(result));
+            context << minstd::format(buffer, "{}: {}\n", name, TextOf(result, "DHCP started"));
         }
 
         //  net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS], or net ipv6 INTERFACE off.
@@ -444,7 +473,7 @@ namespace cli::commands
             {
                 const NetworkResult result = StopIpv6(minstd::string_view(name));
 
-                context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "IPv6 off" : ToString(result));
+                context << minstd::format(buffer, "{}: {}\n", name, TextOf(result, "IPv6 off"));
                 return;
             }
 
@@ -500,7 +529,7 @@ namespace cli::commands
 
             const NetworkResult result = StartIpv6(minstd::string_view(name), settings);
 
-            context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "IPv6 started, checking its addresses" : ToString(result));
+            context << minstd::format(buffer, "{}: {}\n", name, TextOf(result, "IPv6 started, checking its addresses"));
         }
 
         void Down(CommandParser &parser, CLISessionContext &context)
@@ -516,189 +545,29 @@ namespace cli::commands
 
             const NetworkResult result = DeconfigureNetworkInterface(minstd::string_view(name));
 
-            context << minstd::format(buffer, "{}: {}\n", name, (result == NetworkResult::SUCCESS) ? "deconfigured" : ToString(result));
+            context << minstd::format(buffer, "{}: {}\n", name, TextOf(result, "deconfigured"));
         }
 
-        //  An IPv4 packet as the stack would judge it, so a dropped one shows why.  The frame has its whole length, but
-        //      only its first 'captured' bytes are the packet's; the rest are zeros.
-
-        void DescribeIPv4(CLISessionContext &context, const ethernet_frame &frame, size_t captured)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const ipv4_header::parse_result header = ipv4_header::parse(frame);
-
-            if (!header)
-            {
-                const byte_view data = frame.payload();
-
-                context << minstd::format(buffer, "IPv4, malformed: {}; header", ipv4_header::to_string(header.error()));
-
-                for (size_t i = 0; (i < ipv4_header::SIZE) && (ethernet_header::SIZE + i < captured); i++)
-                {
-                    context << minstd::format(buffer, " {:02x}", static_cast<uint32_t>(data[i]));
-                }
-
-                return;
-            }
-
-            context << minstd::format(buffer, "IPv4 {} > {}, ttl {}, length {}", header->source().to_string(),
-                                      header->destination().to_string(), static_cast<uint32_t>(header->ttl()), header->total_length());
-
-            const byte_view payload = header->payload();
-            const size_t payload_offset = ethernet_header::SIZE + header->header_length();
-            const size_t held = (captured > payload_offset) ? captured - payload_offset : 0;
-
-            if (header->is_fragment())
-            {
-                context << ", a fragment";
-            }
-            else if ((header->protocol() == ipv4_header::PROTOCOL_ICMP) && (held >= icmp_message::HEADER_SIZE))
-            {
-                const bool echo = (payload[0] == icmp_message::ECHO_REQUEST) || (payload[0] == icmp_message::ECHO_REPLY);
-
-                context << minstd::format(buffer, ", ICMP type {} code {}", static_cast<uint32_t>(payload[0]), static_cast<uint32_t>(payload[1]));
-
-                if (echo)
-                {
-                    context << minstd::format(buffer, " id {:#x} seq {}", static_cast<uint32_t>(payload.be16(4)), static_cast<uint32_t>(payload.be16(6)));
-                }
-            }
-            else if ((header->protocol() == ipv4_header::PROTOCOL_UDP) && (held >= udp_datagram::HEADER_SIZE))
-            {
-                context << minstd::format(buffer, ", UDP {} > {}", static_cast<uint32_t>(payload.be16(0)), static_cast<uint32_t>(payload.be16(2)));
-            }
-            else
-            {
-                context << minstd::format(buffer, ", protocol {}", static_cast<uint32_t>(header->protocol()));
-            }
-        }
-
-        //  An IPv6 packet, as DescribeIPv4() shows an IPv4 one.
-
-        void DescribeIPv6(CLISessionContext &context, const ethernet_frame &frame, size_t captured)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const ipv6_header::parse_result header = ipv6_header::parse(frame);
-
-            if (!header)
-            {
-                context << minstd::format(buffer, "IPv6, malformed: {}", ipv6_header::to_string(header.error()));
-                return;
-            }
-
-            context << minstd::format(buffer, "IPv6 {} > {}, hop limit {}, length {}", header->source().to_string(), header->destination().to_string(),
-                                      static_cast<uint32_t>(header->hop_limit()), header->bytes().length());
-
-            const minstd::optional<minimaltcpip::ipv6_upper_layer> upper = header->upper_layer();
-
-            if (!upper)
-            {
-                context << ", a fragment";
-                return;
-            }
-
-            const byte_view payload = upper->bytes_;
-            const size_t payload_offset = ethernet_header::SIZE + header->bytes().length() - payload.length();
-            const size_t held = (captured > payload_offset) ? captured - payload_offset : 0;
-
-            if ((upper->protocol_ == ipv6_header::PROTOCOL_ICMPV6) && (held >= icmp_message::HEADER_SIZE))
-            {
-                const bool echo = (payload[0] == minimaltcpip::icmpv6::ECHO_REQUEST) || (payload[0] == minimaltcpip::icmpv6::ECHO_REPLY);
-
-                context << minstd::format(buffer, ", ICMPv6 type {} code {}", static_cast<uint32_t>(payload[0]), static_cast<uint32_t>(payload[1]));
-
-                if (echo)
-                {
-                    context << minstd::format(buffer, " id {:#x} seq {}", static_cast<uint32_t>(payload.be16(4)), static_cast<uint32_t>(payload.be16(6)));
-                }
-            }
-            else if ((upper->protocol_ == ipv4_header::PROTOCOL_UDP) && (held >= udp_datagram::HEADER_SIZE))
-            {
-                context << minstd::format(buffer, ", UDP {} > {}", static_cast<uint32_t>(payload.be16(0)), static_cast<uint32_t>(payload.be16(2)));
-            }
-            else
-            {
-                context << minstd::format(buffer, ", protocol {}", static_cast<uint32_t>(upper->protocol_));
-            }
-
-            if (upper->fragmented_)
-            {
-                context << ", first fragment";
-            }
-        }
-
-        void ShowTrace(CLISessionContext &context, const network_interface &nic)
+        void ShowTrace(CLISessionContext &context, minstd::string_view name)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t index = 0;
+            NetworkValue<TraceText> frame = GetTracedFrame(name, index);
 
-            for (;; index++)
+            while (frame)
             {
-                const network_interface::trace_result traced = nic.traced_frame(index);
-
-                if (!traced)
-                {
-                    break;
-                }
-
-                const frame_trace &frame = *traced;
-                const size_t captured = frame.bytes_.length();
-                byte_buffer<ethernet_frame::CAPACITY> padded(frame.bytes_.view());
-
-                padded.append_zeros(frame.length_ - captured);
-
-                const ethernet_frame copy(padded.view());
-
-                const ethernet_header::parse_result header = ethernet_header::parse(copy);
-
-                if (!header)
-                {
-                    context << minstd::format(buffer, "{:>3} {} {} bytes: Ethernet, {}\n", index + 1, frame.outbound_ ? "out" : "in ",
-                                              static_cast<uint32_t>(frame.length_), ethernet_header::to_string(header.error()));
-                    continue;
-                }
-
-                context << minstd::format(buffer, "{:>3} {} {} > {}, {} bytes: ", index + 1, frame.outbound_ ? "out" : "in ",
-                                          header->source().to_string(), header->destination().to_string(),
-                                          static_cast<uint32_t>(frame.length_));
-
-                if (header->ethertype() == ethernet_header::ETHERTYPE_IPV4)
-                {
-                    DescribeIPv4(context, copy, captured);
-                }
-                else if (header->ethertype() == ethernet_header::ETHERTYPE_IPV6)
-                {
-                    DescribeIPv6(context, copy, captured);
-                }
-                else if (header->ethertype() == ethernet_header::ETHERTYPE_ARP)
-                {
-                    const arp_packet::parse_result arp = arp_packet::parse(copy);
-
-                    if (!arp)
-                    {
-                        context << minstd::format(buffer, "ARP, malformed: {}", arp_packet::to_string(arp.error()));
-                    }
-                    else
-                    {
-                        context << minstd::format(buffer, "ARP {} {}", (arp->operation() == arp_packet::REQUEST) ? "who has" : "reply,",
-                                                  (arp->operation() == arp_packet::REQUEST) ? arp->target_address().to_string()
-                                                                                           : arp->sender_address().to_string());
-
-                        if (arp->operation() != arp_packet::REQUEST)
-                        {
-                            context << minstd::format(buffer, " is at {}", arp->sender_hardware().to_string());
-                        }
-                    }
-                }
-                else
-                {
-                    context << minstd::format(buffer, "ethertype {:#06x}", static_cast<uint32_t>(header->ethertype()));
-                }
-
-                context << "\n";
+                context << minstd::format(buffer, "{:>3} {}\n", ++index, *frame);
+                frame = GetTracedFrame(name, index);
             }
 
-            context << minstd::format(buffer, "{}: {} frame(s) traced\n", nic.name(), index);
+            if (frame.result_code() == NetworkResult::NOT_FOUND)
+            {
+                context << minstd::format(buffer, "{}: {} frame(s) traced\n", name, index);
+            }
+            else
+            {
+                context << minstd::format(buffer, "{}: {}\n", name, ToString(frame.result_code()));
+            }
         }
 
         void Trace(CommandParser &parser, CLISessionContext &context)
@@ -713,24 +582,35 @@ namespace cli::commands
                 return;
             }
 
-            const NetworkInterfaceResult nic = FindNetworkInterface(minstd::string_view(name));
+            if (action != nullptr)
+            {
+                ShowTrace(context, minstd::string_view(name));
+                return;
+            }
 
-            if (!nic)
-            {
-                context << minstd::format(buffer, "{}: no such interface\n", name);
-            }
-            else if (action != nullptr)
-            {
-                ShowTrace(context, *nic);
-            }
-            else if (nic->start_trace())
+            const NetworkResult result = StartTrace(minstd::string_view(name));
+
+            if (result == NetworkResult::SUCCESS)
             {
                 context << minstd::format(buffer, "{}: tracing ARP, unicast IPv4 and IPv6 frames both ways; `net trace {} show` to see them\n", name, name);
             }
             else
             {
-                context << minstd::format(buffer, "{}: can't be traced\n", name);
+                context << minstd::format(buffer, "{}: {}\n", name, ToString(result));
             }
+        }
+
+        bool IsInterface(minstd::string_view name)
+        {
+            for (const minstd::string_view interface : NetworkInterfaceNames())
+            {
+                if (interface == name)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         //  An address of either family, and after a '%' the interface a link-local one is on: "fe80::1%tnic0".
@@ -758,7 +638,7 @@ namespace cli::commands
 
             const minstd::string_view zone = text.substr(percent + 1);
 
-            if (!FindNetworkInterface(zone))
+            if (!IsInterface(zone))
             {
                 return minstd::nullopt;
             }
@@ -800,10 +680,9 @@ namespace cli::commands
 
             const UdpBlastResult result = UdpBlast(destination, DISCARD_PORT, length, milliseconds(seconds * 1000ULL), host->zone_);
 
-            if (result.state_ != UdpResultCode::SUCCESS)
+            if (result.result_ != NetworkResult::SUCCESS)
             {
-                context << minstd::format(buffer, "{}: {}\n", destination.to_string(),
-                                          (result.state_ == UdpResultCode::NO_ROUTE) ? "no route, or the next hop didn't resolve" : ToString(result.state_));
+                context << minstd::format(buffer, "{}: {}\n", destination.to_string(), ToString(result.result_));
                 return;
             }
 
@@ -904,13 +783,13 @@ namespace cli::commands
 
             if (result.connections_ == 0)
             {
-                context << minstd::format(buffer, "{} port {}: {}\n", address, port->value(), ToString(result.state_));
+                context << minstd::format(buffer, "{} port {}: {}\n", address, port->value(), ToString(result.result_));
                 return;
             }
 
-            if (result.state_ != TcpResultCode::SUCCESS)
+            if (result.result_ != NetworkResult::SUCCESS)
             {
-                context << minstd::format(buffer, "{} port {}: {}, after {} bytes\n", address, port->value(), ToString(result.state_), result.bytes_);
+                context << minstd::format(buffer, "{} port {}: {}, after {} bytes\n", address, port->value(), ToString(result.result_), result.bytes_);
                 return;
             }
 
@@ -936,9 +815,9 @@ namespace cli::commands
 
             const TcpTransferResult result = TcpSink(*port, milliseconds(seconds * 1000ULL));
 
-            if (result.state_ != TcpResultCode::SUCCESS)
+            if (result.result_ != NetworkResult::SUCCESS)
             {
-                context << minstd::format(buffer, "port {}: {}\n", port->value(), ToString(result.state_));
+                context << minstd::format(buffer, "port {}: {}\n", port->value(), ToString(result.result_));
                 return;
             }
 
@@ -960,29 +839,36 @@ namespace cli::commands
                 return;
             }
 
-            const NetworkInterfaceResult nic = FindNetworkInterface(minstd::string_view(name));
+            const NetworkValue<NetworkInterface> before = GetNetworkInterface(minstd::string_view(name));
+            const int64_t start_ms = NetworkNow();
 
-            if (!nic)
+            if (!before)
             {
-                context << minstd::format(buffer, "{}: no such interface\n", name);
+                context << minstd::format(buffer, "{}: {}\n", name, ToString(before.result_code()));
                 return;
             }
 
             context << minstd::format(buffer, "{}: counting for {} s\n", name, seconds);
 
-            const interface_counters before = nic->counters();
-            const uint64_t start_ms = NowMs();
-
             task::Task::GetTask().SleepFor(milliseconds(seconds * 1000ULL));
 
-            const interface_counters after = nic->counters();
-            const uint64_t elapsed_us = (NowMs() - start_ms) * 1000;
-            const uint64_t in = CentiMbps(after.bytes_received_ - before.bytes_received_, elapsed_us);
-            const uint64_t out = CentiMbps(after.bytes_sent_ - before.bytes_sent_, elapsed_us);
+            const NetworkValue<NetworkInterface> after = GetNetworkInterface(minstd::string_view(name));
+
+            //  A service that was restarted counts from 0.
+
+            if (!after || (after->frames_received < before->frames_received) || (after->frames_sent < before->frames_sent))
+            {
+                context << minstd::format(buffer, "{}: {}\n", name, ToString(after ? NetworkResult::STALE_HANDLE : after.result_code()));
+                return;
+            }
+
+            const uint64_t elapsed_us = static_cast<uint64_t>(NetworkNow() - start_ms) * 1000;
+            const uint64_t in = CentiMbps(after->bytes_received - before->bytes_received, elapsed_us);
+            const uint64_t out = CentiMbps(after->bytes_sent - before->bytes_sent, elapsed_us);
 
             context << minstd::format(buffer, "{}: received {} frames, {}.{:02} Mbit/s; sent {} frames, {}.{:02} Mbit/s\n", name,
-                                      after.frames_received_ - before.frames_received_, in / 100, in % 100,
-                                      after.frames_sent_ - before.frames_sent_, out / 100, out % 100);
+                                      after->frames_received - before->frames_received, in / 100, in % 100,
+                                      after->frames_sent - before->frames_sent, out / 100, out % 100);
         }
     } // namespace
 
@@ -992,7 +878,11 @@ namespace cli::commands
 
         if (token == nullptr)
         {
-            ShowInterfaces(context);
+            for (const minstd::string_view name : NetworkInterfaceNames())
+            {
+                ShowInterface(context, name);
+            }
+
             ShowCounters(context);
         }
         else if (Matches(token, "up"))
@@ -1063,15 +953,15 @@ namespace cli::commands
 
         if (!host)
         {
-            const ResolveResult resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
+            const LookupOutcome resolved = Resolve(minstd::string_view(target), RESOLVE_TIMEOUT);
 
-            if (!resolved || resolved->addresses_.empty())
+            if (resolved.result_ != NetworkResult::SUCCESS)
             {
-                context << minstd::format(buffer, "ping: {}: {}\n", target, ToString(resolved));
+                context << minstd::format(buffer, "ping: {}: {}\n", target, ToString(resolved.result_));
                 return;
             }
 
-            host = Host{.address_ = resolved->addresses_.front(), .zone_ = {}};
+            host = Host{.address_ = resolved.addresses_.front(), .zone_ = {}};
             context << minstd::format(buffer, "{} is {}\n", target, host->address_.to_string());
         }
 
@@ -1081,23 +971,23 @@ namespace cli::commands
 
         for (uint32_t sequence = 1; sequence <= count; sequence++)
         {
-            const PingResult result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT, host->zone_);
+            const PingOutcome result = Ping(destination, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT, host->zone_);
 
-            if (result && (result->state_ == network_stack::echo_state::REPLIED))
+            if (result.result_ == NetworkResult::SUCCESS)
             {
                 received++;
                 context << minstd::format(buffer, "{} bytes from {}: seq={} time={}.{:03} ms\n", PING_PAYLOAD + 8,
-                                          result->responder_.to_string(), sequence, result->round_trip_us_ / 1000,
-                                          result->round_trip_us_ % 1000);
+                                          result.responder_.to_string(), sequence, result.round_trip_us_ / 1000,
+                                          result.round_trip_us_ % 1000);
             }
-            else if (result && (result->state_ == network_stack::echo_state::UNREACHABLE))
+            else if (result.result_ == NetworkResult::UNREACHABLE)
             {
-                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result->responder_.to_string(), sequence,
-                                          result->error_type_, result->error_code_);
+                context << minstd::format(buffer, "from {}: seq={} ICMP type {} code {}\n", result.responder_.to_string(), sequence,
+                                          result.error_type_, result.error_code_);
             }
             else
             {
-                context << minstd::format(buffer, "seq={}: {}\n", sequence, ToString(result));
+                context << minstd::format(buffer, "seq={}: {}\n", sequence, ToString(result.result_));
             }
 
             if (sequence < count)
@@ -1120,22 +1010,28 @@ namespace cli::commands
             return;
         }
 
-        const ResolveResult result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
-
-        if (result && !result->addresses_.empty())
+        if (!dns_name::parse(minstd::string_view(name)))
         {
-            context << minstd::format(buffer, "{}: {}", name, result->addresses_.front().to_string());
+            context << minstd::format(buffer, "{}: bad name\n", name);
+            return;
+        }
 
-            for (size_t i = 1; i < result->addresses_.size(); i++)
+        const LookupOutcome result = Resolve(minstd::string_view(name), RESOLVE_TIMEOUT);
+
+        if (result.result_ == NetworkResult::SUCCESS)
+        {
+            context << minstd::format(buffer, "{}: {}", name, result.addresses_.front().to_string());
+
+            for (size_t i = 1; i < result.addresses_.size(); i++)
             {
-                context << minstd::format(buffer, ", {}", result->addresses_[i].to_string());
+                context << minstd::format(buffer, ", {}", result.addresses_[i].to_string());
             }
 
-            context << (result->cached_ ? " (cached)\n" : "\n");
+            context << ((result.queries_ == 0) ? " (cached)\n" : "\n");
         }
         else
         {
-            context << minstd::format(buffer, "{}: {}\n", name, ToString(result));
+            context << minstd::format(buffer, "{}: {}\n", name, ToString(result.result_));
         }
     }
 } // namespace cli::commands

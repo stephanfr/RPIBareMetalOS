@@ -10,9 +10,9 @@
 #include <string_view>
 #include <utility>
 
-#include "address_conversion.h"
 #include "frame_text.h"
 #include "interface_report.h"
+#include "net/address_conversion.h"
 
 namespace
 {
@@ -20,7 +20,6 @@ namespace
     using minimaltcpip::completion_event;
     using minimaltcpip::completion_events;
     using minimaltcpip::ip_address;
-    using minimaltcpip::ipv4_address;
     using minimaltcpip::ipv6_address;
     using minimaltcpip::network_stack;
     using minimaltcpip::tcp_connection;
@@ -35,28 +34,6 @@ namespace
     NetworkReply Answer(int32_t result)
     {
         return NetworkReply{.result = result, .length = 0, .handle = 0, .size = 0, .address = {}};
-    }
-
-    ipv4_address Ipv4From(const uint8_t (&bytes)[16])
-    {
-        return ipv4_address(byte_view(bytes).be32(0));
-    }
-
-    using HostResult = minstd::value_result<minstd::simple_success_or_failure, ip_address>;
-
-    HostResult HostFrom(const NetworkAddress &address)
-    {
-        if (address.family == NETWORK_IPV4)
-        {
-            return ip_address(Ipv4From(address.bytes));
-        }
-
-        if (address.family == NETWORK_IPV6)
-        {
-            return ip_address(ipv6_address(byte_view(address.bytes)));
-        }
-
-        return minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
     }
 
     int32_t ResultOf(network_stack::connect_tcp_result_code code)
@@ -315,7 +292,7 @@ namespace
 
     minstd::optional<ipv6_address> Ipv6Unless0(const uint8_t (&bytes)[16])
     {
-        const ipv6_address address{byte_view(bytes)};
+        const ipv6_address address = Ipv6From(bytes);
 
         return address.is_unspecified() ? minstd::optional<ipv6_address>() : minstd::optional<ipv6_address>(address);
     }
@@ -336,7 +313,7 @@ namespace
 
         if (address || (wanted.mode == NETWORK_STATIC))
         {
-            settings.address_ = minimaltcpip::ipv6_prefix{.ip_address_ = ipv6_address(byte_view(wanted.address)), .length_ = wanted.prefix_length};
+            settings.address_ = minimaltcpip::ipv6_prefix{.ip_address_ = Ipv6From(wanted.address), .length_ = wanted.prefix_length};
         }
 
         minimaltcpip::stack_key::bytes_type secret;
@@ -751,7 +728,7 @@ NetworkReply SocketService::Configure(uint32_t client, uint32_t interface, uint6
 NetworkReply SocketService::Connect(uint32_t client, const NetworkRequest &request)
 {
     const GroupResult group = Group(request.interface);
-    const HostResult host = HostFrom(request.address);
+    const minstd::optional<ip_address> host = AddressFrom(request.address);
 
     if (!group || !host)
     {
@@ -888,7 +865,7 @@ NetworkReply SocketService::Send(Socket &socket, const NetworkRequest &request, 
 
     if (socket.udp_)
     {
-        const HostResult host = HostFrom(request.address);
+        const minstd::optional<ip_address> host = AddressFrom(request.address);
 
         if (!host)
         {
@@ -1088,7 +1065,7 @@ NetworkReply SocketService::StartLookup(uint32_t client, const NetworkRequest &r
 NetworkReply SocketService::StartPing(uint32_t client, const NetworkRequest &request)
 {
     const GroupResult group = Group(request.interface);
-    const HostResult host = HostFrom(request.address);
+    const minstd::optional<ip_address> host = AddressFrom(request.address);
 
     if (!group || !host || (request.sequence > UINT16_MAX))
     {

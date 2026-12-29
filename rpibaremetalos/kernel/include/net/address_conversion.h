@@ -7,12 +7,13 @@
 #include <string.h>
 
 #include <bytes>
+#include <optional>
 
 #include <minimaltcpip.h>
 
-#include "network.h"
+#include "uapi/network.h"
 
-//  Addresses between the stack's types and the channel's (network.h).
+//  Addresses between minimaltcpip's types and the network channel's (uapi/network.h).
 
 template <size_t N>
 inline void Put(const minimaltcpip::ipv4_address &address, uint8_t (&bytes)[N])
@@ -50,4 +51,36 @@ inline NetworkAddress AddressOf(const minimaltcpip::ip_address &address, uint16_
     }
 
     return result;
+}
+
+//  The first four of 'bytes'.
+
+template <size_t N>
+inline minimaltcpip::ipv4_address Ipv4From(const uint8_t (&bytes)[N])
+{
+    static_assert(N >= 4);
+
+    return minimaltcpip::ipv4_address(minstd::byte_view(bytes).be32(0));
+}
+
+inline minimaltcpip::ipv6_address Ipv6From(const uint8_t (&bytes)[16])
+{
+    return minimaltcpip::ipv6_address(minstd::byte_view(bytes));
+}
+
+//  Nothing if it is of neither family.
+
+inline minstd::optional<minimaltcpip::ip_address> AddressFrom(const NetworkAddress &address)
+{
+    if (address.family == NETWORK_IPV4)
+    {
+        return minimaltcpip::ip_address(Ipv4From(address.bytes));
+    }
+
+    if (address.family == NETWORK_IPV6)
+    {
+        return minimaltcpip::ip_address(Ipv6From(address.bytes));
+    }
+
+    return minstd::nullopt;
 }

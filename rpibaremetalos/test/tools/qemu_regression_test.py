@@ -399,34 +399,33 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 print(f'\nFAIL [{command}]: {output.strip()}')
                 failures += 1
 
-        # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
-        # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
-        # and the driver restarted.  Then the IPv4 stack over it: a static address another host has, refused, and one
-        # checked by ARP before use; ARP, pings out and in, an ICMP error, a silent neighbour, a lost ARP request,
-        # malformed frames, a burst, TCP to the peer's echo and discard services, and a driver restart while
-        # configured, which ends the TCP connection open across it.  Then a DHCP lease after a lost DISCOVER,
-        # DNS lookups, cached and lost, UDP echoes, one of them in fragments, port unreachable ending an exchange and a
-        # lookup, a renewal, a NAK and the release.  Then IPv6, the test NIC its router: link-local and SLAAC addresses,
-        # pings both ways, DNS, UDP and TCP, a name's IPv4 address tried once its IPv6 one refused, the peer's own address
-        # found taken, and DHCPv6, first for the other configuration and then a lease, its renewal and release.
-        # Last, hello.bin takes the rings from the kernel, first alone and then while it serves a channel.
+        # test net -- first hello.bin has the test NIC's rings, alone and then while it serves a channel.  Then the
+        # network service has them: generated frames, the link following the driver, the driver killed mid-burst, and
+        # two protocol violations, each caught and the driver restarted.  Then the service's IPv4 stack: a static
+        # address another host has, refused, and one checked by ARP before use; ARP, pings out and in, an ICMP error,
+        # a silent neighbour, a lost ARP request, malformed frames, the driver swapped under pings, a burst, TCP to
+        # the peer's echo and discard services, and a driver restart while configured, which ends the TCP connection
+        # open across it.  Then a DHCP lease after a lost DISCOVER, DNS lookups, cached and lost, UDP echoes, one of
+        # them in fragments, port unreachable ending an exchange and a lookup, a renewal, a NAK and the release.  Then
+        # IPv6, the test NIC its router: link-local and SLAAC addresses, pings both ways, DNS, UDP and TCP, a name's
+        # IPv4 address tried once its IPv6 one refused, the peer's own address found taken, and DHCPv6, first for the
+        # other configuration and then a lease, its renewal and release.
         output = send_command('test net', timeout=300)
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
         blast_datagrams, blast_full = (int(blast.group(1)), int(blast.group(2))) if blast else (0, 0)
-        # So does the number it echoes until the driver has been swapped
-        echoed = re.search(r'swapped for \d+: (\d+) frames echoed intact', output)
-        swap_frames = int(echoed.group(1)) if echoed else 0
+        # So do its pings until the driver has been swapped
+        swapped_under = re.search(r'swapped for \d+: (\d+) pings answered meanwhile', output)
+        swap_pings = int(swapped_under.group(1)) if swapped_under else 0
         # Its IPv6 part prints what it added to the counters below, TCP's segments left out, as its timers make them vary
         ipv6_line = re.search(r'ipv6 counts:(.*)', output)
         v6 = {name: int(value) for name, value in re.findall(r'(\w+)=(\d+)', ipv6_line.group(1))} if ipv6_line else {}
         v6 = {name: v6.get(name, 0) for name in ('frames_sent', 'frames_received', 'ip_sent', 'ip_received', 'ip_dropped', 'udp_sent',
                                                  'udp_received', 'icmp_echo_replies', 'icmp_echoes_answered', 'dns_queries_sent',
                                                  'arp_requests_sent')}
-        check('test net', output, 'PASS: net test', 'echo: 10000 frames echoed intact',
-              '10000 generated frames received in sequence', 'link down and up through status posts',
-              'frames echoed intact meanwhile', 'killed mid-burst', 'after the kill: 100 frames echoed intact',
-              'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
+        check('test net', output, 'PASS: net test', '10000 generated frames taken by the network service, which answered meanwhile',
+              'link down and up as the driver says', 'pings answered meanwhile', 'killed mid-burst',
+              'receive head out of range: caught', 'oversize slot: caught',
               "static address: the gateway's refused, another host answered its probe",
               'static address: probed by ARP before use, then announced', 'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
               'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 next hop did not answer',
@@ -440,7 +439,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'tcp: a closed port refused the connection', 'tcp: a dropped segment was sent again, the echo intact',
               'tcp: data held by a zero window went when it opened', "tcp: the peer's RST ended the connection",
               'tcp: the restart ended the open connection, and a new one echoed',
-              'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
+              'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied',
               'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'dhcp: the address probed by ARP before use, then announced', 'ping over the lease: 3 of 3 replied',
               'nslookup peer.tnic: 10.0.2.2, then from the cache',
               'nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused', 'ping peer.tnic: 3 of 3 replied',
@@ -535,7 +534,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('net ipv6 tnic0 off')
         check('net ipv6', output, 'tnic0: IPv6 off')
         output = send_command('net down tnic0')
-        check('net down', output, 'tnic0: deconfigured')
+        check('net down', output, 'tnic0: not configured')
 
         # wifi: QEMU has no chip, and on raspi4b the chip's controller holds the SD card.
         output = send_command('wifi status')
@@ -605,7 +604,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('net blast')
         check('net blast', output, 'Usage: net blast ADDRESS[%INTERFACE] [SECONDS]')
         output = send_command('net blast 10.0.2.2 1')
-        check('net blast', output, "10.0.2.2: no route, or the next hop didn't resolve")
+        check('net blast', output, '10.0.2.2: no route')
         output = send_command('net rate tnic0 1')
         check('net rate', output, 'tnic0: received 0 frames, 0.00 Mbit/s; sent 0 frames, 0.00 Mbit/s')
 
@@ -793,15 +792,16 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
-        # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
-        # stop it; three of those restarts were for protocol errors.  Its ring client saw the driver swapped and killed once
-        # more: 2 starts, 1 restart, 2 kills.
+        # test net started the test NIC driver for its ring client, swapped it and restarted it after a kill, then stopped
+        # it.  It started it again for the network service and restarted it five times, each after a kill, twice for a
+        # protocol error, and stopped it: 8 starts, 6 restarts, 8 kills, and the swap.
+        # The network service started at boot, and test net stopped it and started it again: 2 starts, 1 kill.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 7 + 2),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4 + 1),
-                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6 + 2), (55, 'net.protocol_errors', 3)):
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2),
+                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
+                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6 + 2)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -920,8 +920,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         khz = 25000 if 'sd_speed=default' in extra_cmdline else 50000
         expect_stat(12, 'gauge', 'emmc.bus_clock_khz', lambda v: v == khz, f'== {khz}', sd_card)
 
-        # test net's frames: 10,300 echoed out and back, 10,000 generated plus at least 500 of the killed burst, and
-        # the frames it tried to send with the link down or the driver broken.  Over the static configuration the stack
+        # The network service's own counters, since test net started it: the ring client's frames aren't among them.  It
+        # received 10,000 generated frames and at least 500 of the killed burst.  Over the static configuration the stack
         # sent 226 IPv4 datagrams (216 pings and 10 answers), 7 ARP requests (two for the gateway, the second once the
         # link came back up and emptied the cache, three for the silent neighbour, two around the lost one) and one ARP
         # reply, and dropped 7 of the malformed datagrams at the IP layer.
@@ -954,26 +954,32 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
         # UDP sent but never reach the IP count or the ring.  Each TCP segment is one frame and one IP datagram.
         #
+        # The pings while the driver was swapped, 'swap_pings', were all answered.
+        #
         # The IPv6 part adds what it printed, 'v6'.
+        def expect_net_stat(stat_id: int, name: str, ok, describe: str) -> None:
+            expect_stat(stat_id, 'counter', f'net.{name}', ok, describe, r'[1-9]\d*')
+
         blast_sent = blast_datagrams + 1
-        frames_sent = 10632 + swap_frames + blast_sent + tcp_sent + v6['frames_sent']
-        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
-        expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 21018 + v6['frames_received'], f">= {21018 + v6['frames_received']}")
-        expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
-        ip_received = 289 + tcp_received + v6['ip_received']
-        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == ip_received, f'== {ip_received}')
-        ip_sent = 283 + blast_sent + tcp_sent + v6['ip_sent']
-        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == ip_sent, f'== {ip_sent}')
-        expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7 + v6['ip_dropped'], f"== {7 + v6['ip_dropped']}")
-        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 12 + v6['arp_requests_sent'], f"== {12 + v6['arp_requests_sent']}")
-        expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')
-        expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10 + v6['icmp_echoes_answered'], f"== {10 + v6['icmp_echoes_answered']}")
-        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 233 + v6['icmp_echo_replies'], f"== {233 + v6['icmp_echo_replies']}")
+        frames_sent = 332 + swap_pings + blast_sent + tcp_sent + v6['frames_sent']
+        expect_net_stat(1, 'frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
+        expect_net_stat(2, 'frames_received', lambda v: v >= 10718 + v6['frames_received'], f">= {10718 + v6['frames_received']}")
+        expect_net_stat(3, 'transmit_drops', lambda v: v >= blast_full, f'>= {blast_full}')
+        expect_net_stat(4, 'protocol_errors', lambda v: v == 2, '== 2')
+        ip_received = 289 + swap_pings + tcp_received + v6['ip_received']
+        expect_net_stat(5, 'ip_received', lambda v: v == ip_received, f'== {ip_received}')
+        ip_sent = 283 + swap_pings + blast_sent + tcp_sent + v6['ip_sent']
+        expect_net_stat(6, 'ip_sent', lambda v: v == ip_sent, f'== {ip_sent}')
+        expect_net_stat(7, 'ip_dropped', lambda v: v == 7 + v6['ip_dropped'], f"== {7 + v6['ip_dropped']}")
+        expect_net_stat(8, 'arp_requests_sent', lambda v: v == 12 + v6['arp_requests_sent'], f"== {12 + v6['arp_requests_sent']}")
+        expect_net_stat(9, 'arp_failures', lambda v: v == 1, '== 1')
+        expect_net_stat(10, 'icmp_echoes_answered', lambda v: v == 10 + v6['icmp_echoes_answered'], f"== {10 + v6['icmp_echoes_answered']}")
+        expect_net_stat(11, 'icmp_echo_replies', lambda v: v == 233 + swap_pings + v6['icmp_echo_replies'], f"== {233 + swap_pings + v6['icmp_echo_replies']}")
         udp_sent = 39 + blast_datagrams + blast_full + v6['udp_sent']
-        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == udp_sent, f'== {udp_sent}')
-        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 33 + v6['udp_received'], f"== {33 + v6['udp_received']}")
-        expect_stat(65, 'probe', 'net.dhcp_leases', lambda v: v == 2, '== 2')
-        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 5 + v6['dns_queries_sent'], f"== {5 + v6['dns_queries_sent']}")
+        expect_net_stat(12, 'udp_sent', lambda v: v == udp_sent, f'== {udp_sent}')
+        expect_net_stat(13, 'udp_received', lambda v: v == 33 + v6['udp_received'], f"== {33 + v6['udp_received']}")
+        expect_net_stat(14, 'dhcp_leases', lambda v: v == 2, '== 2')
+        expect_net_stat(15, 'dns_queries_sent', lambda v: v == 5 + v6['dns_queries_sent'], f"== {5 + v6['dns_queries_sent']}")
 
         # test addrspace — checks the address space / page table layer, including
         # that the syscall boundary range-checks before it walks.
@@ -1008,7 +1014,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'ping after the NIC driver broke the ring protocol: 5 of 5 replied',
               'the NIC driver restarted 2 times, and its link went down and up, under one service',
               'the service killed: old handles are stale, and the new service works',
-              'the service swapped: old handles are stale, and the new service works')
+              'the service swapped: old handles are stale, and the new service works',
+              'the service killed: the new one was told to use DHCP, and has a lease')
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
@@ -1231,4 +1238,3 @@ def main() -> int:
 
 if __name__ == '__main__':
     sys.exit(main())
-    

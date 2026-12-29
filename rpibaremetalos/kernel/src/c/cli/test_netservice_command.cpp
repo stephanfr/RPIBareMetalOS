@@ -9,14 +9,12 @@
 
 #include "cli/hello_program.h"
 #include "devices/physical_timer.h"
-#include "devices/wifi_chip.h"
-#include "devices/wifi_proxy.h"
 #include "heaps.h"
 #include "net/network.h"
 #include "net/network_client.h"
-#include "net/ring_network_interface.h"
 #include "services/driver_manager.h"
 #include "task/channels.h"
+#include "task/task_impl.h"
 #include "uapi/packet_ring.h"
 
 namespace cli::commands
@@ -43,10 +41,7 @@ namespace cli::commands
         constexpr uint32_t CLOSED_PORT = 81;
         constexpr uint32_t PREFIX = 24;
 
-        //  With both NICs.
-
         constexpr uint32_t TEST_NIC_INTERFACE = 1;
-        constexpr uint32_t WIFI_INTERFACE = 2;
 
         using Buffer = minstd::array<uint8_t, NETWORK_DATA_SIZE>;
 
@@ -671,14 +666,12 @@ namespace cli::commands
             RestartDriver(DriverId::TEST_NIC);
             session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the NIC driver wasn't killed");
 
-            //  Left in the rings, where the new driver must not take it: the service hasn't attached to it.
-
             const NetworkAnswer stranded =
                 AskNetwork({.operation = NETWORK_PING, .address = Ipv4(TEST_NIC_PEER_ADDRESS), .length = PING_BYTES, .timeout_ms = 3000, .sequence = 0});
 
             if (session.Check(recovered(starts + 1), "the service didn't recover from the NIC driver's kill"))
             {
-                session.Gives(Settle(stranded.reply_.handle), NETWORK_TIMED_OUT, "a ping sent while there was no NIC driver");
+                session.Check(!stranded.Gave(NETWORK_SUCCESS) || !Settle(stranded.reply_.handle).Gave(NETWORK_SUCCESS), "a ping sent while there was no NIC driver was answered");
                 (void)Close(stranded.reply_.handle);
                 (void)CheckPings(session, Ipv4(TEST_NIC_PEER_ADDRESS), "ping after the NIC driver was killed");
             }
@@ -699,7 +692,7 @@ namespace cli::commands
                                               GetDriverStatus(DriverId::TEST_NIC).starts - starts);
         }
 
-        //  A new service has neither the old one's handles nor its settings.
+        //  A new service has neither the old one's handles nor the settings it was given here.
 
         void CheckReplacement(Session &session, minstd::string_view how, bool (*replace)())
         {
@@ -729,6 +722,37 @@ namespace cli::commands
             {
                 session.Check(session.failures != failures, "no ping after the service was replaced");
             }
+        }
+
+        //  What an interface was told through the kernel's own calls, a new service is told too.
+
+        void CheckKeptSettings(Session &session)
+        {
+            const auto leased = []()
+            {
+                const NetworkValue<NetworkInterface> nic = GetNetworkInterface(TEST_NIC_INTERFACE_NAME);
+
+                return nic && (nic->ipv4_mode == NETWORK_AUTOMATIC) && (nic->ipv4.state == NETWORK_ADDRESS_IN_USE);
+            };
+
+            const uint32_t before = GetDriverStatus(DriverId::NETWORK).process_id;
+
+            if (!session.Check(StartDhcp(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "DHCP didn't start") ||
+                !session.Check(Await(leased, 3 * MAX_POLLS), "no lease"))
+            {
+                return;
+            }
+
+            RestartDriver(DriverId::NETWORK);
+
+            if (session.Check(Await([&]() { return (GetDriverStatus(DriverId::NETWORK).process_id != before) && leased(); }, 3 * MAX_POLLS),
+                              "the new service has no lease") &&
+                session.Check(AwaitPing(), "no ping over the new service's lease"))
+            {
+                session.context << "  the service killed: the new one was told to use DHCP, and has a lease\n";
+            }
+
+            session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
         }
 
         bool Kill()
@@ -816,266 +840,17 @@ namespace cli::commands
             CheckDriverRestarts(session);
             CheckReplacement(session, "the service killed", Kill);
             CheckReplacement(session, "the service swapped", Swap);
-        }
-
-        //  Over the air: the odd ping may be lost, and a driver that starts again joins again.
-
-        constexpr uint32_t WIFI_PINGS_NEEDED = 3;
-        constexpr uint32_t WIFI_POLLS = 9000;               //  90 s
-        constexpr uint64_t WIFI_PING_WAIT_US = 30000000;    //  the lease is asked for again, and its address checked
-        constexpr uint32_t HTTP_PORT = 80;
-        constexpr const char WIFI_NAME[] = "one.one.one.one";
-
-        //  The kernel's stack has the network, with a lease.
-
-        bool KernelHasWiFi(minimaltcpip::network_stack::configuration &lease)
-        {
-            const RingNetworkInterfaceResult nic = GetWiFiInterface();
-            const ConfigurationResult configuration = GetNetworkInterfaceConfiguration(WIFI_INTERFACE_NAME);
-
-            if (!nic || !nic->link_up() || !configuration || configuration->ip_address_.is_unspecified())
-            {
-                return false;
-            }
-
-            lease = *configuration;
-
-            return true;
-        }
-
-        void CheckWiFiPings(Session &session, const NetworkAddress &peer, minstd::string_view what)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            uint32_t answered = 0;
-            int64_t least = INT64_MAX;
-
-            for (uint32_t i = 0; i < PINGS; i++)
-            {
-                const int64_t time = Ping(peer, i, 2000, WIFI_INTERFACE);
-
-                answered += (time >= 0) ? 1 : 0;
-                least = (time >= 0) ? minstd::min(least, time) : least;
-            }
-
-            if (session.Check(answered >= WIFI_PINGS_NEEDED, what))
-            {
-                session.context << minstd::format(buffer, "  {}: {} of {} replied, {} us at best\n", what, answered, PINGS, least);
-            }
-        }
-
-        bool LeaseWiFi(Session &session, NetworkInterface &interface)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const uint64_t start = NowUs();
-
-            if (!session.Check(Await([&]() { return Describe(interface, WIFI_INTERFACE) && (interface.link_up == 1); }), "wlan0 has no link") ||
-                !session.Gives(Configure({.family = NETWORK_IPV4, .mode = NETWORK_AUTOMATIC}, WIFI_INTERFACE), NETWORK_SUCCESS, "starting DHCP on wlan0") ||
-                !session.Check(Await([&]() { return Describe(interface, WIFI_INTERFACE) && (interface.ipv4.state == NETWORK_ADDRESS_IN_USE); }, 3 * MAX_POLLS),
-                               "no DHCP lease on wlan0"))
-            {
-                return false;
-            }
-
-            session.context << minstd::format(buffer, "  wlan0: {}.{}.{}.{} leased, {} ms after the service started\n", interface.ipv4.bytes[0],
-                                              interface.ipv4.bytes[1], interface.ipv4.bytes[2], interface.ipv4.bytes[3], (NowUs() - start) / 1000);
-
-            return true;
-        }
-
-        //  A name from the network's DNS server, then a web server's answer, which a firewall may prevent.
-
-        void CheckInternet(Session &session)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            NetworkRequest request = {.operation = NETWORK_LOOKUP, .interface = WIFI_INTERFACE, .name_length = sizeof(WIFI_NAME) - 1};
-
-            memcpy(request.name, WIFI_NAME, sizeof(WIFI_NAME) - 1);
-
-            const NetworkAnswer lookup = AskNetwork(request);
-            const bool found = session.Gives(Settle(lookup.reply_.handle, byte_region(session.received)), NETWORK_SUCCESS, "a lookup over WiFi");
-            NetworkAddress server;
-
-            memcpy(&server, session.received.data(), sizeof(server));
-            (void)Close(lookup.reply_.handle);
-
-            if (!found)
-            {
-                return;
-            }
-
-            server.port = HTTP_PORT;
-
-            const NetworkAnswer connection = AskNetwork({.operation = NETWORK_CONNECT, .interface = WIFI_INTERFACE, .address = server});
-            constexpr const char ASK[] = "HEAD / HTTP/1.0\r\n\r\n";
-            NetworkAnswer answer = Settle(connection.reply_.handle);
-
-            if (answer.Gave(NETWORK_SUCCESS))
-            {
-                (void)AwaitNetwork({.operation = NETWORK_SEND, .handle = connection.reply_.handle}, TIMEOUT,
-                                   byte_view(reinterpret_cast<const uint8_t *>(ASK), sizeof(ASK) - 1));
-                answer = AwaitNetwork({.operation = NETWORK_RECEIVE, .handle = connection.reply_.handle, .length = NETWORK_DATA_SIZE}, TIMEOUT, {},
-                                      byte_region(session.received));
-            }
-
-            (void)Close(connection.reply_.handle);
-            session.context << minstd::format(buffer, "  lookup: {} found; its web server's answer: {} bytes, result {}{}\n", WIFI_NAME, answer.reply_.length,
-                                              answer.reply_.result, answer.Gave(NETWORK_SUCCESS) ? "" : " (not a failure: a firewall may prevent it)");
-        }
-
-        //  The link drops, as the chip starts again, and the service attaches to the new driver and keeps its address.
-
-        void CheckWiFiDriverReplaced(Session &session, const NetworkAddress &peer, const NetworkInterface &before, minstd::string_view how, bool (*replace)())
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const uint32_t service = GetDriverStatus(DriverId::NETWORK).process_id;
-            const uint32_t driver = GetDriverStatus(DriverId::WIFI).process_id;
-            const uint64_t start = NowUs();
-            NetworkInterface interface = {};
-
-            session.Check(replace(), how);
-            session.Check(Await([&]() { return Describe(interface, WIFI_INTERFACE) && (interface.link_up == 0); }), "wlan0's link stayed up without its driver");
-
-            if (!session.Check(Await([&]() { return Describe(interface, WIFI_INTERFACE) && (interface.link_up == 1); }, WIFI_POLLS), "wlan0's link never came back") ||
-                !session.Check(AwaitPing(peer, WIFI_INTERFACE, WIFI_PING_WAIT_US), "no ping came back over wlan0"))
-            {
-                return;
-            }
-
-            const uint64_t elapsed_ms = (NowUs() - start) / 1000;
-
-            session.context << minstd::format(buffer, "  {}: pings back after {} ms\n", how, elapsed_ms);
-            session.Check(GetDriverStatus(DriverId::WIFI).process_id != driver, "the same WiFi driver is still running");
-            session.Check(GetDriverStatus(DriverId::NETWORK).process_id == service, "the service was restarted");
-            session.Check(Describe(interface, WIFI_INTERFACE) && (memcmp(interface.ipv4.bytes, before.ipv4.bytes, 4) == 0), "wlan0 didn't keep its address");
-            CheckWiFiPings(session, peer, "ping over WiFi after it");
-        }
-
-        bool KillWiFiDriver()
-        {
-            RestartDriver(DriverId::WIFI);
-            return true;
-        }
-
-        bool SwapWiFiDriver()
-        {
-            return SwapAndWait(DriverId::WIFI);
-        }
-
-        //  Both NICs under one service.  'peer' answers pings: the gateway, if it is unspecified.
-
-        void CheckWiFi(Session &session, minimaltcpip::ipv4_address peer, const minimaltcpip::network_stack::configuration &kernels)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            NetworkInterface interface = {};
-
-            if (!CheckBuild(session, WIFI_INTERFACE))
-            {
-                return;
-            }
-
-            session.context << minstd::format(buffer, "  service version {}, WiFi driver version {}\n", GetDriverStatus(DriverId::NETWORK).version,
-                                              GetDriverStatus(DriverId::WIFI).version);
-
-            if (!LeaseWiFi(session, interface))
-            {
-                return;
-            }
-
-            session.Check(!GetWiFiInterface()->link_up(), "the kernel's stack still has wlan0");
-            session.Check(minimaltcpip::mac_address(interface.mac) == GetWiFiInterface()->address(), "wlan0 has another MAC");
-
-            peer = peer.is_unspecified() ? kernels.gateway_ip_address_ : peer;
-
-            const NetworkAddress target = Ipv4(peer.value());
-
-            CheckWiFiPings(session, target, "ping over WiFi");
-
-            if (UseStaticAddress(session))
-            {
-                (void)CheckPings(session, Ipv4(TEST_NIC_PEER_ADDRESS), "ping the test NIC's peer, under the same service");
-            }
-
-            CheckInternet(session);
-            CheckWiFiDriverReplaced(session, target, interface, "the WiFi driver swapped", SwapWiFiDriver);
-            CheckWiFiDriverReplaced(session, target, interface, "the WiFi driver killed", KillWiFiDriver);
-
-            //  The driver keeps the network joined for the next service.
-
-            const uint32_t driver = GetDriverStatus(DriverId::WIFI).process_id;
-            const uint32_t service = GetDriverStatus(DriverId::NETWORK).process_id;
-
-            RestartDriver(DriverId::NETWORK);
-
-            if (session.Check(Await([&]() { return ServiceRuns() && (GetDriverStatus(DriverId::NETWORK).process_id != service); }), "no new service") &&
-                LeaseWiFi(session, interface))
-            {
-                CheckWiFiPings(session, target, "ping over WiFi from a new service");
-            }
-
-            session.Check(GetDriverStatus(DriverId::WIFI).process_id == driver, "the WiFi driver was restarted");
-        }
-
-        void RunWiFi(Session &session, minimaltcpip::ipv4_address peer)
-        {
-            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            minimaltcpip::network_stack::configuration kernels;
-
-            if (!session.Check(GetWiFiLinkStatus().wanted, "no network to join: put one in /wifi.txt, or `wifi join` one") ||
-                !session.Check(Await([&]() { return KernelHasWiFi(kernels); }, WIFI_POLLS), "the kernel's stack never had a lease on wlan0"))
-            {
-                return;
-            }
-
-            SetNetworkServiceNics(NETWORK_ARGUMENT_TEST_NIC | NETWORK_ARGUMENT_WIFI);
-            StartDriver(DriverId::TEST_NIC);
-            StartDriver(DriverId::NETWORK);
-
-            CheckWiFi(session, peer, kernels);
-
-            StopDriver(DriverId::NETWORK);
-            SetNetworkServiceNics(NETWORK_ARGUMENT_TEST_NIC);
-            session.Check(Await([]() { return !RingsTaken(ChannelId::WIFI) && (GetChannel(ChannelId::NETWORK).Server() == 0); }), "the service didn't stop");
-            StopDriver(DriverId::TEST_NIC);
-            session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the test NIC driver didn't stop");
-
-            //  Only a driver that starts afresh gives the rings back.
-
-            const uint64_t start = NowUs();
-
-            RestartDriver(DriverId::WIFI);
-
-            if (session.Check(Await([&]() { return KernelHasWiFi(kernels); }, WIFI_POLLS), "the kernel's stack didn't get wlan0 back"))
-            {
-                session.context << minstd::format(buffer, "  the kernel's stack has wlan0 again, after {} ms\n", (NowUs() - start) / 1000);
-            }
+            CheckKeptSettings(session);
         }
     } // namespace netservice_test
 
-    void CLITestNetServiceCommand::ProcessToken(CommandParser &parser, CLISessionContext &context) const
+    void CLITestNetServiceCommand::ProcessToken(CommandParser &, CLISessionContext &context) const
     {
         using namespace netservice_test;
 
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-        const char *const nic = parser.NextToken();
-        const bool wifi = (nic != nullptr) && (minstd::string_view(nic) == minstd::string_view("wifi"));
-        const char *const peer = wifi ? parser.NextToken() : nullptr;
-        const minimaltcpip::ipv4_address::parse_result address =
-            (peer != nullptr) ? minimaltcpip::ipv4_address::from_string(minstd::string_view(peer)) : minimaltcpip::ipv4_address();
 
-        if (((nic != nullptr) && !wifi) || !address)
-        {
-            context << "Usage: test netservice [wifi [PEER]]: PEER an address that answers pings, the gateway by default\n";
-            return;
-        }
-
-        if (wifi && !WiFiPresent())
-        {
-            context << "test netservice: no WiFi chip here\n";
-            return;
-        }
-
-        context << (wifi ? "\ntest netservice: the network service at EL0 over WiFi, its driver swapped and killed\n"
-                         : "\ntest netservice: sockets of the network service at EL0, through the test NIC driver\n");
+        context << "\ntest netservice: sockets of the network service at EL0, through the test NIC driver\n";
 
         auto sent = dynamic_new<Buffer>();
         auto received = dynamic_new<Buffer>();
@@ -1093,24 +868,18 @@ namespace cli::commands
 
         Session session{context, *sent, *received};
 
-        DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME); //  the service is to have the NIC
+        DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME);
+        StartDriver(DriverId::TEST_NIC);
 
-        if (wifi)
-        {
-            RunWiFi(session, *address);
-        }
-        else
-        {
-            StartDriver(DriverId::TEST_NIC);
-            StartDriver(DriverId::NETWORK);
+        CheckService(session);
 
-            CheckService(session);
+        //  Some of the settings were made here, so the kernel doesn't know of them.
 
-            StopDriver(DriverId::NETWORK);
-            session.Check(Await([]() { return !RingsTaken(ChannelId::TEST_NIC) && (GetChannel(ChannelId::NETWORK).Server() == 0); }), "the service didn't stop");
-            StopDriver(DriverId::TEST_NIC);
-            session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the test NIC driver didn't stop");
-        }
+        (void)Configure({.family = NETWORK_IPV4, .mode = NETWORK_OFF});
+        (void)Configure({.family = NETWORK_IPV6, .mode = NETWORK_OFF});
+
+        StopDriver(DriverId::TEST_NIC);
+        session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the test NIC driver didn't stop");
 
         if (session.failures == 0)
         {

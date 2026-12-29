@@ -13,9 +13,9 @@
 
 #include <minimaltcpip.h>
 
-#include "net/packet_ring.h"
+#include "packet_ring_client.h"
 
-//  A NIC driver's packet rings (packet_ring.h) as an interface of the stack's, in place of the kernel.
+//  A NIC driver's packet rings (packet_ring.h) as an interface of the stack's.
 //
 //  It attaches to the driver, and again to each that replaces it.  The program calls Look() when LookDue(), and Flush()
 //      before it waits.  Until the first Look() the link is down.
@@ -84,6 +84,20 @@ public:
         return counters_;
     }
 
+    //  Frames not sent because the link was down, the ring full or the driver broken.
+
+    uint64_t TransmitDrops() const
+    {
+        return transmit_drops_;
+    }
+
+    //  How often a driver was restarted for breaking the ring protocol.
+
+    uint64_t ProtocolErrors() const
+    {
+        return protocol_errors_;
+    }
+
     transmit_result transmit(const minimaltcpip::ethernet_frame &frame) override;
     receive_result receive() override;
 
@@ -132,6 +146,8 @@ private:
     uint32_t link_ups_ = 0;
     uint32_t drivers_link_ups_ = 0;
     minimaltcpip::interface_counters counters_ = {};
+    uint64_t transmit_drops_ = 0;
+    uint64_t protocol_errors_ = 0;
 
     static constexpr uint32_t TRACE_FRAMES = 32;
 
@@ -141,6 +157,7 @@ private:
     void Trace(bool outbound, const minimaltcpip::ethernet_frame &frame);
     bool MapRings();
     StatusResult ReadStatus() const;
+    bool Served() const;
     bool Attach();
     void Detach();
     void Take(const PacketRingStatus &status);
