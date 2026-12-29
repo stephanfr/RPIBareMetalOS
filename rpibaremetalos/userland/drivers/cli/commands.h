@@ -1,0 +1,36 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#pragma once
+
+#include "cli/command_parser.h"
+#include "session.h"
+
+//  Runs the command whose first word is the parser's current token.  False if this program has none that starts with it.
+
+bool RunCommand(cli::CommandParser &parser, Session &session);
+
+//  Each takes its arguments from the parser.
+
+void ChangeDirectory(cli::CommandParser &parser, Session &session);
+void ChangeFilesystem(cli::CommandParser &parser, Session &session);
+void CreateDirectory(cli::CommandParser &parser, Session &session);
+void CreateFile(cli::CommandParser &parser, Session &session);
+void DeleteDirectory(cli::CommandParser &parser, Session &session);
+void DeleteFile(cli::CommandParser &parser, Session &session);
+void RenameDirectory(cli::CommandParser &parser, Session &session);
+void RenameFile(cli::CommandParser &parser, Session &session);
+void ListDirectory(cli::CommandParser &parser, Session &session);
+void ListFilesystems(cli::CommandParser &parser, Session &session);
+
+void ListTasks(cli::CommandParser &parser, Session &session);
+void ListStatistics(cli::CommandParser &parser, Session &session);
+void ShowDiagnostics(cli::CommandParser &parser, Session &session);
+void ShowDeviceTree(cli::CommandParser &parser, Session &session);
+
+void ListDrivers(cli::CommandParser &parser, Session &session);
+void SwapDriver(cli::CommandParser &parser, Session &session);
+
+void HypervisorVersion(cli::CommandParser &parser, Session &session);
+void UpdateHypervisor(cli::CommandParser &parser, Session &session);

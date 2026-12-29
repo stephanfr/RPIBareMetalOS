@@ -14,6 +14,7 @@
 #include "task/channels.h"
 
 #include "services/driver_manager.h"
+#include "services/inspection.h"
 #include "services/management.h"
 #include "services/stats_db/user_statistics.h"
 
@@ -542,6 +543,13 @@ namespace syscall
         return ::Manage(task::TaskImpl::GetTask(), operation, reinterpret_cast<uint64_t>(request), length);
     }
 
+    //  reply is a USER pointer.
+
+    int Inspect(uint32_t subject, uint64_t first, void *reply, uint64_t length)
+    {
+        return ::Inspect(task::TaskImpl::GetTask(), subject, first, reinterpret_cast<uint64_t>(reply), length);
+    }
+
     void Exit()
     {
         task::Task::GetTask().Exit();
@@ -621,6 +629,7 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::DriverPassMoreState, SystemCallCallers::ANY},
     {(void *)syscall::ConsoleRead, SystemCallCallers::ANY},
     {(void *)syscall::Manage, SystemCallCallers::ANY},
+    {(void *)syscall::Inspect, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

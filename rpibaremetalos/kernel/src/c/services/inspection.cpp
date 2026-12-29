@@ -1,0 +1,393 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "services/inspection.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <fixed_string>
+#include <format>
+#include <string.h>
+#include <string_view>
+
+#include "asm_globals.h"
+#include "asm_utility.h"
+#include "devices/character_io.h"
+#include "devices/physical_timer.h"
+#include "devices/std_streams.h"
+#include "heaps.h"
+#include "platform/firmware_device_tree.h"
+#include "platform/hypervisor.h"
+#include "platform/kernel_command_line.h"
+#include "platform/memory_manager.h"
+#include "platform/platform_info.h"
+#include "processor_cores.h"
+#include "psci.h"
+#include "services/driver_manager.h"
+#include "services/stats_db/stats_db.h"
+#include "task/task_impl.h"
+#include "task/tasks.h"
+#include "task/user_access.h"
+#include "uapi/inspection.h"
+#include "uapi/management.h"
+#include "uapi/system_calls.h"
+
+namespace
+{
+    using minstd::string_view;
+
+    //  Where the caller wants what, in its own memory.
+
+    struct Destination
+    {
+        uint64_t first_;
+        uint64_t reply_;
+        uint64_t length_;
+    };
+
+    //  Cut to fit.  The rest of the field is zero already.
+
+    template <size_t N>
+    void SetText(char (&field)[N], string_view text)
+    {
+        memcpy(field, text.data(), minstd::min<size_t>(text.length(), N - 1));
+    }
+
+    //  The entries a call returns, gathered here first: the lists are walked under conditions that a copy to user memory, which
+    //      may fault, can't be made in.
+
+    template <typename Entry>
+    class EntryPage
+    {
+    private:
+        using entry_array = minstd::array<Entry, INSPECTION_REPLY_MAX / sizeof(Entry)>;
+
+    public:
+        explicit EntryPage(const Destination &destination)
+            : destination_(destination),
+              capacity_(minstd::min<size_t>(destination.length_, INSPECTION_REPLY_MAX) / sizeof(Entry)),
+              entries_(dynamic_new<entry_array>())
+        {
+        }
+
+        //  False once there is room for no more.
+
+        template <typename Fill>
+        bool Add(Fill fill)
+        {
+            if (!entries_ || (count_ == capacity_))
+            {
+                return false;
+            }
+
+            if (seen_++ >= destination_.first_)
+            {
+                fill((*entries_)[count_++]);
+            }
+
+            return true;
+        }
+
+        int Send()
+        {
+            if (capacity_ == 0)
+            {
+                return MANAGEMENT_BAD_REQUEST;
+            }
+
+            if (!entries_)
+            {
+                return MANAGEMENT_NO_MEMORY;
+            }
+
+            if ((count_ != 0) && !task::CopyToUserSpaceFromKernelSpace(destination_.reply_, entries_->data(), count_ * sizeof(Entry)))
+            {
+                return MANAGEMENT_BAD_ADDRESS;
+            }
+
+            return static_cast<int>(count_);
+        }
+
+    private:
+        const Destination destination_;
+        const size_t capacity_;
+        minstd::unique_ptr<entry_array> entries_;     //  zeroed: nothing else of the kernel's memory goes out
+        size_t count_ = 0;
+        uint64_t seen_ = 0;
+    };
+
+    string_view CoreState(uint32_t core)
+    {
+        static constexpr string_view NAMES[] = {
+            "NotStarted", "StartedInEL3", "StartedInEL2", "ConfiguringStacks", "SpinningInEL1", "InitializingKernel",
+            "JumpedToKernelMain", "JumpedToSecondaryMain", "WaitingInSecondaryMain", "ExecutingApp", "Parked"};
+
+        const uint32_t state = __core_state[core].load();
+
+        return (state < sizeof(NAMES) / sizeof(NAMES[0])) ? NAMES[state] : string_view("Unknown");
+    }
+
+    template <typename Symbol>
+    uint64_t AddressOf(const Symbol &symbol)
+    {
+        return reinterpret_cast<uint64_t>(&symbol);
+    }
+
+    void SetRegions(MemoryRegionInformation (&regions)[INSPECTION_REGIONS])
+    {
+        const struct
+        {
+            string_view name_;
+            uint64_t start_;
+            uint64_t end_;
+        } known[INSPECTION_REGIONS] = {
+            {"BSS", AddressOf(__bss_start), AddressOf(__bss_end)},
+            {"Init Array", AddressOf(__init_array_start), AddressOf(__init_array_end)},
+            {"Static Heap", AddressOf(__static_heap_start), AddressOf(__static_heap_end)},
+            {"Dynamic Heap", AddressOf(__dynamic_heap_start), AddressOf(__dynamic_heap_end)},
+            {"Core Initialization Stacks", AddressOf(__per_core_initialization_stack_bottom), AddressOf(__per_core_initialization_stack_top)},
+        };
+
+        for (size_t i = 0; i < INSPECTION_REGIONS; i++)
+        {
+            SetText(regions[i].name_, known[i].name_);
+            regions[i].start_ = known[i].start_;
+            regions[i].end_ = known[i].end_;
+        }
+    }
+
+    void SetSystem(SystemInformation &system)
+    {
+        const PlatformInfo &platform = GetPlatformInfo();
+        minstd::fixed_string<128> text;
+
+        SetText(system.board_, string_view(platform.GetBoardTypeName()));
+        SetText(system.host_, string_view(ToString(platform.GetHostType())));
+        platform.DecodeBoardRevision(text);
+        SetText(system.board_revision_text_, text);
+        SetText(system.mac_address_, platform.GetBoardMACAddress().to_string());
+        SetText(system.console_, string_view(stdout->Name()));
+        system.board_serial_number_ = platform.GetBoardSerialNumber();
+        system.board_model_ = platform.GetBoardModelNumber();
+        system.board_revision_ = platform.GetBoardRevision();
+
+        //  Only this system's supervisor knows the SiP calls: any other firmware refuses them.
+
+        system.kernel_exception_level_ = GetExceptionLevel();
+        system.psci_version_ = static_cast<uint32_t>(PSCICall(PSCI_VERSION));
+        system.supervisor_version_ = static_cast<int32_t>(PSCICall(SUPERVISOR_SIP_VERSION));
+        system.supervisor_can_reset_ = (PSCICall(PSCI_FEATURES, PSCI_SYSTEM_RESET) == PSCI_RET_SUCCESS) ? 1 : 0;
+
+        if (system.supervisor_version_ > 0)
+        {
+            system.supervisor_power_base_ = static_cast<uint64_t>(PSCICall(SUPERVISOR_SIP_PM_BASE));
+        }
+
+        const Hypervisor::VersionInfo hypervisor = Hypervisor::Version();
+
+        system.hypervisor_major_ = hypervisor.major;
+        system.hypervisor_minor_ = hypervisor.minor;
+        system.hypervisor_abi_major_ = hypervisor.abi_major;
+        system.hypervisor_abi_minor_ = hypervisor.abi_minor;
+
+        system.counter_frequency_ = GetCounterFrequency();
+        system.uptime_us_ = minstd::chrono::duration_cast<minstd::chrono::microseconds>(PhysicalTimer::UptimeSinceBoot()).count();
+
+        system.memory_base_ = platform.GetMemoryBaseAddress();
+        system.free_pages_ = GetMemoryManager().FreePages();
+        system.pages_ = GetMemoryManager().NumberOfPages();
+        system.videocore_base_ = __videocore_memory_base;
+        system.videocore_size_ = __videocore_memory_size_in_bytes;
+
+        uint32_t aperture_base = 0;
+        uint32_t aperture_size = 0;
+
+        if (KernelCommandLine::VideocoreMemoryBase(aperture_base) && KernelCommandLine::VideocoreMemorySize(aperture_size))
+        {
+            system.videocore_aperture_base_ = aperture_base;
+            system.videocore_aperture_size_ = aperture_size;
+        }
+
+        SetRegions(system.regions_);
+
+        system.cores_ = minstd::min<uint32_t>(__number_of_cores_available, INSPECTION_CORES);
+
+        for (uint32_t core = 0; core < system.cores_; core++)
+        {
+            SetText(system.core_states_[core], CoreState(core));
+        }
+
+        const FirmwareDeviceTreeCapture &capture = GetFirmwareDeviceTreeCapture();
+        const DeviceTree &tree = GetFirmwareDeviceTree();
+
+        system.device_tree_address_ = capture.physical_address;
+        system.device_tree_size_ = tree.IsValid() ? tree.TotalSize() : 0;
+        SetText(system.device_tree_status_, string_view(ToString(capture.status)));
+
+        SetText(system.command_line_, KernelCommandLine::RawCommandLine());
+    }
+
+    int InspectSystem(const Destination &destination)
+    {
+        EntryPage<SystemInformation> page(destination);
+
+        page.Add(SetSystem);
+
+        return page.Send();
+    }
+
+    int InspectTasks(const Destination &destination)
+    {
+        EntryPage<TaskInformation> page(destination);
+
+        task::GetTaskManager().VisitTaskList([&page](const task::Task &task) -> task::TaskListVisitorCallbackStatus
+        {
+            const bool more = page.Add([&task](TaskInformation &entry)
+            {
+                char id[UUID::UUID_STRING_BUFFER_SIZE];
+
+                SetText(entry.id_, string_view(task.ID().ToString(id)));
+                SetText(entry.name_, task.Name());
+                SetText(entry.state_, string_view(ToString(task.State())));
+
+                if (task.State() == task::Task::ExecutionState::WAITING)
+                {
+                    SetText(entry.waits_for_, string_view(ToString(task.CurrentWaitReason())));
+                }
+
+                entry.runtime_us_ = task.Runtime().count();
+                entry.timeslices_ = task.TimeslicesGranted();
+                entry.core_ = task.CurrentCore();
+                entry.flags_ = (task.State() == task::Task::ExecutionState::ZOMBIE) ? TASK_INFORMATION_EXITED : 0;
+            });
+
+            return more ? task::TaskListVisitorCallbackStatus::NEXT : task::TaskListVisitorCallbackStatus::FINISHED;
+        });
+
+        return page.Send();
+    }
+
+    int InspectDrivers(const Destination &destination)
+    {
+        EntryPage<DriverInformation> page(destination);
+
+        for (uint32_t id = 0; id < static_cast<uint32_t>(DriverId::COUNT); id++)
+        {
+            page.Add([id](DriverInformation &entry)
+            {
+                const DriverStatus status = GetDriverStatus(static_cast<DriverId>(id));
+
+                SetText(entry.name_, string_view(status.name));
+                SetText(entry.state_, string_view(ToString(status.state)));
+                SetText(entry.last_swap_failure_, status.last_swap_failure);
+                entry.process_id_ = status.process_id;
+                entry.version_ = status.version;
+                entry.starts_ = status.starts;
+                entry.exits_ = status.exits;
+                entry.kills_ = status.kills;
+                entry.swaps_ = status.swaps;
+                entry.failed_swaps_ = status.failed_swaps;
+                entry.rollbacks_ = status.rollbacks;
+                entry.last_restart_delay_ms_ = status.last_restart_delay_ms;
+            });
+        }
+
+        return page.Send();
+    }
+
+    template <typename Value>
+    bool AddStatistic(EntryPage<StatisticInformation> &page, const system_stats::SystemStatistic &statistic, uint32_t index, uint32_t flags, const Value &value)
+    {
+        return page.Add([&](StatisticInformation &entry)
+        {
+            entry.process_id_ = statistic.ProcessId();
+            entry.id_ = statistic.id();
+            entry.index_ = index;
+            entry.flags_ = flags;
+            SetText(entry.kind_, string_view(system_stats::ToString(statistic.Kind())));
+            SetText(entry.group_, string_view(statistic.Group()));
+            SetText(entry.name_, string_view(statistic.Name()));
+
+            if (value.Successful())
+            {
+                entry.value_ = *value;
+                entry.flags_ |= STATISTIC_INFORMATION_VALUE;
+            }
+        });
+    }
+
+    int InspectStatistics(const Destination &destination)
+    {
+        using system_stats::SystemStatisticsDB;
+
+        EntryPage<StatisticInformation> page(destination);
+
+        system_stats::GetSystemStatisticsDB().ForEach([&page](const system_stats::SystemStatistic &statistic)
+        {
+            bool more = true;
+
+            if (const system_stats::ArrayStatisticView *array = statistic.As<system_stats::ArrayStatisticView>(); array != nullptr)
+            {
+                for (uint32_t index = 0; more && (index < array->Count()); index++)
+                {
+                    more = AddStatistic(page, statistic, index, STATISTIC_INFORMATION_ELEMENT, array->GetValue<int64_t>(index));
+                }
+            }
+            else
+            {
+                more = AddStatistic(page, statistic, 0, 0, statistic.GetValue<int64_t>());
+            }
+
+            return more ? SystemStatisticsDB::VisitAction::CONTINUE : SystemStatisticsDB::VisitAction::STOP;
+        });
+
+        return page.Send();
+    }
+
+    int InspectDeviceTree(const Destination &destination)
+    {
+        const DeviceTree &tree = GetFirmwareDeviceTree();
+
+        if (!tree.IsValid() || (destination.first_ >= tree.TotalSize()))
+        {
+            return 0;
+        }
+
+        const size_t count = minstd::min<uint64_t>(minstd::min<uint64_t>(destination.length_, INSPECTION_REPLY_MAX), tree.TotalSize() - destination.first_);
+
+        return task::CopyToUserSpaceFromKernelSpace(destination.reply_, tree.Blob() + destination.first_, count) ? static_cast<int>(count) : MANAGEMENT_BAD_ADDRESS;
+    }
+} // namespace
+
+int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64_t reply, uint64_t length)
+{
+    if (!task.HasSystemRights(SYSTEM_INSPECT))
+    {
+        return SYS_NOT_PERMITTED;
+    }
+
+    const Destination destination{.first_ = first, .reply_ = reply, .length_ = length};
+
+    switch (subject)
+    {
+    case INSPECT_SYSTEM:
+        return InspectSystem(destination);
+
+    case INSPECT_TASKS:
+        return InspectTasks(destination);
+
+    case INSPECT_DRIVERS:
+        return InspectDrivers(destination);
+
+    case INSPECT_STATISTICS:
+        return InspectStatistics(destination);
+
+    case INSPECT_DEVICE_TREE:
+        return InspectDeviceTree(destination);
+
+    default:
+        return MANAGEMENT_BAD_REQUEST;
+    }
+}

@@ -60,15 +60,3 @@ FilesystemAnswer AskFilesystem(const FilesystemRequest &request, minstd::byte_re
 
     return answer;
 }
-
-FilesystemAnswer ChangeFilesystem(const FilesystemRequest &request)
-{
-    FilesystemAnswer answer;
-
-    for (uint32_t attempt = 0; (attempt < ATTEMPTS) && (answer.channel_ == CHANNEL_NO_SERVER); attempt++)
-    {
-        answer = CallOnce(request, {});
-    }
-
-    return answer;
-}

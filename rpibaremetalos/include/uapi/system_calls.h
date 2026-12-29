@@ -44,8 +44,9 @@
 
 #define SYS_CONSOLE_READ_NUMBER     30
 #define SYS_MANAGE_NUMBER           31
+#define SYS_INSPECT_NUMBER          32
 
-#define NUMBER_OF_SYSTEM_CALLS 32
+#define NUMBER_OF_SYSTEM_CALLS 33
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -56,6 +57,7 @@
 
 #include "channels.h"
 #include "driver_swap.h"
+#include "inspection.h"
 #include "management.h"
 #include "user_devices.h"
 #include "user_statistics.h"
@@ -118,10 +120,11 @@ extern "C"
     int sc_DriverPassMoreState(const void *state, uint64_t length);
     int sc_DriverTakeState(void *state, uint64_t capacity, uint64_t *length);
 
-    //  For the command line: see management.h.
+    //  For the command line: see management.h and inspection.h.
 
     int sc_ConsoleRead(char *buffer, uint64_t length);
     int sc_Manage(uint32_t operation, const void *request, uint64_t length);
+    int sc_Inspect(uint32_t subject, uint64_t first, void *reply, uint64_t length);
 
 #ifdef __cplusplus
 }

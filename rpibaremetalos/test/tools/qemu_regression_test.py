@@ -288,6 +288,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('list filesystems')
         check('list filesystems', output, 'Filesystem:')
 
+        # A command of the command line's own without its second word, and with one it doesn't have; and one that nobody has
+        for command, expected in (('list', 'Incomplete Command'), ('list nothing', 'Unrecognized token: nothing'), ('nothing', 'Unrecognized token: nothing')):
+            check(command, send_command(command), expected)
+
         # list tasks
         output = send_command('list tasks')
         check('list tasks', output, 'Tasks:', 'Kernel Main Task', 'Idle Task', 'CLI')
@@ -1024,6 +1028,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               "a listener, a UDP socket and a program's connections were kept, and so was the address",
               'the service killed: the new one was told to use DHCP, and has a lease')
 
+        # The command line swapped by its own command.  `test cli` follows at once, before that swap may have been counted.
+        check('driver swap cli', send_command('driver swap cli', timeout=30), 'A new command line takes over', 'Command Line Interface')
+
         # test cli -- the command line killed and swapped under a kernel command.  What is typed meanwhile waits for the new one,
         # which prompts only once the command has ended.  Also after the exact statistics.
         child.sendline('test cli')
@@ -1037,6 +1044,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
             failures += 1
         child.expect(PROMPT, timeout=TIMEOUT)
         check('test cli, typed ahead', child.before, 'list filesystems', 'Filesystem:')
+
+        # `driver swap` of what the command line's commands need
+        check('driver swap filesystem', send_command('driver swap filesystem', timeout=30), "Driver 'filesystem' swapped: version")
+        check('list directory after the swaps', send_command('list directory drivers'), 'Directory Listing for /drivers', 'cli.drv'.upper())
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot

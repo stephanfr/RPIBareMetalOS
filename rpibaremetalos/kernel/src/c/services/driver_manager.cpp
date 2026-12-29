@@ -169,7 +169,7 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT}};
+    constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.channels_ = {.calls_ = CapabilityFor(ChannelId::FILESYSTEM)}, .max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_RIGHTS}};
 
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], nullptr, EchoDriverCase, nullptr, nullptr},

@@ -7,7 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <bytes>
+
 #include "hypervisor_config.h"
+#include "uapi/management.h"
 
 //  Calls into the EL2 hypervisor (hvc #0, SMCCC register convention).  start.S refuses to boot without a compatible
 //      hypervisor, so no call needs a "present?" check.
@@ -15,17 +18,14 @@
 typedef enum class HypervisorUpdateResult : uint32_t
 {
     SUCCESS = 0,
-    BUSY, //  another live update is running
-    NOT_SUPPORTED, //  the running hypervisor has another ABI major
-    FILE_NOT_FOUND,
-    FILE_UNREADABLE,
-    IMAGE_REJECTED, //  by the kernel's header check or by EL2; the old hypervisor still runs
-    SIGNATURE_REJECTED, //  not signed by a key the running hypervisor trusts
-    VERSION_TOO_OLD, //  signed, but below the running hypervisor's minimum version
-    OUT_OF_MEMORY,
-    FORK_FAILED,    //  a joining task couldn't be started; the update was aborted
-    ABORTED,        //  a core didn't join in time; the old hypervisor still runs
-    INTERNAL_ERROR, //  an unexpected HVC result, or the cores disagreed on the outcome
+    BUSY = HYPERVISOR_UPDATE_BUSY,
+    NOT_SUPPORTED = HYPERVISOR_UPDATE_NOT_SUPPORTED, //  the running hypervisor has another ABI major
+    IMAGE_REJECTED = HYPERVISOR_UPDATE_IMAGE_REJECTED, //  by the kernel's header check or by EL2; the old hypervisor still runs
+    SIGNATURE_REJECTED = HYPERVISOR_UPDATE_SIGNATURE_REJECTED,
+    VERSION_TOO_OLD = HYPERVISOR_UPDATE_VERSION_TOO_OLD, //  signed, but below the running hypervisor's minimum version
+    FORK_FAILED = HYPERVISOR_UPDATE_FORK_FAILED,    //  a joining task couldn't be started; the update was aborted
+    ABORTED = HYPERVISOR_UPDATE_ABORTED,        //  a core didn't join in time; the old hypervisor still runs
+    INTERNAL_ERROR = HYPERVISOR_UPDATE_INTERNAL_ERROR, //  an unexpected HVC result, or the cores disagreed on the outcome
 } HypervisorUpdateResult;
 
 class Hypervisor
@@ -131,11 +131,11 @@ public:
         const bool acquired_;
     };
 
-    //  Replaces the running hypervisor, on every core, with the image at 'path' on the boot partition; the kernel
+    //  Replaces the running hypervisor, on every core, with 'image', which is in the kernel's linear map; the kernel
     //      keeps running.  Holds every other core at EL2 for up to HVC_UPDATE_JOIN_TIMEOUT_MS, so console input
-    //      typed meanwhile can be lost.  Blocks; not for interrupt handlers.
+    //      typed meanwhile can be lost.  Blocks; for a kernel task only, as those never change core.
 
-    static HypervisorUpdateResult LiveUpdate(const char *path);
+    static HypervisorUpdateResult LiveUpdate(minstd::byte_view image);
 
     //  The second half of LiveUpdate, after a successful UpdatePrepare: forks a joiner onto every other core, waits
     //      for them to start, commits, and joins them.  Masks IRQs on this core for up to a second and a half.  Cores in 'withheld_cores' get no joiner but stay in the

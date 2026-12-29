@@ -199,3 +199,9 @@ sc_Manage:
     mov     w8, #SYS_MANAGE_NUMBER
     svc     #0
     ret
+
+    .globl sc_Inspect
+sc_Inspect:
+    mov     w8, #SYS_INSPECT_NUMBER
+    svc     #0
+    ret

@@ -5,7 +5,6 @@
 #include "platform/hypervisor.h"
 
 #include <atomic>
-#include <buffer>
 #include <fixed_string>
 
 #include "asm_utility.h"
@@ -13,11 +12,12 @@
 #include "synchronization.h"
 
 #include "devices/physical_timer.h"
-#include "filesystem/boot_file.h"
 #include "platform/address_space_layout.h"
 #include "platform/mmu_manager.h"
 #include "platform/platform_info.h"
 #include "task/tasks.h"
+
+static_assert(HYPERVISOR_UPDATE_MAX == HYPERVISOR_STAGING_SIZE);
 
 namespace
 {
@@ -155,7 +155,7 @@ namespace
     bool stage2_audit = false;
     bool locked_down = false;
 
-    HypervisorUpdateResult Update(const char *path)
+    HypervisorUpdateResult Update(minstd::byte_view image)
     {
         const Hypervisor::VersionInfo running = Hypervisor::Version();
 
@@ -164,40 +164,12 @@ namespace
             return HypervisorUpdateResult::NOT_SUPPORTED;
         }
 
-        auto file = BootFile::Open(minstd::string_view(path));
-
-        if (!file)
-        {
-            return (file.error() == BootFileResultCode::NOT_FOUND) ? HypervisorUpdateResult::FILE_NOT_FOUND : HypervisorUpdateResult::FILE_UNREADABLE;
-        }
-
-        const size_t size = file->Size();
-
-        if ((size < HYPERVISOR_HDR_SIZE) || (size > HYPERVISOR_STAGING_SIZE))
+        if (!Hypervisor::ImageHeaderAcceptable(image.data(), image.length()))
         {
             return HypervisorUpdateResult::IMAGE_REJECTED;
         }
 
-        minstd::heap_buffer<uint8_t> image(__os_dynamic_heap_resource, size);
-
-        if (image.buffer_size() != size)
-        {
-            return HypervisorUpdateResult::OUT_OF_MEMORY;
-        }
-
-        const auto read = file->Read(0, minstd::byte_region(image.data(), size));
-
-        if (!read || (*read != size))
-        {
-            return HypervisorUpdateResult::FILE_UNREADABLE;
-        }
-
-        if (!Hypervisor::ImageHeaderAcceptable(image.data(), size))
-        {
-            return HypervisorUpdateResult::IMAGE_REJECTED;
-        }
-
-        const int64_t prepared = Hypervisor::UpdatePrepare(image.data(), size);
+        const int64_t prepared = Hypervisor::UpdatePrepare(image.data(), image.length());
 
         switch (prepared)
         {
@@ -557,7 +529,7 @@ Hypervisor::UpdateLock::~UpdateLock()
     }
 }
 
-HypervisorUpdateResult Hypervisor::LiveUpdate(const char *path)
+HypervisorUpdateResult Hypervisor::LiveUpdate(minstd::byte_view image)
 {
     UpdateLock lock;
 
@@ -566,7 +538,7 @@ HypervisorUpdateResult Hypervisor::LiveUpdate(const char *path)
         return HypervisorUpdateResult::BUSY;
     }
 
-    return Update(path);
+    return Update(image);
 }
 
 const char *Hypervisor::UpdateResultText(HypervisorUpdateResult result)
@@ -579,18 +551,12 @@ const char *Hypervisor::UpdateResultText(HypervisorUpdateResult result)
         return "another update is running";
     case HypervisorUpdateResult::NOT_SUPPORTED:
         return "the running hypervisor does not support live update";
-    case HypervisorUpdateResult::FILE_NOT_FOUND:
-        return "file not found";
-    case HypervisorUpdateResult::FILE_UNREADABLE:
-        return "file unreadable";
     case HypervisorUpdateResult::IMAGE_REJECTED:
         return "image rejected";
     case HypervisorUpdateResult::SIGNATURE_REJECTED:
         return "not signed by a key the running hypervisor trusts";
     case HypervisorUpdateResult::VERSION_TOO_OLD:
         return "older than the running hypervisor accepts";
-    case HypervisorUpdateResult::OUT_OF_MEMORY:
-        return "out of memory";
     case HypervisorUpdateResult::FORK_FAILED:
         return "could not start a joining task; update aborted";
     case HypervisorUpdateResult::ABORTED:

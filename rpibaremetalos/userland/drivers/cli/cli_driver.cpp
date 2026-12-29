@@ -11,8 +11,11 @@
 #include <string_view>
 
 #include "cli/command_parser.h"
+#include "commands.h"
+#include "events.h"
 #include "line_editor.h"
 #include "management.h"
+#include "session.h"
 #include "start_information.h"
 #include "system_calls.h"
 
@@ -65,22 +68,7 @@ namespace
 
         LineEditor<MAX_CLI_COMMAND_LENGTH> editor_;
         cli::CommandParser parser_;
-
-        //  The program's only wait.  An event may be for something else than the caller waits for, so it looks again.
-
-        void AwaitEvent(uint64_t timeout_us)
-        {
-            uint64_t events = 0;
-
-            sc_EventWait(timeout_us, &events);
-
-            //  Returns only if the swap was called off.
-
-            if ((events & EVENT_HAND_OVER) != 0)
-            {
-                sc_DriverHandOver();
-            }
-        }
+        Session session_;
 
         void AwaitInput()
         {
@@ -156,7 +144,7 @@ namespace
             {
                 Stop("\nRebooting\n", MANAGEMENT_REBOOT);
             }
-            else
+            else if (!RunCommand(parser_, session_))
             {
                 PassOn();
             }

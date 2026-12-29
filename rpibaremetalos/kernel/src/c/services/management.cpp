@@ -5,11 +5,19 @@
 #include "services/management.h"
 
 #include <array>
+#include <buffer>
+#include <bytes>
+#include <string.h>
 #include <string_view>
 
 #include "cli/kernel_commands.h"
 #include "devices/power_manager.h"
+#include "heaps.h"
+#include "platform/hypervisor.h"
+#include "services/driver_manager.h"
+#include "task/runnable.h"
 #include "task/task_impl.h"
+#include "task/tasks.h"
 #include "task/user_access.h"
 #include "uapi/management.h"
 #include "uapi/system_calls.h"
@@ -31,6 +39,96 @@ namespace
         }
 
         return cli::StartKernelCommand(minstd::string_view(text.data(), length), task.ID()) ? MANAGEMENT_SUCCESS : MANAGEMENT_BUSY;
+    }
+
+    int Swap(uint64_t request, uint64_t length)
+    {
+        ManagementSwap swap;
+
+        if (length != sizeof(swap))
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        if (!task::CopyToKernelSpaceFromUserSpace(&swap, request, sizeof(swap)))
+        {
+            return MANAGEMENT_BAD_ADDRESS;
+        }
+
+        if ((swap.drop_state_ > 1) || (swap.reserved_ != 0))
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        const minstd::optional<DriverId> id = FindDriver(minstd::string_view(swap.driver_, strnlen(swap.driver_, sizeof(swap.driver_))));
+
+        if (!id)
+        {
+            return MANAGEMENT_NOT_FOUND;
+        }
+
+        return SwapDriver(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
+    }
+
+    class HypervisorUpdate : public Runnable
+    {
+    public:
+        explicit HypervisorUpdate(minstd::byte_view image)
+            : image_(image)
+        {
+        }
+
+        void Run() override
+        {
+            result_ = Hypervisor::LiveUpdate(image_);
+        }
+
+        HypervisorUpdateResult Result() const
+        {
+            return result_;
+        }
+
+    private:
+        const minstd::byte_view image_;
+        HypervisorUpdateResult result_ = HypervisorUpdateResult::INTERNAL_ERROR;
+    };
+
+    //  On a task of its own, as the caller's may change core.  The wait isn't one a kill ends, so 'update' outlasts the task.
+
+    int UpdateHypervisor(uint64_t request, uint64_t length)
+    {
+        if ((length == 0) || (length > HYPERVISOR_UPDATE_MAX))
+        {
+            return HYPERVISOR_UPDATE_IMAGE_REJECTED;
+        }
+
+        minstd::heap_buffer<uint8_t> image(__os_dynamic_heap_resource, length);
+
+        if (image.buffer_size() != length)
+        {
+            return MANAGEMENT_NO_MEMORY;
+        }
+
+        if (!task::CopyToKernelSpaceFromUserSpace(image.data(), request, length))
+        {
+            return MANAGEMENT_BAD_ADDRESS;
+        }
+
+        HypervisorUpdate update(minstd::byte_view(image.data(), length));
+
+        const auto forked = task::GetTaskManager().ForkKernelTask(&update, "HypervisorUpdate");
+
+        if (forked.Failed())
+        {
+            return HYPERVISOR_UPDATE_FORK_FAILED;
+        }
+
+        if (auto task = task::GetTaskManager().FindTask(forked.Value()))
+        {
+            task->Join();
+        }
+
+        return static_cast<int>(update.Result());
     }
 } // namespace
 
@@ -56,6 +154,12 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
 
     case MANAGEMENT_COMMAND_RUNNING:
         return cli::KernelCommandRunning(task.ID()) ? 1 : 0;
+
+    case MANAGEMENT_SWAP_DRIVER:
+        return Swap(request, length);
+
+    case MANAGEMENT_UPDATE_HYPERVISOR:
+        return UpdateHypervisor(request, length);
 
     default:
         return MANAGEMENT_BAD_REQUEST;

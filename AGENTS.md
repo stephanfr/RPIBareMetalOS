@@ -214,8 +214,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  While a
   driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
-- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and its CLI works on volumes with `CardVolume`
-  (`filesystem/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
+- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and the command line works on volumes with `CardVolume`
+  (`userland/drivers/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
   The driver manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
   have been made.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
@@ -265,9 +265,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
 - **The command line** (`userland/drivers/cli/`) has the console's input and runs the commands that have moved to it.  It passes the
   others on as text to the kernel's (`cli/kernel_commands.h`), which run one at a time on a task of their own, so a command
-  goes on if the command line is replaced meanwhile.  A new command goes in the program, unless it tests the kernel from inside.
+  goes on if the command line is replaced meanwhile.  A new command goes in the program, as a function and a row of its table (`commands.cpp`), unless it tests the kernel from inside.
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
-  with `sc_ConsoleRead()`, and `sc_Manage()`.  Neither waits: an event tells the program when to call again.
+  with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
+  hypervisor's update: an event tells the program when to call again.
+- **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,
+  and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
   it then calls `sc_DriverHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.

@@ -72,7 +72,7 @@ namespace cli::commands
         uint32_t CheckSwap(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const DriverStatus before = GetDriverStatus(DriverId::CLI);
+            DriverStatus before = GetDriverStatus(DriverId::CLI);
 
             if (!SwapDriver(DriverId::CLI))
             {
@@ -80,9 +80,20 @@ namespace cli::commands
                 return 1;
             }
 
-            const milliseconds took = Await([&](const DriverStatus &now)
-                                            { return (now.swaps != before.swaps) || (now.failed_swaps != before.failed_swaps); });
-            const DriverStatus after = GetDriverStatus(DriverId::CLI);
+            const auto ended = [&](const DriverStatus &now)
+            { return (now.swaps != before.swaps) || (now.failed_swaps != before.failed_swaps); };
+
+            milliseconds took = Await(ended);
+            DriverStatus after = GetDriverStatus(DriverId::CLI);
+
+            //  The command line that runs this may have taken over so recently that its own swap was counted only now.
+
+            if ((after.swaps != before.swaps) && (after.process_id == before.process_id))
+            {
+                before = after;
+                took = Await(ended);
+                after = GetDriverStatus(DriverId::CLI);
+            }
 
             if ((took.count() < 0) || (after.swaps != before.swaps + 1) || (after.process_id == before.process_id) || (after.exits != before.exits))
             {

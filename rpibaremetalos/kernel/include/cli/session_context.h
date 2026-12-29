@@ -10,8 +10,6 @@
 #include <iostream>
 #include <string_view>
 
-#include "filesystem/card_volume.h"
-
 namespace cli
 {
     struct CLISessionContext
@@ -20,12 +18,8 @@ namespace cli
         CLISessionContext(const CLISessionContext &) = delete;
         CLISessionContext(CLISessionContext &&) = delete;
 
-        CLISessionContext(minstd::ostream<char> &output_stream,
-                          const CardVolume &volume,
-                          const minstd::string &current_directory_path)
-            : output_stream_(output_stream),
-              current_volume_(volume),
-              current_directory_path_(current_directory_path)
+        explicit CLISessionContext(minstd::ostream<char> &output_stream)
+            : output_stream_(output_stream)
         {
         }
 
@@ -48,25 +42,6 @@ namespace cli
             return *this;
         }
 
-        //  'name' in the current directory.
-
-        minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> PathTo(minstd::string_view name) const
-        {
-            minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> path = current_directory_path_;
-
-            if (path != "/")
-            {
-                path += "/";
-            }
-
-            path.append(name.data(), name.length());
-
-            return path;
-        }
-
         minstd::ostream<char> &output_stream_;
-
-        CardVolume current_volume_;
-        minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> current_directory_path_;
     };
 } // namespace cli

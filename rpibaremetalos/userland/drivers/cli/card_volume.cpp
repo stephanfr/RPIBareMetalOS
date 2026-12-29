@@ -2,18 +2,121 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "filesystem/card_volume.h"
+#include "card_volume.h"
 
 #include <string.h>
 
+#include <algorithm>
 #include <bytes>
 #include <optional>
 
-#include "filesystem/filesystem_call.h"
+#include "system_calls.h"
 
 namespace
 {
     using Code = VolumeResultCode;
+
+    //  Longer than the service takes to give up on the SD card's driver, with its retries.
+
+    constexpr uint64_t CALL_TIMEOUT_US = 120000000;
+
+    constexpr uint32_t ATTEMPTS = 3;
+
+    struct FilesystemAnswer
+    {
+        int channel_ = CHANNEL_NO_SERVER;
+        FilesystemReply reply_ = {};
+        size_t data_length_ = 0;
+    };
+
+    //  Empty if the kernel refused, which it does only to a program without the right.
+
+    minstd::optional<uint32_t> Channel()
+    {
+        static minstd::optional<uint32_t> channel;
+
+        uint32_t handle;
+        uint64_t data_size;
+
+        if (!channel && (sc_ChannelConnect(CHANNEL_NAME_FILESYSTEM, &handle, &data_size) == CHANNEL_SUCCESS))
+        {
+            channel = handle;
+        }
+
+        return channel;
+    }
+
+    FilesystemAnswer CallOnce(uint32_t channel, const FilesystemRequest &request, minstd::byte_region data)
+    {
+        FilesystemAnswer answer;
+
+        //  The call takes an address, which a byte_region gives only through its view.
+
+        ChannelClientCall call = {.request = &request,
+                                  .request_length = sizeof(request),
+                                  .reply = &answer.reply_,
+                                  .reply_capacity = sizeof(answer.reply_),
+                                  .data_in = const_cast<uint8_t *>(data.view().data()),
+                                  .data_in_capacity = data.length(),
+                                  .timeout_microseconds = CALL_TIMEOUT_US};
+
+        answer.channel_ = sc_ChannelCall(channel, &call);
+        answer.data_length_ = minstd::min<size_t>(call.data_in_length, data.length());
+
+        if ((answer.channel_ == CHANNEL_SUCCESS) && (call.reply_length != sizeof(answer.reply_)))
+        {
+            answer.reply_ = {.result = FILESYSTEM_FAILED};
+        }
+
+        if (answer.channel_ == CHANNEL_TIMED_OUT)
+        {
+            sc_ServerRestart(channel);
+        }
+
+        return answer;
+    }
+
+    //  A change that the service may have made before it exited isn't asked for again.
+
+    typedef enum class Repeat : uint32_t
+    {
+        IF_NOT_RECEIVED = 0,
+        ALWAYS,
+    } Repeat;
+
+    FilesystemAnswer Call(const FilesystemRequest &request, minstd::byte_region data, Repeat repeat)
+    {
+        FilesystemAnswer answer;
+
+        const minstd::optional<uint32_t> channel = Channel();
+
+        if (!channel)
+        {
+            return answer;
+        }
+
+        for (uint32_t attempt = 0; attempt < ATTEMPTS; attempt++)
+        {
+            answer = CallOnce(*channel, request, data);
+
+            if ((answer.channel_ != CHANNEL_NO_SERVER) && ((answer.channel_ != CHANNEL_SERVER_EXITED) || (repeat != Repeat::ALWAYS)))
+            {
+                break;
+            }
+        }
+
+        return answer;
+    }
+
+    FilesystemAnswer AskFilesystem(const FilesystemRequest &request, minstd::byte_region data = {})
+    {
+        return Call(request, data, Repeat::ALWAYS);
+    }
+
+    FilesystemAnswer ChangeFilesystem(const FilesystemRequest &request)
+    {
+        return Call(request, {}, Repeat::IF_NOT_RECEIVED);
+    }
 
     Code CodeOf(const FilesystemAnswer &answer)
     {
@@ -174,13 +277,50 @@ VolumeResultCode CardVolume::CreateFile(minstd::string_view path) const
     request->flags = FILESYSTEM_OPEN_CREATE;
 
     const FilesystemAnswer opened = ChangeFilesystem(*request);
+    const Code code = CodeOf(opened);
 
-    if (opened.Gave(FILESYSTEM_SUCCESS))
+    if (code == Code::SUCCESS)
     {
-        AskFilesystem({.operation = FILESYSTEM_CLOSE, .handle = opened.reply_.handle});
+        CloseFile(opened.reply_.handle);
     }
 
-    return CodeOf(opened);
+    return code;
+}
+
+CardVolume::OpenResult CardVolume::OpenFile(minstd::string_view path) const
+{
+    const auto request = RequestAbout(FILESYSTEM_OPEN, number_, path);
+
+    if (!request)
+    {
+        return minstd::unexpected(Code::BAD_PATH);
+    }
+
+    const FilesystemAnswer opened = AskFilesystem(*request);
+
+    if (const Code code = CodeOf(opened); code != Code::SUCCESS)
+    {
+        return minstd::unexpected(code);
+    }
+
+    return opened.reply_.handle;
+}
+
+CardVolume::CountResult CardVolume::ReadOpenFile(uint64_t handle, uint64_t offset, minstd::byte_region into)
+{
+    const FilesystemAnswer read = AskFilesystem({.operation = FILESYSTEM_READ, .handle = handle, .offset = offset, .length = static_cast<uint32_t>(into.length())}, into);
+
+    if (const Code code = CodeOf(read); code != Code::SUCCESS)
+    {
+        return minstd::unexpected(code);
+    }
+
+    return read.data_length_;
+}
+
+void CardVolume::CloseFile(uint64_t handle)
+{
+    AskFilesystem({.operation = FILESYSTEM_CLOSE, .handle = handle});
 }
 
 VolumeResultCode CardVolume::CreateDirectory(minstd::string_view path) const

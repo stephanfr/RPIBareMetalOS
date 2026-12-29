@@ -3,12 +3,14 @@
 // license that can be found in the LICENSE file.
 
 #include "driver_record.h"
+#include "filesystem.h"
 #include "management.h"
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 1,
+    .version_ = 2,
     .name_ = "cli",
+    .calls_ = {CHANNEL_NAME_FILESYSTEM},
     .max_heap_ = 0x100000,
-    .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT,
+    .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT,
 };

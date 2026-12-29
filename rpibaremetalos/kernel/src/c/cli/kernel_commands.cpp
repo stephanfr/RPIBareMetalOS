@@ -7,15 +7,7 @@
 #include <fixed_string>
 #include <iostream>
 
-#include "cli/change_command.h"
-#include "cli/create_command.h"
-#include "cli/delete_command.h"
-#include "cli/driver_command.h"
-#include "cli/hypervisor_command.h"
-#include "cli/list_command.h"
 #include "cli/net_command.h"
-#include "cli/rename_command.h"
-#include "cli/show_command.h"
 #include "cli/test_command.h"
 #include "cli/usb_command.h"
 #include "cli/wifi_command.h"
@@ -33,21 +25,13 @@ namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<14>
+    class CLIRoot : public CLIParentCommand<6>
     {
     public:
         static const CLIRoot instance;
 
         CLIRoot()
-            : CLIParentCommand("", {commands::CLIListCommand::instance,
-                                    commands::CLIShowCommand::instance,
-                                    commands::CLIChangeCommand::instance,
-                                    commands::CLICreateCommand::instance,
-                                    commands::CLIDeleteCommand::instance,
-                                    commands::CLIRenameCommand::instance,
-                                    commands::CLITestCommand::instance,
-                                    commands::CLIHypervisorCommand::instance,
-                                    commands::CLIDriverCommand::instance,
+            : CLIParentCommand("", {commands::CLITestCommand::instance,
                                     commands::CLINetCommand::instance,
                                     commands::CLIPingCommand::instance,
                                     commands::CLINslookupCommand::instance,
@@ -117,7 +101,7 @@ namespace cli
             void Run() override
             {
                 minstd::character_ostream<char, unsigned int> output(*stdout);
-                CLISessionContext context(output, CardVolume(FILESYSTEM_BOOT_VOLUME), minstd::fixed_string<>("/"));
+                CLISessionContext context(output);
 
                 for (;;)
                 {

@@ -8,13 +8,14 @@
 #include <stdint.h>
 
 #include <array>
+#include <bytes>
 #include <fixed_string>
 #include <result>
 #include <string_view>
 
 #include "heaps.h"
 #include "os_config.h"
-#include "uapi/filesystem.h"
+#include "filesystem.h"
 
 typedef enum class VolumeResultCode : uint32_t
 {
@@ -45,12 +46,14 @@ struct VolumeEntry
 };
 
 //  A volume of the SD card, by its number, through the filesystem service.  Paths are absolute.  Every call may wait for the
-//      service, as BootFile's do.
+//      service, and for its successor when it restarts.
 
 class CardVolume
 {
 private:
     using entry_page = minstd::array<FilesystemEntry, FILESYSTEM_DATA_SIZE / sizeof(FilesystemEntry)>;
+
+    using file_page = minstd::array<uint8_t, FILESYSTEM_DATA_SIZE>;
 
 public:
     using name_type = minstd::fixed_string<MAX_FILENAME_LENGTH>;
@@ -95,6 +98,48 @@ public:
         }
     }
 
+    //  As much of the file as 'contents' has room for.
+
+    template <size_t N>
+    VolumeResultCode ReadFile(minstd::string_view path, minstd::byte_buffer<N> &contents) const
+    {
+        auto page = dynamic_new<file_page>();
+
+        if (!page)
+        {
+            return VolumeResultCode::FAILED;
+        }
+
+        const OpenResult file = OpenFile(path);
+
+        if (!file)
+        {
+            return file.error();
+        }
+
+        VolumeResultCode result = VolumeResultCode::SUCCESS;
+
+        contents.clear();
+
+        while (contents.length() < N)
+        {
+            const minstd::byte_region room = minstd::byte_region(*page).subregion(0, N - contents.length());
+            const CountResult count = ReadOpenFile(*file, contents.length(), room);
+
+            if (!count || (*count == 0))
+            {
+                result = count.result_code();
+                break;
+            }
+
+            contents.append(minstd::byte_view(*page).first(*count));
+        }
+
+        CloseFile(*file);
+
+        return result;
+    }
+
     //  An empty file, unless there is one of that name already.
 
     VolumeResultCode CreateFile(minstd::string_view path) const;
@@ -110,11 +155,16 @@ public:
 
 private:
     using CountResult = minstd::value_result<VolumeResultCode, size_t>;
+    using OpenResult = minstd::value_result<VolumeResultCode, uint64_t>;
 
     uint32_t number_;
 
     CountResult ReadEntries(minstd::string_view path, uint64_t first, entry_page &page) const;
     VolumeResultCode Change(uint32_t operation, minstd::string_view path, minstd::string_view new_name = {}) const;
+
+    OpenResult OpenFile(minstd::string_view path) const;
+    static CountResult ReadOpenFile(uint64_t handle, uint64_t offset, minstd::byte_region into);
+    static void CloseFile(uint64_t handle);
 
     static VolumeEntry EntryOf(const FilesystemEntry &entry);
 };
