@@ -56,26 +56,18 @@ public:
     {
     }
 
+    bool HasRoomFor(uint32_t client) const
+    {
+        return FreeSlotFor(client) < CAPACITY;
+    }
+
     //  'item' is left as it was unless this succeeds.
 
     add_result Add(uint32_t client, Item &&item)
     {
-        size_t free = CAPACITY;
-        size_t held = 0;
+        const size_t free = FreeSlotFor(client);
 
-        for (size_t i = 0; i < CAPACITY; i++)
-        {
-            if (!slots_[i].used_)
-            {
-                free = (free == CAPACITY) ? i : free;
-            }
-            else if (slots_[i].client_ == client)
-            {
-                held++;
-            }
-        }
-
-        if ((free == CAPACITY) || (held >= MAX_PER_CLIENT))
+        if (free == CAPACITY)
         {
             return minstd::unexpected(handle_result_code::TOO_MANY);
         }
@@ -130,6 +122,20 @@ public:
         }
     }
 
+    //  'visit(client, handle, item)' for each in use.  It may change the item, not the table.
+
+    template <typename Visit>
+    void ForEach(Visit &&visit)
+    {
+        for (size_t i = 0; i < CAPACITY; i++)
+        {
+            if (slots_[i].used_)
+            {
+                visit(slots_[i].client_, HandleFor(i), slots_[i].item_);
+            }
+        }
+    }
+
     uint32_t Instance() const
     {
         return instance_;
@@ -165,6 +171,28 @@ private:
 
     uint32_t instance_;
     Slot slots_[CAPACITY];
+
+    //  CAPACITY if there is none, or the client has all it may.
+
+    size_t FreeSlotFor(uint32_t client) const
+    {
+        size_t free = CAPACITY;
+        size_t held = 0;
+
+        for (size_t i = 0; i < CAPACITY; i++)
+        {
+            if (!slots_[i].used_)
+            {
+                free = (free == CAPACITY) ? i : free;
+            }
+            else if (slots_[i].client_ == client)
+            {
+                held++;
+            }
+        }
+
+        return (held < MAX_PER_CLIENT) ? free : CAPACITY;
+    }
 
     uint64_t HandleFor(size_t index) const
     {

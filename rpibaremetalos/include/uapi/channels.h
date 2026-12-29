@@ -55,7 +55,8 @@
 //
 //  A channel with packet rings (packet_ring.h) can share them with one client.  sc_ChannelMapRings(handle, &data) maps them
 //      read-write: 'data' is where the data area would start, but only the part from PACKET_RING_INDICES_OFFSET on is there.
-//      On such a channel the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) to signal the driver.
+//      On such a channel the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) to signal the driver, and may restart a
+//      driver that breaks the rings' protocol with sc_ServerRestart(handle).
 //
 //  sc_ChannelPost(handle, message, length) hands the kernel a message of at most CHANNEL_POST_MAX bytes, from the
 //      driver's own memory, without waiting: a device's input, say.  Only channels whose protocol defines posts take

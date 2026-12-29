@@ -376,9 +376,11 @@ namespace
         CHECK_EQUAL(SUCCESS, Result(ring.Transmit(frame)));
         CHECK_TRUE(driver.Deliver(delivered, 60));
         driver.Index(PACKET_RING_RX_HEAD_OFFSET) = 0x1234; //  a dying driver's last word
+        driver.Index(PACKET_RING_STATUS_OFFSET + offsetof(PacketRingStatus, token)) = 0x5678;
 
         ring.Reset();
 
+        CHECK_EQUAL(0, driver.Index(PACKET_RING_STATUS_OFFSET + offsetof(PacketRingStatus, token)));
         CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_HEAD_OFFSET));
         CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_TAIL_OFFSET));
         CHECK_EQUAL(0, driver.Index(PACKET_RING_RX_HEAD_OFFSET));

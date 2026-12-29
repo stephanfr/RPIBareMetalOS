@@ -221,7 +221,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
-  driver restarted with `sc_ServerRestart`.  The USB channel takes only the kernel's calls.
+  driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.  The USB channel takes
+  only the kernel's calls.
 - **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
@@ -237,6 +238,11 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A program can take the kernel's place on a NIC's rings:** `sc_ChannelMapRings()` maps them, and only them, for one client at a
   time, which then attaches as `packet_ring.h` describes.  A channel has rings if `HasPacketRings()` says so
   (`channel_registry.h`).  The kernel gets them back when the client is released and the driver starts afresh after that.
+- **The network service** (`userland/drivers/network/`) does so with `RingInterface`, and gives programs sockets
+  (`include/uapi/network.h`); so far it drives only the test NIC, for `test netservice`, beside the kernel's own stack.  It has one
+  thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
+  `SocketService` makes no system calls, so its tests run on the host.  Kernel code calls it with `AskNetwork()` and
+  `AwaitNetwork()` (`net/network_client.h`).
 - **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.

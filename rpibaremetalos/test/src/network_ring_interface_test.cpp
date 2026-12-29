@@ -1,0 +1,371 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "cpputest_support.h"
+
+//  The network service's interface to a NIC's driver, on the system calls below, which stand in for both.
+
+#include "../../userland/drivers/network/ring_interface.cpp"
+
+#include "heaps.h"
+
+namespace
+{
+    using minimaltcpip::network_interface;
+
+    using TransmitCode = network_interface::transmit_result_code;
+    using ReceiveCode = network_interface::receive_result_code;
+
+    constexpr uint32_t NIC_CHANNEL = 4;
+    constexpr uint32_t MTU = 1500;
+
+    //  A NIC driver, and the kernel between it and its client.
+
+    struct FakeNic
+    {
+        alignas(8) uint8_t memory_[PACKET_RING_DATA_SIZE];
+        bool served_;
+        bool rings_free_;
+        bool accepts_;
+        uint32_t attaches_;
+        uint32_t signals_;
+        uint32_t restarts_;
+        PacketRingStatus status_;
+
+        void Start()
+        {
+            memset(memory_, 0, sizeof(memory_));
+            served_ = true;
+            rings_free_ = true;
+            accepts_ = true;
+            attaches_ = 0;
+            signals_ = 0;
+            restarts_ = 0;
+            status_ = {.sequence = 0, .token = 0, .link_up = 1, .mtu = MTU, .mac = {2, 0, 0, 0, 0, 1}, .reserved = {}, .link_ups = 1};
+            Show();
+        }
+
+        void Show()
+        {
+            memcpy(memory_ + PACKET_RING_STATUS_OFFSET, &status_, sizeof(status_));
+        }
+
+        void SetLink(bool up)
+        {
+            status_.link_ups += (up && (status_.link_up == 0)) ? 1 : 0;
+            status_.link_up = up ? 1 : 0;
+            Show();
+        }
+
+        //  A new one, which leaves the rings alone until a client attaches.
+
+        void Replace()
+        {
+            status_.token = 0;
+            status_.link_up = 1;
+            status_.link_ups = 1;
+            Show();
+        }
+
+        uint32_t &Index(uint32_t offset)
+        {
+            return *reinterpret_cast<uint32_t *>(memory_ + offset);
+        }
+
+        void Deliver(size_t length)
+        {
+            uint8_t *slot = memory_ + PACKET_RING_RX_OFFSET + ((Index(PACKET_RING_RX_HEAD_OFFSET) % PACKET_RING_SLOTS) * PACKET_RING_SLOT_SIZE);
+            const uint16_t slot_length = static_cast<uint16_t>(length);
+
+            memcpy(slot, &slot_length, sizeof(slot_length));
+            Index(PACKET_RING_RX_HEAD_OFFSET)++;
+        }
+
+        int32_t Attach(uint32_t token)
+        {
+            attaches_++;
+
+            if (!accepts_ || (token == 0))
+            {
+                return -1;
+            }
+
+            Index(PACKET_RING_TX_HEAD_OFFSET) = 0;
+            Index(PACKET_RING_TX_TAIL_OFFSET) = 0;
+            Index(PACKET_RING_RX_HEAD_OFFSET) = 0;
+            Index(PACKET_RING_RX_TAIL_OFFSET) = 0;
+            status_.token = token;
+            Show();
+
+            return 0;
+        }
+    };
+
+    FakeNic nic;
+
+    class TestClock final : public minimaltcpip::stack_platform
+    {
+    public:
+        void lock() override {}
+        void unlock() override {}
+        void wait(uint32_t, const minimaltcpip::wait_condition &, milliseconds) override {}
+        void wake_all(uint32_t) override {}
+        void ring() override {}
+        void sleep(milliseconds) override {}
+
+        stack_time now() const override
+        {
+            return now_;
+        }
+
+        stack_time now_{milliseconds(1000)};
+    };
+
+    ethernet_frame Frame(size_t length)
+    {
+        static const uint8_t zeros[ethernet_frame::CAPACITY] = {};
+
+        return ethernet_frame(minstd::byte_view(zeros).first(length));
+    }
+} // namespace
+
+extern "C"
+{
+    void sc_Write(const char *) {}
+
+    int sc_ChannelConnect(const char *, uint32_t *handle, uint64_t *data_size)
+    {
+        *handle = NIC_CHANNEL;
+        *data_size = PACKET_RING_DATA_SIZE;
+        return CHANNEL_SUCCESS;
+    }
+
+    int sc_ChannelMapRings(uint32_t, uint64_t *data)
+    {
+        *data = reinterpret_cast<uint64_t>(nic.memory_);
+        return nic.rings_free_ ? CHANNEL_SUCCESS : CHANNEL_BUSY;
+    }
+
+    int sc_ChannelNotify(uint32_t, uint32_t)
+    {
+        nic.signals_++;
+        return nic.served_ ? CHANNEL_SUCCESS : CHANNEL_NO_SERVER;
+    }
+
+    int sc_ServerRestart(uint32_t)
+    {
+        nic.restarts_++;
+        return CHANNEL_SUCCESS;
+    }
+
+    int sc_ChannelCall(uint32_t, ChannelClientCall *call)
+    {
+        const PacketRingAttachRequest &request = *static_cast<const PacketRingAttachRequest *>(call->request);
+        const PacketRingAttachReply reply = {.result = nic.Attach(request.token)};
+
+        memcpy(call->reply, &reply, sizeof(reply));
+        call->reply_length = sizeof(reply);
+
+        return CHANNEL_SUCCESS;
+    }
+}
+
+namespace
+{
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(NetworkRingInterfaceTests)
+    {
+        TestClock clock;
+        RingInterface interface{"test-nic", clock, UINT32_MAX - 1, __os_dynamic_heap_resource};
+
+        void setup() override
+        {
+            nic.Start();
+            CHECK_TRUE(interface.Connect("test-nic"));
+        }
+    };
+#pragma GCC diagnostic pop
+
+    TEST(NetworkRingInterfaceTests, AttachesAndTakesTheDriversLink)
+    {
+        CHECK_FALSE(interface.link_up());
+        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+        CHECK_EQUAL(1U, interface.link_ups());
+        CHECK_EQUAL(MTU, *interface.mtu());
+        CHECK_TRUE(interface.address() == mac_address(2, 0, 0, 0, 0, 1));
+        CHECK_FALSE(interface.LookDue());
+        CHECK_FALSE(interface.Look());
+        CHECK_EQUAL(1U, nic.attaches_);
+    }
+
+    TEST(NetworkRingInterfaceTests, TriesAgainUntilTheDriverTakesIt)
+    {
+        bool *const obstacles[] = {&nic.rings_free_, &nic.served_, &nic.accepts_};
+
+        for (bool *obstacle : obstacles)
+        {
+            *obstacle = false;
+        }
+
+        for (bool *obstacle : obstacles)
+        {
+            CHECK_FALSE(interface.Look());
+            CHECK_FALSE(interface.LookDue());
+            CHECK_TRUE(interface.transmit(Frame(60)).result_code() == TransmitCode::LINK_DOWN);
+            CHECK_TRUE(interface.receive().result_code() == ReceiveCode::EMPTY);
+            clock.now_ += RETRY;
+            CHECK_TRUE(interface.LookDue());
+            *obstacle = true;
+        }
+
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+    }
+
+    TEST(NetworkRingInterfaceTests, SignalsTheDriverInBatches)
+    {
+        (void)interface.Look();
+        nic.signals_ = 0;
+
+        for (uint32_t i = 0; i < FRAMES_PER_SIGNAL + 1; i++)
+        {
+            CHECK_TRUE(interface.transmit(Frame(60)).has_value());
+        }
+
+        CHECK_EQUAL(1U, nic.signals_);
+        interface.Flush();
+        interface.Flush();
+        CHECK_EQUAL(2U, nic.signals_);
+        CHECK_EQUAL(FRAMES_PER_SIGNAL + 1, nic.Index(PACKET_RING_TX_HEAD_OFFSET));
+
+        while (interface.transmit(Frame(60)))
+        {
+        }
+
+        CHECK_EQUAL(PACKET_RING_SLOTS, nic.Index(PACKET_RING_TX_HEAD_OFFSET));
+        CHECK_TRUE(interface.transmit(Frame(60)).result_code() == TransmitCode::FULL);
+        CHECK_EQUAL(PACKET_RING_SLOTS, interface.counters().frames_sent_);
+    }
+
+    TEST(NetworkRingInterfaceTests, GivesTheFramesTheDriverDelivered)
+    {
+        (void)interface.Look();
+        nic.Deliver(60);
+        nic.Deliver(1514);
+
+        CHECK_EQUAL(60U, (*interface.receive())->length());
+        CHECK_EQUAL(1514U, (*interface.receive())->length());
+        CHECK_TRUE(interface.receive().result_code() == ReceiveCode::EMPTY);
+        CHECK_EQUAL(2U, nic.Index(PACKET_RING_RX_TAIL_OFFSET));
+        CHECK_EQUAL(1574U, interface.counters().bytes_received_);
+    }
+
+    TEST(NetworkRingInterfaceTests, CountsALinkThatWasDownBetweenTwoLooks)
+    {
+        (void)interface.Look();
+        nic.SetLink(false);
+        nic.SetLink(true);
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+        CHECK_EQUAL(2U, interface.link_ups());
+
+        nic.SetLink(false);
+        CHECK_TRUE(interface.Look());
+        CHECK_FALSE(interface.link_up());
+        CHECK_EQUAL(2U, interface.link_ups());
+    }
+
+    TEST(NetworkRingInterfaceTests, AttachesToEachNewDriver)
+    {
+        (void)interface.Look();
+        CHECK_TRUE(interface.transmit(Frame(60)).has_value());
+
+        for (uint32_t i = 2; i < 5; i++)
+        {
+            const uint32_t token = nic.status_.token;
+
+            nic.Replace();
+            CHECK_TRUE(interface.Look());
+            CHECK_TRUE(interface.link_up());
+            CHECK_EQUAL(i, interface.link_ups());
+            CHECK_EQUAL(i, nic.attaches_);
+            CHECK_TRUE((nic.status_.token != 0) && (nic.status_.token != token));
+            CHECK_TRUE(interface.transmit(Frame(60)).has_value());
+            CHECK_EQUAL(1U, nic.Index(PACKET_RING_TX_HEAD_OFFSET));
+        }
+    }
+
+    TEST(NetworkRingInterfaceTests, HasADriverThatBreaksTheProtocolRestarted)
+    {
+        (void)interface.Look();
+        nic.Index(PACKET_RING_RX_HEAD_OFFSET) = PACKET_RING_SLOTS + 1;
+        CHECK_TRUE(interface.receive().result_code() == ReceiveCode::DRIVER_FAILED);
+        CHECK_EQUAL(1U, nic.restarts_);
+        CHECK_FALSE(interface.link_up());
+
+        //  It is still there until the kernel has killed it.
+
+        CHECK_FALSE(interface.Look());
+        CHECK_EQUAL(1U, nic.attaches_);
+
+        nic.Replace();
+        CHECK_TRUE(interface.Look());
+
+        nic.Deliver(PACKET_RING_MAX_FRAME + 1);
+        CHECK_TRUE(interface.receive().result_code() == ReceiveCode::DRIVER_FAILED);
+        CHECK_EQUAL(2U, nic.restarts_);
+
+        nic.Replace();
+        CHECK_TRUE(interface.Look());
+        nic.status_.mtu = PACKET_RING_MAX_FRAME;
+        nic.Show();
+        CHECK_TRUE(interface.Look());
+        CHECK_FALSE(interface.link_up());
+        CHECK_EQUAL(3U, nic.restarts_);
+    }
+
+    TEST(NetworkRingInterfaceTests, AttachesAgainIfABrokenDriverIsNotReplaced)
+    {
+        (void)interface.Look();
+        nic.Index(PACKET_RING_TX_TAIL_OFFSET) = 1;
+        CHECK_TRUE(interface.transmit(Frame(60)).result_code() == TransmitCode::DRIVER_FAILED);
+
+        clock.now_ += RESTART_TIME;
+        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+        CHECK_TRUE(interface.transmit(Frame(60)).has_value());
+    }
+
+    TEST(NetworkRingInterfaceTests, DoesNotBlameANewDriverForTheOldPositions)
+    {
+        (void)interface.Look();
+        nic.Replace();
+        nic.Index(PACKET_RING_RX_HEAD_OFFSET) = 1000;
+        CHECK_TRUE(interface.receive().result_code() == ReceiveCode::DRIVER_FAILED);
+        CHECK_EQUAL(0U, nic.restarts_);
+        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+    }
+
+    TEST(NetworkRingInterfaceTests, WaitsForAStatusBeingWritten)
+    {
+        (void)interface.Look();
+        nic.status_.sequence = 1;
+        nic.SetLink(false);
+        CHECK_FALSE(interface.Look());
+        CHECK_TRUE(interface.link_up());
+        clock.now_ += RETRY;
+        CHECK_TRUE(interface.LookDue());
+
+        nic.status_.sequence = 2;
+        nic.Show();
+        CHECK_TRUE(interface.Look());
+        CHECK_FALSE(interface.link_up());
+    }
+} // namespace

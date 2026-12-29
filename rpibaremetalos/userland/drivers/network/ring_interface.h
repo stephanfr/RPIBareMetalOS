@@ -1,0 +1,134 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#pragma once
+
+#include <stdint.h>
+
+#include <basic_string>
+#include <optional>
+#include <string_view>
+
+#include <minimaltcpip.h>
+
+#include "net/packet_ring.h"
+
+//  A NIC driver's packet rings (packet_ring.h) as an interface of the stack's, in place of the kernel.
+//
+//  It attaches to the driver, and again to each that replaces it.  The program calls Look() at each event, and once
+//      LookDue(), and Flush() before it waits.  Until the first Look() the link is down.
+
+class RingInterface final : public minimaltcpip::network_interface
+{
+public:
+    //  Received frames come from 'frames'.  'token' starts the numbers it attaches with: one that another client is unlikely
+    //      to have used.
+
+    RingInterface(minstd::string_view name, const minimaltcpip::stack_platform &clock, uint32_t token, minstd::pmr::memory_resource &frames);
+
+    //  Becomes a client of the NIC's channel, a literal's name.  False if the kernel refuses it.
+
+    bool Connect(minstd::string_view channel);
+
+    //  True if the link changed.
+
+    bool Look();
+
+    bool LookDue() const
+    {
+        return clock_.now() >= look_at_;
+    }
+
+    //  Look() is due by then, even with no event.
+
+    minimaltcpip::stack_time LookAt() const
+    {
+        return look_at_;
+    }
+
+    //  Signals the driver if it has frames it wasn't told of.
+
+    void Flush();
+
+    const minstd::string &name() const override
+    {
+        return name_;
+    }
+
+    minimaltcpip::mac_address address() const override
+    {
+        return address_;
+    }
+
+    minstd::optional<uint32_t> mtu() const override
+    {
+        return mtu_;
+    }
+
+    bool link_up() const override
+    {
+        return link_up_;
+    }
+
+    uint32_t link_ups() const override
+    {
+        return link_ups_;
+    }
+
+    minimaltcpip::interface_counters counters() const override
+    {
+        return counters_;
+    }
+
+    transmit_result transmit(const minimaltcpip::ethernet_frame &frame) override;
+    receive_result receive() override;
+
+    //  The program waits, in its channel's receive.
+
+    bool wait_for_activity(minstd::chrono::microseconds) override
+    {
+        return false;
+    }
+
+    void set_activity_listener(minimaltcpip::network_activity_listener &listener) override
+    {
+        listener_ = minstd::reference_wrapper<minimaltcpip::network_activity_listener>(listener);
+    }
+
+    void clear_activity_listener() override
+    {
+        listener_.reset();
+    }
+
+private:
+    using StatusResult = minstd::value_result<minstd::simple_success_or_failure, PacketRingStatus>;
+
+    minstd::fixed_string<16> name_;
+    const minimaltcpip::stack_platform &clock_;
+    minstd::pmr::memory_resource &frames_;
+    minstd::optional<minstd::reference_wrapper<minimaltcpip::network_activity_listener>> listener_;
+
+    uint32_t channel_ = 0;
+    uint8_t *data_ = nullptr;       //  the channel's data area, of which only the rings and the status are mapped
+    uint32_t token_;
+    bool attached_ = false;
+    minimaltcpip::stack_time look_at_;
+
+    PacketRing ring_;
+    uint32_t unsignalled_ = 0;
+
+    minimaltcpip::mac_address address_;
+    minstd::optional<uint32_t> mtu_;
+    bool link_up_ = false;
+    uint32_t link_ups_ = 0;
+    uint32_t drivers_link_ups_ = 0;
+    minimaltcpip::interface_counters counters_ = {};
+
+    bool MapRings();
+    StatusResult ReadStatus() const;
+    bool Attach();
+    void Detach();
+    void Take(const PacketRingStatus &status);
+    void DriverBrokeTheProtocol();
+};

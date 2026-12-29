@@ -127,9 +127,10 @@ namespace
         return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves), .calls_ = calls}, .max_heap_ = max_heap}};
     }
 
-    //  Room for the service to grow without a new kernel.
+    //  Room for a service to grow without a new kernel.
 
     constexpr uint64_t FILESYSTEM_MAX_HEAP = 16 * 1024 * 1024;
+    constexpr uint64_t NETWORK_MAX_HEAP = 16 * 1024 * 1024;
 
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], nullptr, EchoDriverCase, nullptr, nullptr},
@@ -140,6 +141,7 @@ namespace
         {Expected("wifi", CapabilityFor(UserDeviceId::WIFI_SDIO), ChannelId::WIFI), "drivers/wifi.drv", nullptr, WiFiDriverArgument, nullptr, CycleWiFiPower},
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
         {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD), FILESYSTEM_MAX_HEAP), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
+        {Expected("network", NO_DEVICE_CAPABILITIES, ChannelId::NETWORK, CapabilityFor(ChannelId::TEST_NIC), NETWORK_MAX_HEAP), "drivers/network.drv", nullptr, nullptr, nullptr, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");

@@ -7,7 +7,7 @@
 //  The filesystem service's bookkeeping is pure; it compiles here as it is.
 
 #include "../../userland/drivers/filesystem/file_path.h"
-#include "../../userland/drivers/filesystem/handle_table.h"
+#include "../../userland/library/handle_table.h"
 #include "../../userland/drivers/filesystem/service_state.h"
 #include "../../userland/library/program_heap.h"
 

@@ -175,7 +175,8 @@ typedef struct TestNic
     uint32_t client;                            /* the process attached to the rings; 0 while the kernel has them */
     uint32_t token;
     uint32_t link_up;
-    uint32_t detached;                          /* a client had the rings and is gone: nobody has them */
+    uint32_t link_ups;
+    uint32_t detached;                          /* the rings are a client's, gone or not attached yet: they stay idle */
     uint8_t *page;
     uint8_t *data;
     uint32_t tx_tail;
@@ -465,6 +466,7 @@ static void ShowStatus(const TestNic *nic)
     status->token = nic->token;
     status->link_up = nic->link_up;
     status->mtu = PACKET_RING_MAX_FRAME - 14;
+    status->link_ups = nic->link_ups;
 
     for (uint32_t i = 0; i < PACKET_RING_MAC_LENGTH; i++)
     {
@@ -474,8 +476,16 @@ static void ShowStatus(const TestNic *nic)
     __atomic_store_n(&status->sequence, writing + 1, __ATOMIC_RELEASE);
 }
 
+//  Not 0 if the last driver had a client, which still has the rings.
+
+static uint32_t ShownToken(const TestNic *nic)
+{
+    return ((const volatile PacketRingStatus *)(nic->data + PACKET_RING_STATUS_OFFSET))->token;
+}
+
 static void PostStatus(TestNic *nic, uint32_t link_up)
 {
+    nic->link_ups += (link_up && !nic->link_up) ? 1 : 0;
     nic->link_up = link_up;
     ShowStatus(nic);
 
@@ -539,7 +549,7 @@ static void ClientExited(TestNic *nic, uint32_t client)
     }
 }
 
-#define PASSED_LAYOUT       1
+#define PASSED_LAYOUT       2
 
 typedef struct PassedState
 {
@@ -547,12 +557,13 @@ typedef struct PassedState
     uint32_t client;
     uint32_t token;
     uint32_t link_up;
+    uint32_t link_ups;
     uint32_t detached;
 } PassedState;
 
 static void HandOver(const TestNic *nic)
 {
-    const PassedState state = {PASSED_LAYOUT, nic->client, nic->token, nic->link_up, nic->detached};
+    const PassedState state = {PASSED_LAYOUT, nic->client, nic->token, nic->link_up, nic->link_ups, nic->detached};
 
     sc_DriverPassState(&state, sizeof(state));
     sc_DriverHandOver();
@@ -571,6 +582,7 @@ static void TakeState(TestNic *nic)
         nic->client = state.client;
         nic->token = state.token;
         nic->link_up = state.link_up;
+        nic->link_ups = state.link_ups;
         nic->detached = state.detached;
     }
 }
@@ -2695,7 +2707,14 @@ int main(const StartInformation *start)
     nic.rx_head = __atomic_load_n(Index(&nic, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
 
     nic.link_up = 1;
+    nic.link_ups = 1;
     TakeState(&nic);
+
+    if ((nic.client == 0) && (ShownToken(&nic) != 0))
+    {
+        nic.detached = 1;
+    }
+
     PostStatus(&nic, nic.link_up);
 
     for (;;)

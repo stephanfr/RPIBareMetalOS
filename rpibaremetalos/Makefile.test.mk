@@ -59,7 +59,7 @@ TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_T
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -I../deps/minimalcrypto/include -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I$(CRYPTO_ROOT)/include -I$(SIGNING_FIXTURE_DIR) -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -Iuserland/library -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I$(CRYPTO_ROOT)/include -I$(SIGNING_FIXTURE_DIR) -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
 LDFLAGS += -L../deps/minimalcrypto/lib/$(NATIVE_BUILD_DIR) -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
 LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 

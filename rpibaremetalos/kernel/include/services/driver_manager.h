@@ -51,6 +51,7 @@ typedef enum class DriverId : uint32_t
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
     FILESYSTEM,             //  the SD card's files; always started at boot, and the kernel reads files through it
+    NETWORK,                //  a TCP/IP stack on the test NIC, for `test netservice`; not started at boot
 
     COUNT
 } DriverId;

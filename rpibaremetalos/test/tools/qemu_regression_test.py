@@ -988,6 +988,21 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('test wxn', timeout=30)
         check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores')
 
+        # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: sockets from the kernel and
+        # from hello.bin, then the NIC's driver killed and breaking the ring protocol under it, and the service killed
+        # and swapped.  Also after the exact statistics.
+        output = send_command('test netservice', timeout=120)
+        check('test netservice', output, 'PASS: network service test', 'ping the gateway: 5 of 5 replied', 'udp echo: 20 datagrams back intact',
+              'udp blast:', 'tcp stream: 65536 bytes echoed, in order', 'tcp blast:', 'all acknowledged',
+              'a closed port refused the connection; bad requests refused', 'lookup: peer.tnic is 10.0.2.2',
+              'a program: kept to its share, its stream echoed intact, and what two others left open was closed',
+              'dhcp: 10.0.2.15 leased', "ipv6: an address made from the router's prefix", 'ping6 the peer: 5 of 5 replied',
+              'tcp over IPv6: 65536 bytes echoed, in order', 'ping after the NIC driver was killed: 5 of 5 replied',
+              'ping after the NIC driver broke the ring protocol: 5 of 5 replied',
+              'the NIC driver restarted 2 times, and its link went down and up, under one service',
+              'the service killed: old handles are stale, and the new service works',
+              'the service swapped: old handles are stale, and the new service works')
+
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
         # disturb the exact checks above.

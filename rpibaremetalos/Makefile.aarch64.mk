@@ -231,7 +231,7 @@ DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/l
 #      in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
 
 BUNDLE_DRIVERS := console sd_card filesystem
-CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
+CARD_DRIVERS := hw_rng test_nic wifi usb network test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
@@ -324,6 +324,25 @@ $(USER_BUILD)/filesystem_driver.bin: $(FILESYSTEM_OBJ) $(USER_RUNTIME) $(USER_LD
 	$(OBJCOPY) -O binary $(USER_BUILD)/filesystem_driver.elf $@
 
 -include $(FILESYSTEM_OBJ:.o=.d)
+
+#  As does the network service, with the TCP/IP stack.
+
+NETWORK_SRC := $(wildcard $(DRIVERS_DIR)/network/*.cpp) $(USERLAND_DIR)/library/library_support.cpp $(RUNTIME_DIR)/cxx_runtime.cpp
+NETWORK_OBJECTS := $(USER_BUILD)/network_objects
+NETWORK_OBJ := $(addprefix $(NETWORK_OBJECTS)/,$(notdir $(NETWORK_SRC:.cpp=.o)))
+
+vpath %.cpp $(DRIVERS_DIR)/network
+
+$(NETWORK_OBJ): $(NETWORK_OBJECTS)/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) -I$(DRIVERS_DIR)/network -I$(USERLAND_DIR)/library $(INCLUDE_DIRS) -MMD -MP -c $< -o $@
+
+$(USER_BUILD)/network_driver.bin: $(NETWORK_OBJ) $(USER_RUNTIME) $(USER_LD) $(DEP_LIBS)
+	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_BUILD)/network_driver.elf $(USER_RUNTIME) $(NETWORK_OBJ) \
+		$(foreach lib,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib,$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
+	$(OBJCOPY) -O binary $(USER_BUILD)/network_driver.elf $@
+
+-include $(NETWORK_OBJ:.o=.d)
 
 #  test-echo is hello.bin, run as a driver.
 

@@ -46,9 +46,12 @@
 //      26 -> takes the test NIC's packet rings from the kernel and echoes frames through them until the gauge is
 //                CASE_26_STOP; payload holds CASE_26_* flags.  Its counter is the frames echoed, its public statistic the
 //                times it attached.  Reports 0x2600 + its failure count when it starts to echo, and again as case 18 does
+//      27 -> a client of the network service, over the test NIC; payload holds CASE_27_* flags.  Reports 0x2700 + its
+//                failure count as case 18 does
 
 #include <stdint.h>
 
+#include "network.h"
 #include "packet_ring.h"
 #include "start_information.h"
 #include "system_calls.h"
@@ -1241,6 +1244,199 @@ static int UseRings(unsigned long flags)
     return failures;
 }
 
+//  Case 27.
+
+#define CASE_27_REPORT          0x2700LL
+#define CASE_27_LEAVE_OPEN      0x1             /* exits with its connections open */
+
+#define NETWORK_SHARE           4               /* the connections one program may have */
+#define NETWORK_WAIT_SECONDS    10
+#define NETWORK_EVENT_WAIT_US   100000
+
+static int AskService(uint32_t channel, const NetworkRequest *request, uint64_t out_length, NetworkReply *reply)
+{
+    ChannelClientCall call = {.request = request, .request_length = sizeof(*request), .reply = reply, .reply_capacity = sizeof(*reply),
+                              .data_out = client_out, .data_out_length = out_length, .data_in = client_in, .data_in_capacity = ECHO_DATA_SIZE,
+                              .timeout_microseconds = CHANNEL_HUNG_US};
+
+    return (sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (call.reply_length == sizeof(*reply)) && (call.data_in_length == reply->length);
+}
+
+//  Asks until it isn't NETWORK_WOULD_BLOCK, waiting for an event each time.
+
+static int32_t AwaitService(uint32_t channel, const NetworkRequest *request, NetworkReply *reply)
+{
+    const uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+
+    for (;;)
+    {
+        uint64_t events = 0;
+
+        if (!AskService(channel, request, 0, reply))
+        {
+            return NETWORK_BAD_REQUEST;
+        }
+
+        if ((reply->result != NETWORK_WOULD_BLOCK) || (CounterTicks() > deadline))
+        {
+            return reply->result;
+        }
+
+        sc_EventWait(NETWORK_WAIT_SECONDS * 1000000ULL, &events);
+    }
+}
+
+static NetworkRequest RequestFor(uint32_t operation, uint64_t handle)
+{
+    const NetworkRequest request = {.operation = operation, .handle = handle};
+
+    return request;
+}
+
+//  64 KB out and back.
+
+static int StreamEchoes(uint32_t channel, uint64_t connection)
+{
+    const uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+    NetworkRequest request;
+    NetworkReply reply;
+    uint64_t sent = 0;
+    uint64_t received = 0;
+
+    while (CounterTicks() <= deadline)
+    {
+        uint64_t events = 0;
+        int blocked = 1;
+
+        if (sent < ECHO_DATA_SIZE)
+        {
+            const uint64_t length = (ECHO_DATA_SIZE - sent < 10000) ? ECHO_DATA_SIZE - sent : 10000;
+
+            for (uint64_t i = 0; i < length; i++)
+            {
+                client_out[i] = (uint8_t)(((sent + i) * 13) + ((sent + i) >> 8));
+            }
+
+            request = RequestFor(NETWORK_SEND, connection);
+
+            if (!AskService(channel, &request, length, &reply) || ((reply.result != NETWORK_SUCCESS) && (reply.result != NETWORK_WOULD_BLOCK)))
+            {
+                return 0;
+            }
+
+            blocked = (reply.size == 0);
+            sent += reply.size;
+
+            if (sent == ECHO_DATA_SIZE)
+            {
+                request = RequestFor(NETWORK_SHUTDOWN, connection);
+
+                if (!AskService(channel, &request, 0, &reply) || (reply.result != NETWORK_SUCCESS))
+                {
+                    return 0;
+                }
+            }
+        }
+
+        request = RequestFor(NETWORK_RECEIVE, connection);
+        request.length = ECHO_DATA_SIZE;
+
+        if (!AskService(channel, &request, 0, &reply))
+        {
+            return 0;
+        }
+
+        if (reply.result == NETWORK_ENDED)
+        {
+            return received == ECHO_DATA_SIZE;
+        }
+
+        if (reply.result == NETWORK_SUCCESS)
+        {
+            for (uint64_t i = 0; i < reply.length; i++)
+            {
+                if (client_in[i] != (uint8_t)(((received + i) * 13) + ((received + i) >> 8)))
+                {
+                    return 0;
+                }
+            }
+
+            received += reply.length;
+        }
+        else if (reply.result != NETWORK_WOULD_BLOCK)
+        {
+            return 0;
+        }
+        else if (blocked)
+        {
+            sc_EventWait(NETWORK_EVENT_WAIT_US, &events);
+        }
+    }
+
+    return 0;
+}
+
+static int UseNetwork(unsigned long flags)
+{
+    uint64_t connections[NETWORK_SHARE + 1];
+    uint32_t channel = 0;
+    uint64_t data_size = 0;
+    NetworkRequest request = RequestFor(NETWORK_CONFIGURE, 0);
+    NetworkReply reply;
+    int failures = 0;
+    int opened = 0;
+
+    if ((sc_ChannelConnect(CHANNEL_NAME_NETWORK, &channel, &data_size) != CHANNEL_SUCCESS) || (data_size != NETWORK_DATA_SIZE))
+    {
+        return Check(0, "case 27: FAIL the network channel did not connect\n");
+    }
+
+    request.interface = 1;
+    failures += Check(AskService(channel, &request, sizeof(NetworkConfiguration), &reply) && (reply.result == NETWORK_NOT_PERMITTED),
+                      "case 27: FAIL a program could configure the network\n");
+
+    request = RequestFor(NETWORK_CONNECT, 0);
+    request.address.family = NETWORK_IPV4;
+    request.address.port = TEST_NIC_TCP_ECHO_PORT;
+
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        request.address.bytes[i] = (uint8_t)(TEST_NIC_PEER_ADDRESS >> (24 - (8 * i)));
+    }
+
+    while ((opened <= NETWORK_SHARE) && AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS))
+    {
+        connections[opened++] = reply.handle;
+    }
+
+    failures += Check((opened == NETWORK_SHARE) && (reply.result == NETWORK_NO_ROOM), "case 27: FAIL it got more connections than its share, or fewer\n");
+
+    for (int i = 0; i < opened; i++)
+    {
+        request = RequestFor(NETWORK_STATE, connections[i]);
+        failures += Check(AwaitService(channel, &request, &reply) == NETWORK_SUCCESS, "case 27: FAIL a connection was not made\n");
+    }
+
+    if ((flags & CASE_27_LEAVE_OPEN) || (opened == 0))
+    {
+        return failures;
+    }
+
+    failures += Check(StreamEchoes(channel, connections[0]), "case 27: FAIL the stream's echo was wrong, or stopped\n");
+
+    request = RequestFor(NETWORK_EVENTS, 0);
+    failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS) && ((reply.length % sizeof(NetworkEvent)) == 0),
+                      "case 27: FAIL no list of events\n");
+
+    for (int i = 0; i < opened; i++)
+    {
+        request = RequestFor(NETWORK_CLOSE, connections[i]);
+        failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS), "case 27: FAIL a connection was not closed\n");
+    }
+
+    return failures;
+}
+
 //  1MB of stack, touched one page at a time from the top down: 256 demand faults.
 
 static __attribute__((noinline)) int TouchDeepStack(void)
@@ -1949,6 +2145,10 @@ int main(const StartInformation *start)
 
         case 26:
             ReportToTheKernel(CASE_26_REPORT + UseRings(payload));
+            break;
+
+        case 27:
+            ReportToTheKernel(CASE_27_REPORT + UseNetwork(payload));
             break;
 
         default:

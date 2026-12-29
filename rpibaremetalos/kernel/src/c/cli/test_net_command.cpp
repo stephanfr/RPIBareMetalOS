@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#include "cli/hello_program.h"
 #include "cli/test_command.h"
 
 #include <format>
@@ -1952,64 +1953,24 @@ namespace cli::commands
             static constexpr unsigned long EXPECT_BUSY = 0x2;
 
             RingClient(Session &session, unsigned long flags, const ChannelGrants &channels)
-                : session_(session)
+                : session_(session),
+                  program_(session.context, "ring client", CASE, flags, channels)
             {
-                minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
-
-                auto forked = session.context.task_manager_.ForkServiceTask(binary, CASE | (flags << 8), task::TaskDefinition{"ring client"},
-                                                                            NO_DEVICE_CAPABILITIES, channels);
-
-                if (!session.Check(forked.Successful(), "the ring client could not be started"))
-                {
-                    return;
-                }
-
-                task_id_ = forked.Value();
-
-                auto task = session.context.task_manager_.FindTask(task_id_);
-
-                process_id_ = task.has_value() ? static_cast<task::TaskImpl &>(*task).ProcessId() : 0;
-            }
-
-            uint32_t ProcessId() const
-            {
-                return process_id_;
+                session.Check(program_.Started(), "the ring client could not be started");
             }
 
             //  How many of its checks failed, or -1 if it never reported.
 
             int64_t AwaitReport() const
             {
-                for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
-                {
-                    const int64_t value = Read("gauge");
-
-                    if ((value & ~int64_t{0xFF}) == REPORT)
-                    {
-                        return value - REPORT;
-                    }
-
-                    PhysicalTimer::Wait(milliseconds(POLL_MS));
-                }
-
-                return -1;
+                return program_.AwaitReport();
             }
 
             //  A statistic of its own, or -1.
 
-            int64_t Read(const char *name) const
+            int64_t Read(minstd::string_view name) const
             {
-                const auto found = system_stats::FindUserStatistic(system_stats::GetSystemStatisticsDB(), process_id_, "hello", name);
-
-                if (!found.Successful())
-                {
-                    return -1;
-                }
-
-                system_stats::UserStatisticHandle handle = *found;
-                const auto value = handle.Get();
-
-                return value.Successful() ? *value : -1;
+                return program_.Read(name);
             }
 
             bool Echoes() const
@@ -2033,7 +1994,7 @@ namespace cli::commands
 
             bool MapsOnlyTheRings() const
             {
-                auto task = session_.context.task_manager_.FindTask(task_id_);
+                auto task = session_.context.task_manager_.FindTask(program_.TaskId());
 
                 if (!task.has_value())
                 {
@@ -2053,38 +2014,17 @@ namespace cli::commands
 
             void Stop(const char *what) const
             {
-                Set(STOP);
-                session_.Check(AwaitReport() == 0, what);
-                Set(GO);
-
-                auto task = session_.context.task_manager_.FindTask(task_id_);
-
-                if (task.has_value())
-                {
-                    task->Join();
-                }
+                program_.SetGauge(STOP);
+                session_.Check(program_.Finish() == 0, what);
             }
 
         private:
-            static constexpr unsigned long CASE = 26;
-            static constexpr int64_t REPORT = 0x2600;
+            static constexpr uint32_t CASE = 26;
             static constexpr int64_t STOP = 3;
-            static constexpr int64_t GO = 2;
             static constexpr int64_t ROUND = 200;
 
             Session &session_;
-            UUID task_id_;
-            uint32_t process_id_ = 0;
-
-            void Set(int64_t value) const
-            {
-                auto found = system_stats::FindUserStatistic(system_stats::GetSystemStatisticsDB(), process_id_, "hello", "gauge");
-
-                if (found.Successful())
-                {
-                    found->Visit([value](const system_stats::UserStatistic &statistic) { statistic.SetValue(value); });
-                }
-            }
+            const HelloProgram program_;
         };
 
         //  An exited client has the rings until it is released.

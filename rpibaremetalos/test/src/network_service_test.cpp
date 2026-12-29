@@ -1,0 +1,684 @@
+// Copyright 2026 Stephan Friedl. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "cpputest_support.h"
+
+//  The network service's requests are pure; they compile here as they are.
+
+#include "../../userland/drivers/network/socket_service.cpp"
+
+#include <memory>
+
+#include <single_block_memory_heap>
+
+#include "__memory_resource/memory_heap_resource_adapter.h"
+
+#include "heaps.h"
+
+namespace
+{
+    using minimaltcpip::ethernet_frame;
+    using minimaltcpip::mac_address;
+    using minimaltcpip::milliseconds;
+    using minimaltcpip::network_activity_listener;
+    using minimaltcpip::network_interface;
+    using minimaltcpip::stack_key;
+    using minimaltcpip::stack_time;
+
+    constexpr uint32_t KERNEL = CHANNEL_KERNEL_CLIENT;
+    constexpr uint32_t CLIENT = 7;
+    constexpr uint32_t OTHER_CLIENT = 8;
+    constexpr uint32_t INSTANCE = 0x1234;
+    constexpr uint32_t ECHO_PORT = 7;
+
+    const NetworkAddress OUR_ADDRESS = {.family = NETWORK_IPV4, .port = 0, .bytes = {10, 0, 0, 1}};
+    const NetworkAddress PEER_ADDRESS = {.family = NETWORK_IPV4, .port = ECHO_PORT, .bytes = {10, 0, 0, 2}};
+    const NetworkAddress SILENT_ADDRESS = {.family = NETWORK_IPV4, .port = ECHO_PORT, .bytes = {10, 0, 0, 99}};
+
+    //  The stack's buffers need more alignment than the test heap gives.
+
+    char stack_memory_buffer[32 * 1024 * 1024];
+    minstd::single_block_memory_heap stack_memory_heap(stack_memory_buffer, sizeof(stack_memory_buffer), 64);
+    minstd::pmr::memory_heap_resource_adapter stack_memory(stack_memory_heap);
+
+    //  One end of a cable: what it transmits, the other receives.
+
+    class CableEnd final : public network_interface
+    {
+    public:
+        CableEnd(minstd::string_view name, const mac_address &address)
+            : name_(name.data(), name.size()),
+              address_(address)
+        {
+        }
+
+        void ConnectTo(CableEnd &other)
+        {
+            other_ = minstd::reference_wrapper<CableEnd>(other);
+        }
+
+        const minstd::string &name() const override
+        {
+            return name_;
+        }
+
+        mac_address address() const override
+        {
+            return address_;
+        }
+
+        minstd::optional<uint32_t> mtu() const override
+        {
+            return 1500;
+        }
+
+        bool link_up() const override
+        {
+            return true;
+        }
+
+        uint32_t link_ups() const override
+        {
+            return 1;
+        }
+
+        transmit_result transmit(const ethernet_frame &frame) override
+        {
+            CableEnd &other = other_->get();
+
+            if (other.count_ == SLOTS)
+            {
+                return minstd::unexpected(transmit_result_code::FULL);
+            }
+
+            other.frames_[(other.first_ + other.count_++) % SLOTS] = frame;
+
+            return {};
+        }
+
+        receive_result receive() override
+        {
+            if (count_ == 0)
+            {
+                return minstd::unexpected(receive_result_code::EMPTY);
+            }
+
+            void *memory = stack_memory.allocate(sizeof(ethernet_frame), alignof(ethernet_frame));
+
+            minstd::unique_ptr<ethernet_frame> frame(new (memory) ethernet_frame(frames_[first_]), stack_memory);
+
+            first_ = (first_ + 1) % SLOTS;
+            count_--;
+
+            return minstd::move(frame);
+        }
+
+        bool wait_for_activity(minstd::chrono::microseconds) override
+        {
+            return false;
+        }
+
+        void set_activity_listener(network_activity_listener &) override {}
+        void clear_activity_listener() override {}
+
+    private:
+        static constexpr size_t SLOTS = 64;
+
+        minstd::fixed_string<16> name_;
+        mac_address address_;
+        minstd::optional<minstd::reference_wrapper<CableEnd>> other_;
+        minstd::array<ethernet_frame, SLOTS> frames_;
+        size_t first_ = 0;
+        size_t count_ = 0;
+    };
+
+    stack_time clock_now{milliseconds(1000000)};
+
+    class TestPlatform final : public minimaltcpip::stack_platform
+    {
+    public:
+        void lock() override {}
+        void unlock() override {}
+        void wait(uint32_t, const minimaltcpip::wait_condition &, milliseconds) override
+        {
+            FAIL("the service waited");
+        }
+
+        void wake_all(uint32_t) override {}
+        void ring() override {}
+        void sleep(milliseconds) override {}
+
+        stack_time now() const override
+        {
+            return clock_now;
+        }
+    };
+
+    TestPlatform platform;
+
+    //  A service on a stack of its own, as a client sees it: 'data' is the channel's data area.
+
+    struct Host
+    {
+        using data_type = minstd::array<uint8_t, NETWORK_DATA_SIZE>;
+
+        Host(minstd::string_view name, uint8_t number)
+            : device_(name, mac_address(0x02, 0, 0, 0, 0, number)),
+              stack_(NewStack(number)),
+              data_(dynamic_new<data_type>()),
+              service_(dynamic_new<SocketService>(*stack_, INSTANCE, minstd::byte_region(*data_)))
+        {
+            CHECK_TRUE(service_->AddInterface(device_));
+        }
+
+        static minstd::unique_ptr<network_stack> NewStack(uint8_t number)
+        {
+            stack_key::bytes_type bytes;
+
+            for (size_t i = 0; i < bytes.size(); i++)
+            {
+                bytes[i] = static_cast<uint8_t>(number + i);
+            }
+
+            return minstd::move(*network_stack::create(stack_memory, *stack_key::from_bytes(minstd::byte_view(bytes)), platform,
+                                                       {.send_ = 32768, .receive_ = 32768}));
+        }
+
+        NetworkReply Ask(uint32_t client, const NetworkRequest &request, uint64_t data_length = 0)
+        {
+            return service_->Serve(client, request, data_length);
+        }
+
+        NetworkReply Configure(uint32_t client, const NetworkConfiguration &configuration, uint32_t interface = 1)
+        {
+            memcpy(data_->data(), &configuration, sizeof(configuration));
+
+            return Ask(client, {.operation = NETWORK_CONFIGURE, .interface = interface}, sizeof(configuration));
+        }
+
+        NetworkReply Send(uint32_t client, uint64_t handle, minstd::string_view text, const NetworkAddress &to = {})
+        {
+            memcpy(data_->data(), text.data(), text.size());
+
+            return Ask(client, {.operation = NETWORK_SEND, .handle = handle, .address = to}, text.size());
+        }
+
+        NetworkReply Receive(uint32_t client, uint64_t handle, uint32_t length = NETWORK_DATA_SIZE)
+        {
+            return Ask(client, {.operation = NETWORK_RECEIVE, .handle = handle, .length = length});
+        }
+
+        int32_t State(uint32_t client, uint64_t handle)
+        {
+            return Ask(client, {.operation = NETWORK_STATE, .handle = handle}).result;
+        }
+
+        int32_t Close(uint32_t client, uint64_t handle)
+        {
+            return Ask(client, {.operation = NETWORK_CLOSE, .handle = handle}).result;
+        }
+
+        minstd::string_view Text(const NetworkReply &reply) const
+        {
+            return minstd::string_view(reinterpret_cast<const char *>(data_->data()), reply.length);
+        }
+
+        //  A set with a bit for each client told, by its low bits.
+
+        uint32_t Told()
+        {
+            uint32_t told = 0;
+
+            service_->TakeEvents([&](uint32_t client)
+                                 {
+                                     CHECK_EQUAL(0U, told & (1U << client));
+                                     told |= 1U << client;
+                                 });
+
+            return told;
+        }
+
+        CableEnd device_;
+        minstd::unique_ptr<network_stack> stack_;
+        minstd::unique_ptr<data_type> data_;
+        minstd::unique_ptr<SocketService> service_;     //  before the stack goes
+    };
+
+    //  Two hosts on one cable, each with its address in use.
+
+    struct Network
+    {
+        Network()
+            : ours_("ours", 1),
+              peer_("peer", 2)
+        {
+            ours_.device_.ConnectTo(peer_.device_);
+            peer_.device_.ConnectTo(ours_.device_);
+
+            CHECK_EQUAL(NETWORK_SUCCESS, ours_.Configure(KERNEL, Static(OUR_ADDRESS)).result);
+            CHECK_EQUAL(NETWORK_SUCCESS, peer_.Configure(KERNEL, Static(PEER_ADDRESS)).result);
+            Run(milliseconds(10000));
+            (void)ours_.Told();
+            (void)peer_.Told();
+        }
+
+        static NetworkConfiguration Static(const NetworkAddress &address)
+        {
+            NetworkConfiguration configuration = {.family = NETWORK_IPV4, .mode = NETWORK_STATIC, .prefix_length = 24, .address = {}, .gateway = {}, .dns_server = {}};
+
+            memcpy(configuration.address, address.bytes, sizeof(configuration.address));
+
+            return configuration;
+        }
+
+        void Run(milliseconds time = milliseconds(100))
+        {
+            constexpr milliseconds STEP(5);
+
+            for (milliseconds passed(0); passed < time; passed += STEP)
+            {
+                ours_.stack_->run_once();
+                peer_.stack_->run_once();
+                clock_now += STEP;
+            }
+        }
+
+        //  A connection from 'client' here to a listener of the peer's kernel: this end's handle, then the peer's.
+
+        struct Connection
+        {
+            uint64_t ours_;
+            uint64_t peers_;
+        };
+
+        Connection Connect(uint32_t client, uint64_t listener)
+        {
+            const NetworkReply opened = ours_.Ask(client, {.operation = NETWORK_CONNECT, .address = PEER_ADDRESS});
+
+            CHECK_EQUAL(NETWORK_SUCCESS, opened.result);
+            CHECK_EQUAL(NETWORK_WOULD_BLOCK, ours_.State(client, opened.handle));
+            Run();
+            CHECK_EQUAL(NETWORK_SUCCESS, ours_.State(client, opened.handle));
+
+            const NetworkReply accepted = peer_.Ask(KERNEL, {.operation = NETWORK_ACCEPT, .handle = listener});
+
+            CHECK_EQUAL(NETWORK_SUCCESS, accepted.result);
+            MEMCMP_EQUAL(OUR_ADDRESS.bytes, accepted.address.bytes, sizeof(OUR_ADDRESS.bytes));
+
+            return Connection{.ours_ = opened.handle, .peers_ = accepted.handle};
+        }
+
+        uint64_t PeerListens()
+        {
+            const NetworkReply listening = peer_.Ask(KERNEL, {.operation = NETWORK_LISTEN, .address = PEER_ADDRESS});
+
+            CHECK_EQUAL(NETWORK_SUCCESS, listening.result);
+
+            return listening.handle;
+        }
+
+        Host ours_;
+        Host peer_;
+    };
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(NetworkServiceInterfaceTests)
+    {};
+
+    TEST_GROUP(NetworkServiceConnectionTests)
+    {};
+
+    TEST_GROUP(NetworkServiceDatagramTests)
+    {};
+
+    TEST_GROUP(NetworkServiceHandleTests)
+    {};
+#pragma GCC diagnostic pop
+
+    TEST(NetworkServiceInterfaceTests, DescribesAnInterfaceAndItsAddress)
+    {
+        auto network = dynamic_new<Network>();
+        const NetworkReply reply = network->ours_.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 1});
+        NetworkInterface description;
+
+        CHECK_EQUAL(NETWORK_SUCCESS, reply.result);
+        CHECK_EQUAL(sizeof(description), reply.length);
+        memcpy(&description, network->ours_.data_->data(), sizeof(description));
+
+        STRCMP_EQUAL("ours", description.name);
+        CHECK_EQUAL(1U, description.link_up);
+        CHECK_EQUAL(1500U, description.mtu);
+        CHECK_EQUAL(1, description.mac[5]);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_ADDRESS_IN_USE), description.ipv4.state);
+        CHECK_EQUAL(24U, description.ipv4.prefix_length);
+        MEMCMP_EQUAL(OUR_ADDRESS.bytes, description.ipv4.bytes, sizeof(description.ipv4.bytes));
+        CHECK_EQUAL(0U, description.ipv6_count);
+
+        CHECK_EQUAL(NETWORK_NO_SUCH_INTERFACE, network->ours_.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 0}).result);
+        CHECK_EQUAL(NETWORK_NO_SUCH_INTERFACE, network->ours_.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 2}).result);
+    }
+
+    TEST(NetworkServiceInterfaceTests, OnlyTheKernelConfigures)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+
+        CHECK_EQUAL(NETWORK_NOT_PERMITTED, host.Configure(CLIENT, Network::Static(OUR_ADDRESS)).result);
+        CHECK_EQUAL(NETWORK_NO_SUCH_INTERFACE, host.Configure(KERNEL, Network::Static(OUR_ADDRESS), 2).result);
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Ask(KERNEL, {.operation = NETWORK_CONFIGURE, .interface = 1}, 1).result);
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Configure(KERNEL, {.family = 5, .mode = NETWORK_OFF}).result);
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Configure(KERNEL, {.family = NETWORK_IPV4, .mode = 3}).result);
+    }
+
+    TEST(NetworkServiceInterfaceTests, TheKernelIsToldWhenAnAddressChanges)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+
+        CHECK_EQUAL(0U, host.Told());
+        CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, {.family = NETWORK_IPV6, .mode = NETWORK_AUTOMATIC}).result);
+        network->Run(milliseconds(3000));
+        CHECK_EQUAL(1U << KERNEL, host.Told());
+
+        (void)host.Ask(KERNEL, {.operation = NETWORK_INTERFACE, .interface = 1});
+
+        NetworkInterface description;
+
+        memcpy(&description, host.data_->data(), sizeof(description));
+        CHECK_EQUAL(1U, description.ipv6_count);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_ADDRESS_IN_USE), description.ipv6[0].state);
+        CHECK_EQUAL(0xFE, description.ipv6[0].bytes[0]);
+
+        host.service_->InterfaceChanged();
+        CHECK_EQUAL(1U << KERNEL, host.Told());
+        CHECK_EQUAL(0U, host.Told());
+    }
+
+    TEST(NetworkServiceConnectionTests, CarriesBytesBothWaysAndEnds)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        Host &peer = network->peer_;
+        const uint64_t listener = network->PeerListens();
+
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, peer.Ask(KERNEL, {.operation = NETWORK_ACCEPT, .handle = listener}).result);
+
+        const Network::Connection connection = network->Connect(CLIENT, listener);
+
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, peer.Receive(KERNEL, connection.peers_).result);
+        CHECK_EQUAL(5U, ours.Send(CLIENT, connection.ours_, "hello").size);
+        network->Run();
+        CHECK_TRUE(peer.Text(peer.Receive(KERNEL, connection.peers_)) == "hello");
+        CHECK_EQUAL(7U, peer.Send(KERNEL, connection.peers_, "goodbye").size);
+        CHECK_EQUAL(NETWORK_SUCCESS, peer.Ask(KERNEL, {.operation = NETWORK_SHUTDOWN, .handle = connection.peers_}).result);
+        network->Run();
+        CHECK_TRUE(ours.Text(ours.Receive(CLIENT, connection.ours_)) == "goodbye");
+        CHECK_EQUAL(NETWORK_ENDED, ours.Receive(CLIENT, connection.ours_).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.State(CLIENT, connection.ours_));
+
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(CLIENT, {.operation = NETWORK_SHUTDOWN, .handle = connection.ours_}).result);
+        network->Run();
+        CHECK_EQUAL(NETWORK_ENDED, ours.State(CLIENT, connection.ours_));
+        CHECK_EQUAL(NETWORK_ENDED, peer.State(KERNEL, connection.peers_));
+    }
+
+    //  The library gives what it has in pieces of its own size, and frees one at the next.
+
+    TEST(NetworkServiceConnectionTests, ReceivesInWhateverLengthsTheClientAsksFor)
+    {
+        constexpr size_t TOTAL = 60000;
+
+        auto network = dynamic_new<Network>();
+        const Network::Connection connection = network->Connect(CLIENT, network->PeerListens());
+        const uint32_t lengths[] = {1, 7, 5000, 20000, NETWORK_DATA_SIZE};
+        size_t sent = 0;
+        size_t received = 0;
+        size_t wrong = 0;
+
+        for (uint32_t round = 0; (received < TOTAL) && (round < 10000); round++)
+        {
+            const size_t length = minstd::min<size_t>(3000, TOTAL - sent);
+
+            for (size_t i = 0; i < length; i++)
+            {
+                (*network->ours_.data_)[i] = static_cast<uint8_t>((sent + i) * 31 / 7);
+            }
+
+            sent += network->ours_.Ask(CLIENT, {.operation = NETWORK_SEND, .handle = connection.ours_}, length).size;
+            network->Run(milliseconds(10));
+
+            const uint32_t wanted = lengths[round % 5];
+            const NetworkReply reply = network->peer_.Receive(KERNEL, connection.peers_, wanted);
+
+            CHECK_TRUE((reply.result == NETWORK_SUCCESS) || (reply.result == NETWORK_WOULD_BLOCK));
+            CHECK_TRUE(reply.length <= wanted);
+
+            for (size_t i = 0; i < reply.length; i++)
+            {
+                wrong += ((*network->peer_.data_)[i] == static_cast<uint8_t>((received + i) * 31 / 7)) ? 0 : 1;
+            }
+
+            received += reply.length;
+        }
+
+        CHECK_EQUAL(TOTAL, received);
+        CHECK_EQUAL(0U, wrong);
+    }
+
+    TEST(NetworkServiceConnectionTests, AFullConnectionBlocksUntilThePeerReads)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const Network::Connection connection = network->Connect(CLIENT, network->PeerListens());
+        NetworkReply last = {};
+
+        for (uint32_t i = 0; (i < 100) && (last.result == NETWORK_SUCCESS); i++)
+        {
+            last = ours.Ask(CLIENT, {.operation = NETWORK_SEND, .handle = connection.ours_}, 8192);
+            network->Run();
+        }
+
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, last.result);
+        (void)ours.Told();
+
+        while (network->peer_.Receive(KERNEL, connection.peers_).result == NETWORK_SUCCESS)
+        {
+            network->Run();
+        }
+
+        CHECK_EQUAL(1U << CLIENT, ours.Told());
+
+        const NetworkReply events = ours.Ask(CLIENT, {.operation = NETWORK_EVENTS});
+        NetworkEvent event;
+
+        CHECK_EQUAL(sizeof(event), events.length);
+        memcpy(&event, ours.data_->data(), sizeof(event));
+        CHECK_EQUAL(connection.ours_, event.handle);
+        CHECK_TRUE((event.events & NETWORK_WRITABLE) != 0);
+        CHECK_EQUAL(0U, ours.Ask(CLIENT, {.operation = NETWORK_EVENTS}).length);
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Send(CLIENT, connection.ours_, "more").result);
+    }
+
+    TEST(NetworkServiceConnectionTests, TellsWhyAConnectionEnded)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkReply refused = ours.Ask(CLIENT, {.operation = NETWORK_CONNECT, .address = PEER_ADDRESS});
+
+        network->Run();
+        CHECK_EQUAL(NETWORK_REFUSED, ours.State(CLIENT, refused.handle));
+        CHECK_EQUAL(NETWORK_REFUSED, ours.Receive(CLIENT, refused.handle).result);
+        CHECK_EQUAL(NETWORK_REFUSED, ours.Send(CLIENT, refused.handle, "x").result);
+
+        const Network::Connection connection = network->Connect(CLIENT, network->PeerListens());
+
+        CHECK_EQUAL(NETWORK_SUCCESS, network->peer_.Ask(KERNEL, {.operation = NETWORK_ABORT, .handle = connection.peers_}).result);
+        network->Run();
+        CHECK_EQUAL(NETWORK_RESET, ours.State(CLIENT, connection.ours_));
+        CHECK_EQUAL(NETWORK_CLOSED, network->peer_.State(KERNEL, connection.peers_));
+    }
+
+    TEST(NetworkServiceDatagramTests, CarriesDatagramsWithTheirAddresses)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        Host &peer = network->peer_;
+        const NetworkReply server = peer.Ask(KERNEL, {.operation = NETWORK_OPEN_UDP, .address = PEER_ADDRESS});
+        const NetworkReply socket = ours.Ask(CLIENT, {.operation = NETWORK_OPEN_UDP});
+
+        CHECK_EQUAL(ECHO_PORT, server.address.port);
+        CHECK_TRUE(socket.address.port >= 49152);
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, peer.Receive(KERNEL, server.handle).result);
+        CHECK_EQUAL(8U, ours.Send(CLIENT, socket.handle, "datagram", PEER_ADDRESS).size);
+        network->Run();
+        CHECK_TRUE((peer.Told() & (1U << KERNEL)) != 0);
+
+        const NetworkReply received = peer.Receive(KERNEL, server.handle, 4);
+
+        CHECK_TRUE(peer.Text(received) == "data");
+        CHECK_EQUAL(8U, received.size);
+        CHECK_EQUAL(socket.address.port, received.address.port);
+        MEMCMP_EQUAL(OUR_ADDRESS.bytes, received.address.bytes, sizeof(OUR_ADDRESS.bytes));
+
+        CHECK_EQUAL(NETWORK_SUCCESS, peer.Send(KERNEL, server.handle, "", received.address).result);
+        network->Run();
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Receive(CLIENT, socket.handle).result);
+    }
+
+    TEST(NetworkServiceDatagramTests, ReportsAPortNobodyHas)
+    {
+        auto network = dynamic_new<Network>();
+        const NetworkReply socket = network->ours_.Ask(CLIENT, {.operation = NETWORK_OPEN_UDP});
+
+        (void)network->ours_.Send(CLIENT, socket.handle, "x", PEER_ADDRESS);
+        network->Run();
+
+        const NetworkReply error = network->ours_.Receive(CLIENT, socket.handle);
+
+        CHECK_EQUAL(NETWORK_UNREACHABLE, error.result);
+        CHECK_EQUAL(ECHO_PORT, error.address.port);
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, network->ours_.Receive(CLIENT, socket.handle).result);
+    }
+
+    TEST(NetworkServiceDatagramTests, PingsAHost)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkReply ping = ours.Ask(CLIENT, {.operation = NETWORK_PING, .address = PEER_ADDRESS, .length = 56, .timeout_ms = 1000, .sequence = 1});
+        const NetworkReply silent = ours.Ask(CLIENT, {.operation = NETWORK_PING, .address = SILENT_ADDRESS, .length = 56, .timeout_ms = 1000, .sequence = 1});
+
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, ours.State(CLIENT, ping.handle));
+        network->Run();
+
+        const NetworkReply answered = ours.Ask(CLIENT, {.operation = NETWORK_STATE, .handle = ping.handle});
+
+        CHECK_EQUAL(NETWORK_SUCCESS, answered.result);
+        MEMCMP_EQUAL(PEER_ADDRESS.bytes, answered.address.bytes, sizeof(PEER_ADDRESS.bytes));
+        CHECK_EQUAL(NETWORK_WOULD_BLOCK, ours.State(CLIENT, silent.handle));
+        network->Run(milliseconds(4000));
+        CHECK_EQUAL(NETWORK_TIMED_OUT, ours.State(CLIENT, silent.handle));
+    }
+
+    TEST(NetworkServiceDatagramTests, ALookupThatNeedsNoServerIsDoneAtOnce)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        NetworkRequest request = {.operation = NETWORK_LOOKUP, .name_length = 9, .name = "localhost"};
+        const NetworkReply local = ours.Ask(CLIENT, request);
+        const NetworkReply state = ours.Ask(CLIENT, {.operation = NETWORK_STATE, .handle = local.handle});
+        NetworkAddress address;
+
+        CHECK_EQUAL(NETWORK_SUCCESS, state.result);
+        CHECK_EQUAL(sizeof(address), state.length);
+        memcpy(&address, ours.data_->data(), sizeof(address));
+        CHECK_EQUAL(127, address.bytes[0]);
+
+        request.name[0] = 'x';
+        CHECK_EQUAL(NETWORK_NO_SERVER, ours.State(CLIENT, ours.Ask(CLIENT, request).handle));
+    }
+
+    TEST(NetworkServiceHandleTests, AreGoodForTheirClientAndKindOnly)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const uint64_t socket = ours.Ask(CLIENT, {.operation = NETWORK_OPEN_UDP}).handle;
+
+        CHECK_EQUAL(NETWORK_BAD_HANDLE, ours.State(OTHER_CLIENT, socket));
+        CHECK_EQUAL(NETWORK_BAD_HANDLE, ours.Close(KERNEL, socket));
+        CHECK_EQUAL(NETWORK_STALE_HANDLE, ours.State(CLIENT, socket ^ (1ULL << 32)));
+        CHECK_EQUAL(NETWORK_BAD_HANDLE, ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = socket}).result);
+        CHECK_EQUAL(NETWORK_BAD_HANDLE, ours.Ask(CLIENT, {.operation = NETWORK_SHUTDOWN, .handle = socket}).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Close(CLIENT, socket));
+        CHECK_EQUAL(NETWORK_BAD_HANDLE, ours.Close(CLIENT, socket));
+    }
+
+    TEST(NetworkServiceHandleTests, NoClientGetsMoreThanHalfOfAKind)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        constexpr uint32_t SOCKETS = minimaltcpip::network_stack_limits::MAX_UDP_SOCKETS;
+
+        const auto open_all = [&](uint32_t client)
+        {
+            uint32_t opened = 0;
+
+            while ((opened <= SOCKETS) && (ours.Ask(client, {.operation = NETWORK_OPEN_UDP}).result == NETWORK_SUCCESS))
+            {
+                opened++;
+            }
+
+            return opened;
+        };
+
+        CHECK_EQUAL(SOCKETS / 2, open_all(CLIENT));
+        CHECK_EQUAL(SOCKETS / 2, open_all(OTHER_CLIENT));
+        CHECK_EQUAL(0U, open_all(KERNEL));
+
+        ours.service_->ClientExited(CLIENT);
+        CHECK_EQUAL(SOCKETS / 2, open_all(KERNEL));
+    }
+
+    TEST(NetworkServiceHandleTests, BadRequestsAreRefused)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkAddress no_family = {.family = 0, .port = 1, .bytes = {}};
+        const NetworkAddress no_port = {.family = NETWORK_IPV4, .port = 0, .bytes = {10, 0, 0, 2}};
+
+        const struct
+        {
+            NetworkRequest request_;
+            uint64_t data_length_;
+            int32_t expected_;
+        } cases[] = {
+            {{.operation = 0}, 0, NETWORK_STALE_HANDLE},
+            {{.operation = NETWORK_OPEN_UDP, .flags = 0x80}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_OPEN_UDP, .length = NETWORK_DATA_SIZE + 1}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_OPEN_UDP}, NETWORK_DATA_SIZE + 1, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_OPEN_UDP, .address = {.family = 0, .port = 65536, .bytes = {}}}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_OPEN_UDP, .interface = 9}, 0, NETWORK_NO_SUCH_INTERFACE},
+            {{.operation = NETWORK_LOOKUP, .name_length = NETWORK_NAME_MAX + 1}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_CONNECT, .address = no_family}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_CONNECT, .address = no_port}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_CONNECT, .address = {.family = NETWORK_IPV4, .port = 1, .bytes = {10, 0, 0, 1}}}, 0, NETWORK_BAD_ADDRESS},
+            {{.operation = NETWORK_CONNECT, .address = {.family = NETWORK_IPV4, .port = 1, .bytes = {8, 8, 8, 8}}}, 0, NETWORK_NO_ROUTE},
+            {{.operation = NETWORK_LISTEN}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_PING, .address = PEER_ADDRESS, .length = NETWORK_PING_MAX + 1, .timeout_ms = 1}, 0, NETWORK_TOO_LONG},
+            {{.operation = NETWORK_PING, .address = PEER_ADDRESS, .timeout_ms = 0}, 0, NETWORK_BAD_REQUEST},
+            {{.operation = NETWORK_PING, .address = PEER_ADDRESS, .timeout_ms = 1, .sequence = 65536}, 0, NETWORK_BAD_REQUEST},
+        };
+
+        for (const auto &each : cases)
+        {
+            CHECK_EQUAL(each.expected_, ours.Ask(CLIENT, each.request_, each.data_length_).result);
+        }
+
+        const uint64_t socket = ours.Ask(CLIENT, {.operation = NETWORK_OPEN_UDP}).handle;
+
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, ours.Ask(CLIENT, {.operation = 1000, .handle = socket}).result);
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, ours.Receive(CLIENT, socket, 0).result);
+        CHECK_EQUAL(NETWORK_BAD_REQUEST, ours.Send(CLIENT, socket, "x", no_family).result);
+    }
+} // namespace

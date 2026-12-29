@@ -14,6 +14,7 @@
 #include "signed_image.h"
 
 #include "net/network.h"
+#include "net/network_client.h"
 #include "platform/address_space_layout.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
@@ -193,6 +194,8 @@ extern "C" void kernel_main()
 
     InitializeUserDevices();
     InitializeChannels();
+    InitializeNetworkClient();
+
     if (!InitializeNetwork())
     {
         printf("The network could not be initialized\n");

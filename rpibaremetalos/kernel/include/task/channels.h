@@ -113,7 +113,8 @@ int WaitForEvents(task::TaskImpl &task, uint64_t timeout_microseconds, uint64_t 
 
 bool RingsTaken(ChannelId id);
 
-//  Restarts the channel's driver if the task's last call to it timed out after CHANNEL_HUNG_US or more.
+//  Restarts the channel's driver if the task's last call to it timed out after CHANNEL_HUNG_US or more, or the task has its
+//      rings.
 
 int RestartHungServer(task::TaskImpl &task, uint32_t handle);
 

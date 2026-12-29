@@ -23,8 +23,8 @@
 //
 //  The kernel treats everything the driver writes as untrusted: an index more than PACKET_RING_SLOTS from its partner,
 //      or a slot length over PACKET_RING_MAX_FRAME, is a protocol error, and the kernel restarts the driver.  When the
-//      driver's process is released, the kernel resets all four indices to 0 before its successor starts, unless a client
-//      has the rings mapped.
+//      driver's process is released, the kernel resets all four indices and the status's token to 0 before its successor
+//      starts, unless a client has the rings mapped.
 //
 //  A process can take the kernel's place: a client that maps the rings (sc_ChannelMapRings), then attaches.  It calls the
 //      driver with a PacketRingAttachRequest and a token of its choosing, not 0.  The driver posts to the kernel that its link
@@ -35,10 +35,11 @@
 //      - the driver keeps the PacketRingStatus current, and calls sc_ChannelNotify(channel, client) where it would post;
 //      - the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) when it has filled a transmit slot.
 //
-//  A new driver doesn't know the client, unless it took over in a swap: it shows token 0 before its first receive, of
-//      which the kernel tells the client, and leaves the rings alone.  So a client looks at the token at each event,
-//      and attaches again when it isn't its own.  A driver has one client at a time, and may refuse another until that one
-//      exits.  Each side checks what the other writes, as neither trusts it.
+//  A new driver doesn't know the client, unless it took over in a swap.  The token it finds in the status tells it that a
+//      client has the rings: it leaves them alone until one attaches, and shows token 0 before its first receive, of which
+//      the kernel tells the client.  So a client looks at the token at each event, and attaches again when it isn't its own.
+//      A driver has one client at a time, and may refuse another until that one exits.  Each side checks what the other
+//      writes, as neither trusts it.
 //
 //  Posts (sc_ChannelPost) begin with a uint32_t kind.  The driver posts PACKET_RING_POST_STATUS when it opens the
 //      channel and whenever its link changes.
@@ -96,6 +97,7 @@ typedef struct PacketRingStatus
     uint32_t mtu;
     uint8_t mac[PACKET_RING_MAC_LENGTH];
     uint8_t reserved[2];
+    uint32_t link_ups;                              //  every time the link came up, however briefly it was down
 } PacketRingStatus;
 
 typedef struct PacketRingStatusPost

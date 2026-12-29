@@ -209,6 +209,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
+    //  test netservice: the network service's sockets, from the kernel and from hello.bin, over the test NIC
+    //      (kernel/src/c/cli/test_netservice_command.cpp)
+
+    class CLITestNetServiceCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestNetServiceCommand instance;
+
+        CLITestNetServiceCommand()
+            : CLICommandExecutor("netservice")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
     //  test net: the packet rings, through the test NIC driver (kernel/src/c/cli/test_net_command.cpp)
 
     class CLITestNetCommand : public CLICommandExecutor
@@ -314,7 +330,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<22>
+    class CLITestCommand : public CLIParentCommand<23>
     {
     public:
         static const CLITestCommand instance;
@@ -336,6 +352,7 @@ namespace cli::commands
                                         CLITestStage2Command::instance,
                                         CLITestDriversCommand::instance,
                                         CLITestNetCommand::instance,
+                                        CLITestNetServiceCommand::instance,
                                         CLITestWiFiCommand::instance,
                                         CLITestFPSIMDCommand::instance,
                                         CLITestSignatureCommand::instance,

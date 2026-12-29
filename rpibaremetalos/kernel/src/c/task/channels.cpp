@@ -532,7 +532,7 @@ int RestartHungServer(task::TaskImpl &task, uint32_t handle)
 
     task::ChannelConnection &connection = *task.ConnectedChannels()[handle];
 
-    if (!connection.ServerHung())
+    if (!connection.ServerHung() && (ring_clients[handle].load(minstd::memory_order_acquire) != task.ProcessId()))
     {
         return CHANNEL_NOT_PERMITTED;
     }
