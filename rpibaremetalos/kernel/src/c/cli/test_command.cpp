@@ -137,7 +137,7 @@ namespace cli::commands
         {
             workers[i].Initialize(&state, i);
 
-            auto result = context.task_manager_.ForkKernelTask(&workers[i], "SchedTest Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&workers[i], "SchedTest Worker");
 
             if (result.Failed())
             {
@@ -228,7 +228,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < NUM_TASKS; i++)
         {
-            auto result = context.task_manager_.ForkKernelTask(&(*processes)[i], "ForkTest Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&(*processes)[i], "ForkTest Worker");
 
             if (result.Failed())
             {
@@ -241,7 +241,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < NUM_TASKS; i++)
         {
-            auto task = context.task_manager_.FindTask((*task_ids)[i]);
+            auto task = task::GetTaskManager().FindTask((*task_ids)[i]);
 
             if (task.has_value())
             {
@@ -395,7 +395,7 @@ namespace cli::commands
 
             (*threads)[i].Initialize(&(*args)[i], prime_target);
 
-            auto result = context.task_manager_.ForkKernelTask(&(*threads)[i], "Fairness Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&(*threads)[i], "Fairness Worker");
             if (result.Failed())
             {
                 context << minstd::format(buffer, "FAIL: ForkKernelTask failed at task {}\n", i);
@@ -415,7 +415,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < thread_count; i++)
         {
-            auto task = context.task_manager_.FindTask((*task_ids)[i]);
+            auto task = task::GetTaskManager().FindTask((*task_ids)[i]);
 
             if (task.has_value())
             {
@@ -524,7 +524,7 @@ namespace cli::commands
         worker.Initialize(&args);
 
         //  Step 1 – fork
-        auto fork_result = context.task_manager_.ForkKernelTask(&worker, "TaskProbe");
+        auto fork_result = task::GetTaskManager().ForkKernelTask(&worker, "TaskProbe");
         if (fork_result.Failed())
         {
             context << "FAIL: ForkKernelTask returned failure\n";
@@ -535,7 +535,7 @@ namespace cli::commands
         context << "  ForkKernelTask succeeded\n";
 
         //  Step 2 – FindTask immediately after fork
-        auto found = context.task_manager_.FindTask(task_id);
+        auto found = task::GetTaskManager().FindTask(task_id);
         if (found.has_value())
         {
             const char *state_str = task::ToString(found->State());
@@ -570,7 +570,7 @@ namespace cli::commands
         }
 
         //  Step 4 – FindTask after completion
-        auto found_after = context.task_manager_.FindTask(task_id);
+        auto found_after = task::GetTaskManager().FindTask(task_id);
         if (found_after.has_value())
         {
             const char *state_str = task::ToString(found_after->State());
@@ -1462,7 +1462,7 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            auto result = context.task_manager_.ForkKernelTask(&runnable, task::TaskDefinition{name, 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
+            auto result = task::GetTaskManager().ForkKernelTask(&runnable, task::TaskDefinition{name, 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
 
             if (result.Failed())
             {
@@ -1476,7 +1476,7 @@ namespace cli::commands
 
         void JoinTask(CLISessionContext &context, const UUID &id)
         {
-            if (auto forked = context.task_manager_.FindTask(id))
+            if (auto forked = task::GetTaskManager().FindTask(id))
             {
                 forked->Join();
             }
@@ -1509,7 +1509,7 @@ namespace cli::commands
 
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name(name);
 
-            auto result = context.task_manager_.ForkUserTask(binary, arg, task::TaskDefinition{task_name});
+            auto result = task::GetTaskManager().ForkUserTask(binary, arg, task::TaskDefinition{task_name});
 
             if (result.Failed())
             {
@@ -1518,7 +1518,7 @@ namespace cli::commands
                 return false;
             }
 
-            auto task = context.task_manager_.FindTask(result.Value());
+            auto task = task::GetTaskManager().FindTask(result.Value());
 
             if (task.has_value())
             {
@@ -1541,7 +1541,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name("statistics syscalls");
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, 13 | ((unsigned long)other_process_id << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 13 | ((unsigned long)other_process_id << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -1549,7 +1549,7 @@ namespace cli::commands
                 return false;
             }
 
-            auto task = context.task_manager_.FindTask(forked.Value());
+            auto task = task::GetTaskManager().FindTask(forked.Value());
 
             if (task.has_value())
             {
@@ -1574,7 +1574,7 @@ namespace cli::commands
 
             //  A service: only a service's statistics are registered.
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, 12 | (PAYLOAD << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 12 | (PAYLOAD << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -1589,7 +1589,7 @@ namespace cli::commands
             uint32_t process_id = 0;
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (!task.has_value())
                 {
@@ -1674,7 +1674,7 @@ namespace cli::commands
 
             //  Without the write above the process gives up after 10 s on its own.
 
-            auto task = context.task_manager_.FindTask(forked.Value());
+            auto task = task::GetTaskManager().FindTask(forked.Value());
 
             if (task.has_value())
             {
@@ -1734,7 +1734,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name("start information");
 
             const uint64_t board_type = static_cast<uint64_t>(GetPlatformInfo().GetBoardType());
-            auto forked = context.task_manager_.ForkServiceTask(binary, 24 | (board_type << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 24 | (board_type << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -1744,7 +1744,7 @@ namespace cli::commands
 
             uint32_t process_id = 0;
 
-            if (auto task = context.task_manager_.FindTask(forked.Value()))
+            if (auto task = task::GetTaskManager().FindTask(forked.Value()))
             {
                 process_id = static_cast<task::TaskImpl &>(*task).ProcessId();
             }
@@ -1776,7 +1776,7 @@ namespace cli::commands
                 }
             }
 
-            if (auto task = context.task_manager_.FindTask(forked.Value()))
+            if (auto task = task::GetTaskManager().FindTask(forked.Value()))
             {
                 task->Join();
             }
@@ -1842,6 +1842,7 @@ namespace cli::commands
             {"case 21 (clone)",           21, "refused -- only the kernel may clone a task"},
             {"case 22 (kernel code)",     22 | (KernelVirtualAddressToPhysical((uint64_t)&OnlyReturns) << 8), "KILLED -- permission fault executing kernel code"},
             {"case 25 (write start page)", 25, "KILLED -- permission fault writing the read-only start information"},
+            {"case 28 (management)",      28, "refused -- it has no right to the console's input or to manage the system"},
         };
 
         uint32_t failures = 0;
@@ -1867,8 +1868,8 @@ namespace cli::commands
         minstd::fixed_string<MAX_TASK_NAME_LENGTH> name_a("isolation A");
         minstd::fixed_string<MAX_TASK_NAME_LENGTH> name_b("isolation B");
 
-        auto first = context.task_manager_.ForkUserTask(binary, 5 | (0xA5A5A5A5UL << 8), task::TaskDefinition{name_a});
-        auto second = context.task_manager_.ForkUserTask(binary, 5 | (0x5A5A5A5AUL << 8), task::TaskDefinition{name_b});
+        auto first = task::GetTaskManager().ForkUserTask(binary, 5 | (0xA5A5A5A5UL << 8), task::TaskDefinition{name_a});
+        auto second = task::GetTaskManager().ForkUserTask(binary, 5 | (0x5A5A5A5AUL << 8), task::TaskDefinition{name_b});
 
         if (first.Failed() || second.Failed())
         {
@@ -1881,7 +1882,7 @@ namespace cli::commands
 
             for (const UUID &id : joined_ids)
             {
-                auto task = context.task_manager_.FindTask(id);
+                auto task = task::GetTaskManager().FindTask(id);
 
                 if (task.has_value())
                 {
@@ -2511,7 +2512,7 @@ namespace cli::commands
                 {
                     round.hogs[core].Initialize(&round.shared);
 
-                    forked_all = context.task_manager_.ForkKernelTask(&round.hogs[core],
+                    forked_all = task::GetTaskManager().ForkKernelTask(&round.hogs[core],
                                                                       task::TaskDefinition{"Soak Hog", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)})
                                      .Successful();
 
@@ -2522,7 +2523,7 @@ namespace cli::commands
                 {
                     round.workers[i].Initialize(&round.shared, i + 1);
 
-                    forked_all = context.task_manager_.ForkKernelTask(&round.workers[i],
+                    forked_all = task::GetTaskManager().ForkKernelTask(&round.workers[i],
                                                                       task::TaskDefinition{"Soak Worker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << (i % core_count))})
                                      .Successful();
 
@@ -2533,7 +2534,7 @@ namespace cli::commands
                 {
                     round.launcher.Initialize(&round.shared);
 
-                    launcher_forked = context.task_manager_.ForkKernelTask(&round.launcher, task::TaskDefinition{"Soak Launcher"}).Successful();
+                    launcher_forked = task::GetTaskManager().ForkKernelTask(&round.launcher, task::TaskDefinition{"Soak Launcher"}).Successful();
                     forked_all = launcher_forked;
                 }
 
@@ -3867,7 +3868,7 @@ namespace cli::commands
             uint32_t busy = 0;
             uint32_t wrong = 0;
 
-            auto fork = context.task_manager_.ForkKernelTask(
+            auto fork = task::GetTaskManager().ForkKernelTask(
                 &rival, task::TaskDefinition{"HypRivalStager", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ull << ((GetCoreID() + 1) % cores))});
 
             if (fork.Failed())
@@ -3889,7 +3890,7 @@ namespace cli::commands
 
             rival.Stop();
 
-            if (auto task = context.task_manager_.FindTask(fork.Value()))
+            if (auto task = task::GetTaskManager().FindTask(fork.Value()))
             {
                 task->Join();
             }
@@ -4447,7 +4448,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name(name);
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, case_number | (USER_VA << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, case_number | (USER_VA << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -4458,7 +4459,7 @@ namespace cli::commands
             uint32_t process_id = 0;
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (task.has_value())
                 {
@@ -4491,7 +4492,7 @@ namespace cli::commands
 
             if (ready)
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
                 AddressSpace *space = task.has_value() ? static_cast<task::TaskImpl &>(*task).UserAddressSpace() : nullptr;
 
                 mapped = (space != nullptr) &&
@@ -4507,7 +4508,7 @@ namespace cli::commands
             //  Unless told to go, the task gives up after 10 s on its own.
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (task.has_value())
                 {
@@ -5046,7 +5047,7 @@ namespace cli::commands
             hello.test_case = test_case;
             hello.report = (test_case == CASE_18) ? CASE_18_REPORT : (test_case == CASE_23) ? CASE_23_REPORT : CASE_19_REPORT;
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
 
             if (forked.Failed())
             {
@@ -5056,7 +5057,7 @@ namespace cli::commands
 
             hello.task_id = forked.Value();
 
-            auto task = context.task_manager_.FindTask(hello.task_id);
+            auto task = task::GetTaskManager().FindTask(hello.task_id);
 
             if (task.has_value())
             {
@@ -5098,7 +5099,7 @@ namespace cli::commands
                 hello.gauge.Visit([](const system_stats::UserStatistic &stat) { stat.SetValue(CASE_GO); });
             }
 
-            auto task = context.task_manager_.FindTask(hello.task_id);
+            auto task = task::GetTaskManager().FindTask(hello.task_id);
 
             if (task.has_value())
             {
@@ -5411,9 +5412,9 @@ namespace cli::commands
             PhysicalTimer::Wait(minstd::chrono::milliseconds(100));
 
             const auto killed_at = PhysicalTimer::UptimeSinceBoot();
-            auto task = context.task_manager_.FindTask(held.task_id);
+            auto task = task::GetTaskManager().FindTask(held.task_id);
 
-            if (!task.has_value() || !context.task_manager_.KillTask(held.task_id))
+            if (!task.has_value() || !task::GetTaskManager().KillTask(held.task_id))
             {
                 context << "  FAIL: the channel client to kill was gone\n";
                 return failures + 1;

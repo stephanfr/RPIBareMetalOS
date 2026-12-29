@@ -330,7 +330,22 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<23>
+    //  test cli: the command line at EL0 (kernel/src/c/cli/test_cli_command.cpp)
+
+    class CLITestCLICommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestCLICommand instance;
+
+        CLITestCLICommand()
+            : CLICommandExecutor("cli")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<24>
     {
     public:
         static const CLITestCommand instance;
@@ -358,7 +373,8 @@ namespace cli::commands
                                         CLITestSignatureCommand::instance,
                                         CLITestMailboxCommand::instance,
                                         CLITestWXNCommand::instance,
-                                        CLITestFilesystemCommand::instance})
+                                        CLITestFilesystemCommand::instance,
+                                        CLITestCLICommand::instance})
         {
         }
     };

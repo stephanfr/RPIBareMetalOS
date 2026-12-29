@@ -31,7 +31,7 @@
 #define DRIVER_RECORD_MAX_SERVES    2
 #define DRIVER_RECORD_MAX_CALLS     8
 
-#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS) + 8 + 4)
+#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS) + 8 + 4 + 4)
 
 typedef struct DriverRecord
 {
@@ -53,6 +53,8 @@ typedef struct DriverRecord
     //      with another layout, unless the operator gives up its state.
 
     uint32_t state_layout_;
+
+    uint32_t system_;       //  SYSTEM_* rights (management.h)
 
     //  Zero, or the kernel refuses the file: a field added here means nothing to an older kernel.
 

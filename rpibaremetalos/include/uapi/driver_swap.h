@@ -19,6 +19,8 @@
 //      ...sc_DeviceOpen(), sc_ChannelOpen()...
 //      for (;;) { length = sc_ChannelReceive(...); if (length == CHANNEL_QUIESCE) { sc_DriverHandOver(); continue; } ... }
 //
+//  A program that serves no channel is told by EVENT_HAND_OVER (management.h) in its event word instead.
+//
 //  A driver whose clients would lose something passes it on: once told to quiesce and before it hands over, it calls
 //      sc_DriverPassState(state, length).  Its successor, once it has opened its channel and before its first receive, calls
 //      sc_DriverTakeState(state, capacity, &length), which gives a length of 0 when there is nothing: at any start but a

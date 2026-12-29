@@ -137,11 +137,11 @@ namespace cli::commands
             Checker checker;
             uint32_t failures = 0;
 
-            auto forked = context.task_manager_.ForkKernelTask(&checker, task::TaskDefinition{"WXN Checker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
+            auto forked = task::GetTaskManager().ForkKernelTask(&checker, task::TaskDefinition{"WXN Checker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
 
             if (forked.Successful())
             {
-                if (auto found = context.task_manager_.FindTask(forked.Value()))
+                if (auto found = task::GetTaskManager().FindTask(forked.Value()))
                 {
                     found->Join();
                 }

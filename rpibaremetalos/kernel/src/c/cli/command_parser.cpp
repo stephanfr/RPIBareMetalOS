@@ -6,26 +6,17 @@
 
 #include <string.h>
 
-#include <buffer>
+#include <algorithm>
 
 namespace cli
 {
-    const char *CommandParser::GetNextLine()
+    const char *CommandParser::ParseLine(minstd::string_view line)
     {
+        const size_t length = minstd::min<size_t>(line.length(), MAX_CLI_COMMAND_LENGTH);
+
+        memcpy(input_, line.data(), length);
+        input_[length] = '\0';
         strtoklit_buffer_ = nullptr;
-
-        //  Get a line from the stream
-
-        minstd::stack_buffer<char, MAX_CLI_COMMAND_LENGTH> input_buffer;
-
-        input_stream_.getline(input_buffer, END_OF_LINE_DELIMITER);
-
-        for (size_t i = 0; i < input_buffer.size(); ++i)
-        {
-            input_[i] = input_buffer[i];
-        }
-
-        input_[input_buffer.size()] = '\0'; //  Null terminate the string
 
         //  Return the first token
 

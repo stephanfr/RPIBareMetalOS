@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "uapi/driver_record.h"
+#include "uapi/management.h"
 #include "uapi/user_devices.h"
 
 namespace
@@ -192,12 +193,19 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    if ((max_heap > expected.most_.max_heap_) || !Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
+    const uint32_t system = record.le32(offsetof(DriverRecord, system_));
+
+    if (!Within(system, SYSTEM_RIGHTS))
+    {
+        return minstd::unexpected(Code::UNKNOWN_GRANT);
+    }
+
+    if ((max_heap > expected.most_.max_heap_) || !Within(system, expected.most_.system_) || !Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
     {
         return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
     }
 
-    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap};
+    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap, .system_ = system};
 }
 
 string_view ToString(DriverFileResultCodes code)
@@ -219,9 +227,9 @@ string_view ToString(DriverFileResultCodes code)
     case Code::WRONG_ABI:
         return "built for another version of the user ABI";
     case Code::UNKNOWN_GRANT:
-        return "asks for a device or channel this kernel doesn't have";
+        return "asks for a device, a channel or a right this kernel doesn't have";
     case Code::GRANT_NOT_ALLOWED:
-        return "asks for a device, a channel or more heap than this driver may have";
+        return "asks for a device, a channel, a right or more heap than this driver may have";
     }
 
     return "unknown result";

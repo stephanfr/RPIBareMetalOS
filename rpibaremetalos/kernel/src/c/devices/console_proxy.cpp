@@ -21,9 +21,9 @@
 #include "services/stats_db/system_stats.h"
 #include "synchronization.h"
 #include "task/channels.h"
-#include "task/io_doorbell.h"
 #include "task/task_impl.h"
 #include "uapi/console.h"
+#include "uapi/management.h"
 #include "utility/tick_conversion.h"
 
 namespace
@@ -47,7 +47,7 @@ namespace
         rx_errors("console", "rx_errors", "Received bytes with a framing, parity, break or overrun error", 0);
 
     system_stats::KernelGaugeStatistic<KernelStatisticId::CONSOLE_WAKE_LATENCY_MAX_US>
-        wake_latency_max_us("console", "wake_latency_max_us", "Longest time from console input to the blocked reader running, in microseconds", 0);
+        wake_latency_max_us("console", "wake_latency_max_us", "Longest time from console input to the waiting program reading it, in microseconds", 0);
 
     system_stats::KernelCounterStatistic<KernelStatisticId::CONSOLE_TX_BYPASSED>
         tx_bypassed("console", "tx_bypassed", "Output bytes sent through EL2 because the driver's ring stayed full", 0);
@@ -60,7 +60,6 @@ namespace
     constexpr milliseconds STALL_LIMIT(2000);
     constexpr milliseconds MIN_SPIN_LIMIT(10);
 
-    constexpr milliseconds INPUT_POLL(10);
     constexpr milliseconds FLUSH_STALL_LIMIT(200);
 
     //  The driver takes bytes from the ring only as its FIFO nearly empties, so a slow line can go that long without
@@ -132,38 +131,50 @@ namespace
             }
         }
 
+        //  The kernel reads no input itself: Read() gives it to a program.
+
         unsigned int getc() override
         {
             for (;;)
             {
-                uint8_t byte;
-
-                if (rx_ring_.pop_front(byte))
-                {
-                    return Translated(byte);
-                }
-
-                if (ConsoleChannel().Server() != 0)
-                {
-                    rx_doorbell_.Wait(task::WaitReason::DEVICE);
-
-                    if (rx_doorbell_.LastWakeLatencyTicks() != 0)
-                    {
-                        RecordWakeLatency(rx_doorbell_.LastWakeLatencyTicks());
-                    }
-
-                    continue;
-                }
-
-                unsigned int polled;
-
-                if (uart_.TryGetc(polled))
-                {
-                    return Translated(polled);
-                }
-
-                task::Task::GetTask().SleepFor(INPUT_POLL);
+                task::Task::GetTask().SleepFor(milliseconds(1000));
             }
+        }
+
+        int Read(const task::TaskImpl &reader, minstd::byte_region into)
+        {
+            Guard guard(input_lock_);
+
+            size_t count = 0;
+            uint8_t byte;
+
+            while ((count < into.length()) && rx_ring_.pop_front(byte))
+            {
+                into.subregion(count++, 1).put(minstd::byte_view(&byte, 1));
+            }
+
+            if (count != 0)
+            {
+                RecordWakeLatency();
+                return static_cast<int>(count);
+            }
+
+            if (ConsoleChannel().Server() != 0)
+            {
+                reader_ = reader.ID();
+                reader_waits_ = true;
+                return 0;
+            }
+
+            unsigned int polled;
+
+            while ((count < into.length()) && uart_.TryGetc(polled))
+            {
+                byte = static_cast<uint8_t>(polled);
+                into.subregion(count++, 1).put(minstd::byte_view(&byte, 1));
+            }
+
+            return (count != 0) ? static_cast<int>(count) : CONSOLE_READ_AGAIN;
         }
 
         bool EnableInterruptDrivenInput() override
@@ -202,7 +213,7 @@ namespace
                 }
             }
 
-            rx_doorbell_.Ring();
+            TellReader();
         }
 
         //  The channel is unserved, so new output already goes through EL2.  A writer that saw it served a moment ago
@@ -246,7 +257,7 @@ namespace
                 Hypervisor::ConsoleWrite(chunk, count);
             }
 
-            rx_doorbell_.Ring();
+            TellReader();
         }
 
         void Flush()
@@ -321,11 +332,34 @@ namespace
 
         static_allocator<uint8_t> rx_allocator_;
         minstd::spsc_queue<uint8_t> rx_ring_{rx_allocator_, RX_RING_SIZE};
-        task::IODoorbell rx_doorbell_;
 
-        static unsigned int Translated(unsigned int c)
+        //  Under input_lock_, as is what Read() takes from the ring.
+
+        SpinLock input_lock_;
+        UUID reader_;                           //  the last to find no input
+        bool reader_waits_ = false;
+        uint64_t told_ticks_ = 0;               //  0: it wasn't waiting
+
+        //  Of input, or that the driver is gone and the UART has to be polled.
+
+        void TellReader()
         {
-            return (c == '\r') ? '\n' : c;
+            UUID reader;
+
+            {
+                Guard guard(input_lock_);
+
+                if (!reader_waits_)
+                {
+                    return;
+                }
+
+                reader_waits_ = false;
+                reader = reader_;
+                told_ticks_ = task::KernelWaitPolicy::NowTicks();
+            }
+
+            RaiseProcessEvents(reader, EVENT_CONSOLE_INPUT);
         }
 
         static uint8_t *DataArea()
@@ -426,11 +460,17 @@ namespace
             Hypervisor::ConsoleWrite(&byte, 1);
         }
 
-        //  Only the reader task updates the maximum, so Get() then Set() does not race.
-
-        static void RecordWakeLatency(uint64_t ticks)
+        void RecordWakeLatency()
         {
+            if (told_ticks_ == 0)
+            {
+                return;
+            }
+
+            const uint64_t ticks = task::KernelWaitPolicy::NowTicks() - told_ticks_;
             const int64_t us = static_cast<int64_t>(utility::TicksToNanoseconds(ticks, GetCounterFrequency()) / 1000);
+
+            told_ticks_ = 0;
 
             if (us > wake_latency_max_us.Get())
             {
@@ -459,6 +499,11 @@ bool RegisterConsole()
     GetOSEntityRegistry().AddEntity(proxy);
 
     return true;
+}
+
+int ReadConsole(const task::TaskImpl &reader, minstd::byte_region into)
+{
+    return (console != nullptr) ? console->Read(reader, into) : CONSOLE_READ_AGAIN;
 }
 
 void FlushConsole()

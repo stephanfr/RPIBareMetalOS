@@ -341,6 +341,7 @@ namespace task
             device_capabilities_ = grants.devices_;
             channel_grants_ = grants.channels_;
             user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
+            system_rights_ = grants.system_;
         }
 
     private:
@@ -455,6 +456,7 @@ namespace task
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;
+        uint32_t system_rights_ = 0;
         minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver_;    //  empty: not a driver
         minstd::byte_view kept_driver_file_;                    //  what a driver loads from; empty: binary_path_
         KeptDriverFilePointer read_driver_file_;                //  the taker's once driver_file_offered_ is set
@@ -482,6 +484,10 @@ namespace task
         //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
         const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        //  Of uapi/management.h: whether it has all of 'rights'.
+
+        bool HasSystemRights(uint32_t rights) const { return (system_rights_ & rights) == rights; }
 
         //  For the driver manager alone.  Empty if it has read none yet, or loaded from a kept one.
 

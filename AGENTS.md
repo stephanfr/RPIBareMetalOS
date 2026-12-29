@@ -177,7 +177,7 @@ that sees only `include/uapi`.  The build signs it, with the record in `userland
 `<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
-The console's and SD card's drivers and the filesystem service are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
+The console's and SD card's drivers, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
 which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused.
 They are in `/drivers` as well, for `driver swap`.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
@@ -194,14 +194,15 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 
 - **A service is a driver without a device**, such as `userland/drivers/filesystem/`, and may link the libraries under
   `deps/`.  Only such a program is compiled with kernel headers, for the interfaces a library shares with the kernel, and
-  its makefile rule names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
+  its makefile rule, a call of `LIBRARY_PROGRAM`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
   `ProgramHeap`, as the OS's allocators mask interrupts.  Nothing constructed before `main()` may need the library's setup.
 
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
   - its channel in `channel_registry.h`;
-  - its record, naming the devices it opens, the channels it serves and calls, and `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
+  - its record, naming the devices it opens, the channels it serves and calls, its rights to the system (`system_`, below), and
+    `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
   - its entry in `DRIVERS` (`driver_manager.cpp`), with the most its record may ask for.  The kernel refuses a file that asks
     for more, belongs to another driver or isn't signed by a key it trusts, and the driver stays down (`REFUSED`);
   - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
@@ -262,6 +263,13 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
   It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
+- **The command line** (`userland/drivers/cli/`) has the console's input and runs the commands that have moved to it.  It passes the
+  others on as text to the kernel's (`cli/kernel_commands.h`), which run one at a time on a task of their own, so a command
+  goes on if the command line is replaced meanwhile.  A new command goes in the program, unless it tests the kernel from inside.
+- **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
+  with `sc_ConsoleRead()`, and `sc_Manage()`.  Neither waits: an event tells the program when to call again.
+- **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
+  it then calls `sc_DriverHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain

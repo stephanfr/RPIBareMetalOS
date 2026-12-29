@@ -8,11 +8,13 @@
 
 #include "platform/memory_model.h"
 
+#include "devices/console_proxy.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
 #include "task/channels.h"
 
 #include "services/driver_manager.h"
+#include "services/management.h"
 #include "services/stats_db/user_statistics.h"
 
 
@@ -67,7 +69,7 @@ namespace syscall
             return;                                 //  bad pointer: drop the write
         }
 
-        *stdout << local;
+        WriteStdout(local, strnlen(local, sizeof(local)));
     }
     
     int CloneTask( const char* name, MemoryPagePointer stack, task::TaskResultCodes &result_code, UUID &result)
@@ -499,6 +501,47 @@ namespace syscall
         return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(length), &state_length, sizeof(state_length)) ? result : DRIVER_BAD_ADDRESS;
     }
 
+    //  buffer is a USER pointer, written before anything is taken, so it can't fail once something is.
+
+    int ConsoleRead(char *buffer, uint64_t length)
+    {
+        const task::TaskImpl &task = task::TaskImpl::GetTask();
+
+        if (!task.HasSystemRights(SYSTEM_CONSOLE_INPUT))
+        {
+            return SYS_NOT_PERMITTED;
+        }
+
+        if (length == 0)
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        uint8_t typed[CONSOLE_READ_MAX] = {};
+        const minstd::byte_region into = minstd::byte_region(typed).subregion(0, length);
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)buffer, typed, into.length()))
+        {
+            return MANAGEMENT_BAD_ADDRESS;
+        }
+
+        const int count = ReadConsole(task, into);
+
+        if (count > 0)
+        {
+            task::CopyToUserSpaceFromKernelSpace((uint64_t)buffer, typed, static_cast<size_t>(count));
+        }
+
+        return count;
+    }
+
+    //  request is a USER pointer.
+
+    int Manage(uint32_t operation, const void *request, uint64_t length)
+    {
+        return ::Manage(task::TaskImpl::GetTask(), operation, reinterpret_cast<uint64_t>(request), length);
+    }
+
     void Exit()
     {
         task::Task::GetTask().Exit();
@@ -576,6 +619,8 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
     {(void *)syscall::EventWait, SystemCallCallers::ANY},
     {(void *)syscall::DriverPassMoreState, SystemCallCallers::ANY},
+    {(void *)syscall::ConsoleRead, SystemCallCallers::ANY},
+    {(void *)syscall::Manage, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

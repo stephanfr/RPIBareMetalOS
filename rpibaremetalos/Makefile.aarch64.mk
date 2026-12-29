@@ -227,10 +227,10 @@ USER_SRC      := $(USER_RUNTIME) $(RUNTIME_DIR)/user_string.c $(APPS_DIR)/hello.
 DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
-#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card are
-#      in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
+#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card, and
+#      the command line, are in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
 
-BUNDLE_DRIVERS := console sd_card filesystem
+BUNDLE_DRIVERS := console sd_card filesystem cli
 CARD_DRIVERS := hw_rng test_nic wifi usb network test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
@@ -301,48 +301,38 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
-#  The filesystem service links the OS's libraries, so it has objects of its own: fat32filesystem without its locks, which
-#      a program of one thread doesn't need, the kernel's plain code that library calls, and userland/library.  Only such a
-#      program sees kernel headers, for the library's interface; EL0 can use no kernel state through them.
+#  A program that links the OS's libraries has objects of its own.  Only such a program sees kernel headers, for the interfaces a
+#      library shares with the kernel; EL0 can use no kernel state through them.
+#
+#      $(eval $(call LIBRARY_PROGRAM,name,the sources it takes from elsewhere,flags,libraries in link order))
 
-FILESYSTEM_SRC := $(wildcard $(DRIVERS_DIR)/filesystem/*.cpp) $(USERLAND_DIR)/library/library_support.cpp $(RUNTIME_DIR)/cxx_runtime.cpp \
-                  $(wildcard ../deps/fat32filesystem/src/*.cpp) \
-                  $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp
-FILESYSTEM_OBJECTS := $(USER_BUILD)/filesystem_objects
-FILESYSTEM_OBJ := $(addprefix $(FILESYSTEM_OBJECTS)/,$(notdir $(FILESYSTEM_SRC:.cpp=.o)))
-FILESYSTEM_FLAGS := -DFILESYSTEM_LOCKING=0
+define LIBRARY_PROGRAM
+$(1)_SRC := $$(wildcard $$(DRIVERS_DIR)/$(1)/*.cpp) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
+$(1)_OBJ := $$(addprefix $$(USER_BUILD)/$(1)_objects/,$$(notdir $$($(1)_SRC:.cpp=.o)))
 
-vpath %.cpp $(sort $(dir $(FILESYSTEM_SRC)))
+vpath %.cpp $$(sort $$(dir $$($(1)_SRC)))
 
-$(FILESYSTEM_OBJ): $(FILESYSTEM_OBJECTS)/%.o: %.cpp
-	@mkdir -p $(@D)
-	$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) $(FILESYSTEM_FLAGS) -I$(DRIVERS_DIR)/filesystem -I$(USERLAND_DIR)/library $(INCLUDE_DIRS) -MMD -MP -c $< -o $@
+$$($(1)_OBJ): $$(USER_BUILD)/$(1)_objects/%.o: %.cpp
+	@mkdir -p $$(@D)
+	$$(CC) $$(USER_FLAGS) $$(USER_CXX_FLAGS) $(3) -I$$(DRIVERS_DIR)/$(1) -I$$(USERLAND_DIR)/library $$(INCLUDE_DIRS) -MMD -MP -c $$< -o $$@
 
-$(USER_BUILD)/filesystem_driver.bin: $(FILESYSTEM_OBJ) $(USER_RUNTIME) $(USER_LD) $(DEP_LIBS)
-	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_BUILD)/filesystem_driver.elf $(USER_RUNTIME) $(FILESYSTEM_OBJ) \
-		$(foreach lib,minimalstdio minimalstdlib minimalclib,$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
-	$(OBJCOPY) -O binary $(USER_BUILD)/filesystem_driver.elf $@
+$$(USER_BUILD)/$(1)_driver.bin: $$($(1)_OBJ) $$(USER_RUNTIME) $$(USER_LD) $$(DEP_LIBS)
+	$$(CC) $$(USER_FLAGS) -T $$(USER_LD) -o $$(USER_BUILD)/$(1)_driver.elf $$(USER_RUNTIME) $$($(1)_OBJ) \
+		$$(foreach lib,$(4),$$(DEPS_ROOT)/$$(lib)/lib/aarch64/lib$$(lib).a)
+	$$(OBJCOPY) -O binary $$(USER_BUILD)/$(1)_driver.elf $$@
 
--include $(FILESYSTEM_OBJ:.o=.d)
+-include $$($(1)_OBJ:.o=.d)
+endef
 
-#  As does the network service, with the TCP/IP stack.
+#  fat32filesystem without its locks, which a program of one thread doesn't need, and the kernel's plain code that it calls.
 
-NETWORK_SRC := $(wildcard $(DRIVERS_DIR)/network/*.cpp) $(USERLAND_DIR)/library/library_support.cpp $(RUNTIME_DIR)/cxx_runtime.cpp
-NETWORK_OBJECTS := $(USER_BUILD)/network_objects
-NETWORK_OBJ := $(addprefix $(NETWORK_OBJECTS)/,$(notdir $(NETWORK_SRC:.cpp=.o)))
+$(eval $(call LIBRARY_PROGRAM,filesystem,\
+	$(wildcard ../deps/fat32filesystem/src/*.cpp) $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp,\
+	-DFILESYSTEM_LOCKING=0,minimalstdio minimalstdlib minimalclib))
 
-vpath %.cpp $(DRIVERS_DIR)/network
+$(eval $(call LIBRARY_PROGRAM,network,,,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
 
-$(NETWORK_OBJ): $(NETWORK_OBJECTS)/%.o: %.cpp
-	@mkdir -p $(@D)
-	$(CC) $(USER_FLAGS) $(USER_CXX_FLAGS) -I$(DRIVERS_DIR)/network -I$(USERLAND_DIR)/library $(INCLUDE_DIRS) -MMD -MP -c $< -o $@
-
-$(USER_BUILD)/network_driver.bin: $(NETWORK_OBJ) $(USER_RUNTIME) $(USER_LD) $(DEP_LIBS)
-	$(CC) $(USER_FLAGS) -T $(USER_LD) -o $(USER_BUILD)/network_driver.elf $(USER_RUNTIME) $(NETWORK_OBJ) \
-		$(foreach lib,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib,$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
-	$(OBJCOPY) -O binary $(USER_BUILD)/network_driver.elf $@
-
--include $(NETWORK_OBJ:.o=.d)
+$(eval $(call LIBRARY_PROGRAM,cli,kernel/src/c/cli/command_parser.cpp,,minimalstdio minimalstdlib minimalclib))
 
 #  test-echo is hello.bin, run as a driver.
 

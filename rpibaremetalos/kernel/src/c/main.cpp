@@ -44,9 +44,7 @@
 
 #include "task/tasks.h"
 
-#include "filesystem/card_volume.h"
-
-#include "cli/cli.h"
+#include "cli/kernel_commands.h"
 
 #include "minimalstdio.h"
 
@@ -260,26 +258,14 @@ extern "C" void kernel_main()
 
     //  Start the command line interface
 
-    EchoingCharacterIODevice echoing_stdin(*stdin, *stdout);
+    printf("Starting the command line\n");
 
-    auto start_cli_result = cli::InitializeCommandLineInterface(echoing_stdin, CardVolume(FILESYSTEM_BOOT_VOLUME), minstd::fixed_string<>("/"));
-
-    if (start_cli_result.Failed())
+    if (!cli::StartKernelCommands())
     {
-        printf("Failed to start CLI\n");
-        PowerManager().Halt();
+        printf("Failed to start the kernel's commands\n");
     }
 
-    cli::CommandLineInterface &cli = *start_cli_result;
-
-    printf("Forking CLI\n");
-
-    auto new_kernel_process = task::GetTaskManager().ForkKernelTask(&cli, "CLI");
-    if (new_kernel_process.Failed())
-    {
-        printf("error while starting cli");
-        return;
-    }
+    StartDriver(DriverId::CLI);
 
     //  Nothing is left for this task to do.  Block for good rather than idle in WFI: a runnable task at priority 1
     //      competes with every task on core 0 and wins ties against tasks just woken there.

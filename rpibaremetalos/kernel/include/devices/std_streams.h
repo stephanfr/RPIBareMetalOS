@@ -7,9 +7,8 @@
 #include "character_io.h"
 
 extern CharacterIODevice *stdout;
-extern CharacterIODevice *stdin;
 
-void SetStandardStreams( CharacterIODevice* new_stdout, CharacterIODevice* new_stdin );
+void SetStandardOutput(CharacterIODevice *new_stdout);
 
 //  To stdout as one piece (see CharacterIODevice::Write), or through EL2 where putchar_ would go there.
 

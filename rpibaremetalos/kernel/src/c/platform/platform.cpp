@@ -86,7 +86,7 @@ extern void InitializeSWRandomNumberGenerators(MurmurHash64ASeed os_entity_hash_
 
 bool SetupSerialConsole()
 {
-    //  Set stdin and stdout
+    //  Set stdout
 
     auto console = GetOSEntityRegistry().GetEntityByAlias<CharacterIODevice>("CONSOLE");
 
@@ -97,7 +97,7 @@ bool SetupSerialConsole()
 
     CharacterIODevice &char_io_device = *console;
 
-    SetStandardStreams(&char_io_device, &char_io_device);
+    SetStandardOutput(&char_io_device);
 
     //  Finished with success
 
@@ -291,7 +291,7 @@ void InitializePlatform()
 
         GetOSEntityRegistry().AddEntity(tee);
 
-        SetStandardStreams(tee_ptr, &serial_console);
+        SetStandardOutput(tee_ptr);
     }
 
     if (!hardware_rng_present)

@@ -36,6 +36,7 @@ struct DriverGrants
     DeviceCapabilities devices_ = NO_DEVICE_CAPABILITIES;
     ChannelGrants channels_;
     uint64_t max_heap_ = 0;
+    uint32_t system_ = 0;           //  SYSTEM_* rights (uapi/management.h)
 };
 
 //  'most_' is the most its record may ask for.

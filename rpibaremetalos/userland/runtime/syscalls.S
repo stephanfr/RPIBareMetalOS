@@ -187,3 +187,15 @@ sc_DriverPassMoreState:
     mov     w8, #SYS_DRIVER_PASS_MORE_STATE_NUMBER
     svc     #0
     ret
+
+    .globl sc_ConsoleRead
+sc_ConsoleRead:
+    mov     w8, #SYS_CONSOLE_READ_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_Manage
+sc_Manage:
+    mov     w8, #SYS_MANAGE_NUMBER
+    svc     #0
+    ret

@@ -1793,7 +1793,7 @@ namespace cli::commands
 
             bool MapsOnlyTheRings() const
             {
-                auto task = session_.context.task_manager_.FindTask(program_.TaskId());
+                auto task = task::GetTaskManager().FindTask(program_.TaskId());
 
                 if (!task.has_value())
                 {

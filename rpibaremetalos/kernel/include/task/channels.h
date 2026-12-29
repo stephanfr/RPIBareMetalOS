@@ -109,6 +109,10 @@ int NotifyOnChannel(task::TaskImpl &task, uint32_t handle, uint32_t client);
 int MapChannelRings(task::TaskImpl &task, uint32_t handle, uint64_t &data);
 int WaitForEvents(task::TaskImpl &task, uint64_t timeout_microseconds, uint64_t &events);
 
+//  For what the kernel itself tells a program.  Nothing happens if it has gone.
+
+void RaiseProcessEvents(const UUID &task_id, uint64_t events);
+
 //  Whether a process has the channel's packet rings mapped, which it has until it is released, after it exits.
 
 bool RingsTaken(ChannelId id);

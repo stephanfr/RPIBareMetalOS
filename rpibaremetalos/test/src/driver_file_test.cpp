@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "uapi/driver_record.h"
+#include "uapi/management.h"
 #include "uapi/user_devices.h"
 
 #include "driver_file_fixture.h" //  the sd-card driver's record, version 1, and a 100-byte image, signed with the test key
@@ -60,7 +61,8 @@ namespace
                                    .most_ = {.devices_ = CapabilityFor(UserDeviceId::HW_RNG) | CapabilityFor(UserDeviceId::USB),
                                              .channels_ = {.serves_ = CapabilityFor(ChannelId::TEST_ECHO),
                                                            .calls_ = CapabilityFor(ChannelId::WIFI) | CapabilityFor(ChannelId::HW_RNG)},
-                                             .max_heap_ = 0x10000}};
+                                             .max_heap_ = 0x10000,
+                                             .system_ = SYSTEM_CONSOLE_INPUT}};
 
         void setup() override
         {
@@ -179,6 +181,23 @@ namespace
 
         record.max_heap_ = 0x1001;
         CheckRefused(DriverFileResultCodes::MALFORMED);
+    }
+
+    TEST(DriverRecordTests, OnlyTheDriversOwnSystemRightsAreGranted)
+    {
+        CHECK_EQUAL(0u, Check()->system_);
+
+        record.system_ = SYSTEM_CONSOLE_INPUT;
+        CHECK_EQUAL(static_cast<uint32_t>(SYSTEM_CONSOLE_INPUT), Check()->system_);
+
+        for (const uint32_t rights : {SYSTEM_CONTROL, SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT})
+        {
+            record.system_ = rights;
+            CheckRefused(DriverFileResultCodes::GRANT_NOT_ALLOWED);
+        }
+
+        record.system_ = SYSTEM_RIGHTS + 1;
+        CheckRefused(DriverFileResultCodes::UNKNOWN_GRANT);
     }
 
     TEST(DriverRecordTests, AnUnknownDeviceOrChannelIsRefused)

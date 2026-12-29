@@ -11,7 +11,6 @@
 #include <string_view>
 
 #include "filesystem/card_volume.h"
-#include "task/tasks.h"
 
 namespace cli
 {
@@ -21,14 +20,10 @@ namespace cli
         CLISessionContext(const CLISessionContext &) = delete;
         CLISessionContext(CLISessionContext &&) = delete;
 
-        CLISessionContext(minstd::istream<char> &input_stream,
-                          minstd::ostream<char> &output_stream,
-                          task::TaskManager &task_manager,
+        CLISessionContext(minstd::ostream<char> &output_stream,
                           const CardVolume &volume,
                           const minstd::string &current_directory_path)
-            : input_stream_(input_stream),
-              output_stream_(output_stream),
-              task_manager_(task_manager),
+            : output_stream_(output_stream),
               current_volume_(volume),
               current_directory_path_(current_directory_path)
         {
@@ -69,10 +64,7 @@ namespace cli
             return path;
         }
 
-        minstd::istream<char> &input_stream_;
         minstd::ostream<char> &output_stream_;
-
-        task::TaskManager &task_manager_;
 
         CardVolume current_volume_;
         minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> current_directory_path_;

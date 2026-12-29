@@ -11,43 +11,13 @@
 namespace
 {
     //
-    //  A minimal in-memory input stream for driving CommandParser.  It serves
-    //  a fixed list of pre-prepared lines (without their newlines) one at a
-    //  time, matching how the real character_istream feeds getline().
-    //
-    class MockInputStream : public minstd::istream<char>
-    {
-    public:
-        MockInputStream(const char *const *lines, size_t count)
-            : lines_(lines), count_(count)
-        {
-        }
-
-        minstd::istream<char> &getline(minstd::buffer<char> &buffer, char) override
-        {
-            if (index_ < count_)
-            {
-                const char *line = lines_[index_++];
-                buffer.append(line, strnlen(line, 65536));
-            }
-            return *this;
-        }
-
-    private:
-        const char *const *lines_;
-        size_t count_;
-        size_t index_ = 0;
-    };
-
-    //
     //  Convenience: parse a single line and return its first token.
     //
     const char *ParseFirstToken(const char *line)
     {
-        const char *lines[] = {line};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
-        return parser.GetNextLine();
+        static cli::CommandParser parser;       //  the token is in its copy of the line
+
+        return parser.ParseLine(minstd::string_view(line));
     }
 
     //
@@ -56,12 +26,10 @@ namespace
     //
     size_t CollectTokens(const char *line, const char **out, size_t max_tokens)
     {
-        const char *lines[] = {line};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
+        static cli::CommandParser parser;       //  the tokens are in its copy of the line
 
         size_t count = 0;
-        const char *token = parser.GetNextLine();
+        const char *token = parser.ParseLine(minstd::string_view(line));
         while (token != nullptr && count < max_tokens)
         {
             out[count++] = token;
@@ -102,11 +70,9 @@ namespace
 
     TEST(CommandParserSingleTokenTests, SingleTokenYieldsNullOnNextToken)
     {
-        const char *lines[] = {"hello"};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
-        STRCMP_EQUAL("hello", parser.GetNextLine());
+        STRCMP_EQUAL("hello", parser.ParseLine("hello"));
         CHECK_TRUE(parser.NextToken() == nullptr);
         CHECK_TRUE(parser.NextToken() == nullptr);
     }
@@ -235,18 +201,15 @@ namespace
         CHECK_TRUE(ParseFirstToken(" \t ") == nullptr);
     }
 
-    TEST(CommandParserEmptyInputTests, EndOfStreamYieldsNullToken)
+    TEST(CommandParserEmptyInputTests, ALineTooLongIsCut)
     {
-        const char *lines[] = {"hello"};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
+        char line[MAX_CLI_COMMAND_LENGTH + 10];
+        cli::CommandParser parser;
 
-        //  First line is consumed
-        STRCMP_EQUAL("hello", parser.GetNextLine());
+        memset(line, 'x', sizeof(line));
 
-        //  No more lines: getline() appends nothing, input_ is empty
-        CHECK_TRUE(parser.GetNextLine() == nullptr);
-        CHECK_TRUE(parser.GetNextLine() == nullptr);
+        CHECK_EQUAL(MAX_CLI_COMMAND_LENGTH, strnlen(parser.ParseLine(minstd::string_view(line, sizeof(line))), sizeof(line)));
+        CHECK_TRUE(parser.NextToken() == nullptr);
     }
 
 // ============================================================================
@@ -261,41 +224,35 @@ namespace
 
     TEST(CommandParserMultiLineTests, SuccessiveLinesAreParsedIndependently)
     {
-        const char *lines[] = {"first", "second", "third"};
-        MockInputStream stream(lines, 3);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
-        STRCMP_EQUAL("first", parser.GetNextLine());
-        STRCMP_EQUAL("second", parser.GetNextLine());
-        STRCMP_EQUAL("third", parser.GetNextLine());
+        STRCMP_EQUAL("first", parser.ParseLine("first"));
+        STRCMP_EQUAL("second", parser.ParseLine("second"));
+        STRCMP_EQUAL("third", parser.ParseLine("third"));
     }
 
     TEST(CommandParserMultiLineTests, TokenizationResetsBetweenLines)
     {
-        const char *lines[] = {"alpha beta", "gamma delta"};
-        MockInputStream stream(lines, 2);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
         //  Line 1
-        STRCMP_EQUAL("alpha", parser.GetNextLine());
+        STRCMP_EQUAL("alpha", parser.ParseLine("alpha beta"));
         STRCMP_EQUAL("beta", parser.NextToken());
         CHECK_TRUE(parser.NextToken() == nullptr);
 
         //  Line 2 starts fresh -- a stale saveptr must not leak across lines
-        STRCMP_EQUAL("gamma", parser.GetNextLine());
+        STRCMP_EQUAL("gamma", parser.ParseLine("gamma delta"));
         STRCMP_EQUAL("delta", parser.NextToken());
         CHECK_TRUE(parser.NextToken() == nullptr);
     }
 
     TEST(CommandParserMultiLineTests, BlankLineBetweenContentLines)
     {
-        const char *lines[] = {"one", "", "two"};
-        MockInputStream stream(lines, 3);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
-        STRCMP_EQUAL("one", parser.GetNextLine());
-        CHECK_TRUE(parser.GetNextLine() == nullptr);
-        STRCMP_EQUAL("two", parser.GetNextLine());
+        STRCMP_EQUAL("one", parser.ParseLine("one"));
+        CHECK_TRUE(parser.ParseLine("") == nullptr);
+        STRCMP_EQUAL("two", parser.ParseLine("two"));
     }
 
 // ============================================================================
@@ -310,11 +267,9 @@ namespace
 
     TEST(CommandParserCurrentTokenTests, TracksTheMostRecentlyReturnedToken)
     {
-        const char *lines[] = {"alpha beta"};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
-        const char *token = parser.GetNextLine();
+        const char *token = parser.ParseLine("alpha beta");
         POINTERS_EQUAL(token, parser.CurrentToken());
         STRCMP_EQUAL("alpha", parser.CurrentToken());
 
@@ -325,11 +280,9 @@ namespace
 
     TEST(CommandParserCurrentTokenTests, ReflectsNullAfterExhaustion)
     {
-        const char *lines[] = {"alpha"};
-        MockInputStream stream(lines, 1);
-        cli::CommandParser parser(stream);
+        cli::CommandParser parser;
 
-        parser.GetNextLine();
+        parser.ParseLine("alpha");
         parser.NextToken();
         CHECK_TRUE(parser.NextToken() == nullptr);
         CHECK_TRUE(parser.CurrentToken() == nullptr);

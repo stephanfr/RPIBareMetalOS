@@ -20,9 +20,9 @@
 //      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
-//  The console's and SD card's drivers and the filesystem service start from the boot bundle (services/boot_bundle.h), and
-//      the system halts if one is missing or refused.  The others start from files in /drivers on the boot partition, and one
-//      that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
+//  The console's and SD card's drivers, the filesystem service and the command line start from the boot bundle
+//      (services/boot_bundle.h), and the system halts if one is missing or refused.  The others start from files in
+//      /drivers on the boot partition, and one that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
 //
 //  A swap reads the file in /drivers, for the bundle's drivers too.  Restarts are then from that one until the driver is
 //      stopped, or for the bundle's until the system is.  If it differs from the old one and exits three times within 30 s
@@ -52,6 +52,7 @@ typedef enum class DriverId : uint32_t
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
     FILESYSTEM,             //  the SD card's files; always started at boot, and the kernel reads files through it
     NETWORK,                //  the TCP/IP stack, on the NICs' frames; always started at boot
+    CLI,                    //  the command line, which serves no channel; started last at boot
 
     COUNT
 } DriverId;

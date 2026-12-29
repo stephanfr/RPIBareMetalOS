@@ -197,7 +197,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
     try:
         # Wait for the OS to boot and reach the CLI prompt
         # A driver starting at the same time can write into the middle of either marker, or of the first prompt
-        child.expect(f'Forking CLI|{BOOT_READY_MARKER}', timeout=TIMEOUT)
+        child.expect(f'Starting the command line|{BOOT_READY_MARKER}', timeout=TIMEOUT)
         boot_output = child.before
         if child.expect([PROMPT, pexpect.TIMEOUT], timeout=10) == 1:
             child.sendline('')
@@ -715,6 +715,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # Case 21: the clone system call, kernel tasks only, refused to a process.
         check('test usertask', output, 'case 21: clone refused OK')
 
+        # Case 28: the console's input, a halt and a kernel command, refused to a program without the rights.
+        check('test usertask', output, 'case 28: management refused OK')
+
         # The demand-paging cases must report OK in every pass.
         # Cases 8 and 9 (wild heap pointer, guard gap) are caught by the 'NOT KILLED' scan below.
         for good in ('case 7: demand paging OK',
@@ -797,10 +800,11 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # it.  It started it again for the network service and restarted it five times, each after a kill, twice for a
         # protocol error, and stopped it: 8 starts, 6 restarts, 8 kills, and the swap.
         # The network service started at boot, and test net stopped it and started it again: 2 starts, 1 kill.
+        # The command line started at boot.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2 + 1),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
                                         (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 6 + 2)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
@@ -1020,6 +1024,20 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               "a listener, a UDP socket and a program's connections were kept, and so was the address",
               'the service killed: the new one was told to use DHCP, and has a lease')
 
+        # test cli -- the command line killed and swapped under a kernel command.  What is typed meanwhile waits for the new one,
+        # which prompts only once the command has ended.  Also after the exact statistics.
+        child.sendline('test cli')
+        child.expect('test cli: the command line is', timeout=TIMEOUT)
+        child.sendline('list filesystems')
+        child.expect(PROMPT, timeout=60)
+        output = child.before
+        check('test cli', output, 'PASS: command line test', 'handed over to', 'killed: process ')
+        if output.count('Command Line Interface') != 1 or output.find('Command Line Interface') < output.find('PASS: command line test'):
+            print('\nFAIL [test cli]: a command line prompted while the kernel command ran')
+            failures += 1
+        child.expect(PROMPT, timeout=TIMEOUT)
+        check('test cli, typed ahead', child.before, 'list filesystems', 'Filesystem:')
+
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
         # disturb the exact checks above.
@@ -1100,7 +1118,8 @@ def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
     with open(bundle, 'rb') as image:
         good = image.read()
 
-    _, (console, console_length), (sd_card, sd_card_length), (filesystem, filesystem_length) = bundled_files(good)
+    _, (console, console_length), (sd_card, sd_card_length), (filesystem, filesystem_length), \
+        (command_line, command_line_length) = bundled_files(good)
 
     def flipped(offset: int) -> bytes:
         return good[:offset] + bytes([good[offset] ^ 1]) + good[offset + 1:]
@@ -1110,7 +1129,9 @@ def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
         ('SD card driver altered', flipped(sd_card + sd_card_length - 1), 'sd-card', 'is not signed by a key'),
         ('SD card driver missing', good[:sd_card] + good[filesystem:], 'sd-card', 'is not in the boot bundle'),
         ('filesystem service altered', flipped(filesystem + filesystem_length - 1), 'filesystem', 'is not signed by a key'),
-        ('filesystem service missing', good[:filesystem] + bytes(0x1000), 'filesystem', 'is not in the boot bundle'),
+        ('filesystem service missing', good[:filesystem] + good[command_line:], 'filesystem', 'is not in the boot bundle'),
+        ('command line altered', flipped(command_line + command_line_length - 1), 'cli', 'is not signed by a key'),
+        ('command line missing', good[:command_line] + bytes(0x1000), 'cli', 'is not in the boot bundle'),
     )
 
     failures = 0

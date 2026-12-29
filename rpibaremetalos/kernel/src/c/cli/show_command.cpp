@@ -9,6 +9,7 @@
 #include "psci.h"
 
 #include "platform/firmware_device_tree.h"
+#include "platform/memory_manager.h"
 #include "platform/platform_info.h"
 #include "processor_cores.h"
 

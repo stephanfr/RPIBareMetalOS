@@ -174,7 +174,7 @@ namespace cli::commands
             return task::TaskListVisitorCallbackStatus::NEXT;
         };
 
-        context.task_manager_.VisitTaskList(callback);
+        task::GetTaskManager().VisitTaskList(callback);
     }
 
     void CLIListDriversCommand::ProcessToken(CommandParser &parser,

@@ -36,7 +36,7 @@ namespace cli::commands
     {
         minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
 
-        auto forked = context.task_manager_.ForkServiceTask(binary, test_case | (payload << 8), task::TaskDefinition{name.data()}, NO_DEVICE_CAPABILITIES,
+        auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (payload << 8), task::TaskDefinition{name.data()}, NO_DEVICE_CAPABILITIES,
                                                             channels);
 
         if (!forked.Successful())
@@ -46,7 +46,7 @@ namespace cli::commands
 
         task_id_ = forked.Value();
 
-        auto task = context.task_manager_.FindTask(task_id_);
+        auto task = task::GetTaskManager().FindTask(task_id_);
 
         process_id_ = task.has_value() ? static_cast<task::TaskImpl &>(*task).ProcessId() : 0;
     }
@@ -99,7 +99,7 @@ namespace cli::commands
 
         SetGauge(GO);
 
-        auto task = context_.task_manager_.FindTask(task_id_);
+        auto task = task::GetTaskManager().FindTask(task_id_);
 
         if (task.has_value())
         {

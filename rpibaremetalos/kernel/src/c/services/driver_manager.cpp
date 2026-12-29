@@ -40,6 +40,7 @@
 #include "task/wait_queue.h"
 #include "uapi/driver_record.h"
 #include "uapi/driver_swap.h"
+#include "uapi/management.h"
 #include "uapi/network.h"
 
 namespace
@@ -80,6 +81,10 @@ namespace
 
     constexpr uint32_t DEVICE_DRIVER_PRIORITY = 4;
 
+    //  For a program that nobody waits for.
+
+    constexpr uint32_t CLIENT_PRIORITY = 1;
+
     constexpr milliseconds BUNDLE_DRIVERS_LIMIT(20000);
     constexpr milliseconds BUNDLE_DRIVERS_POLL(10);
 
@@ -109,8 +114,18 @@ namespace
             return expected.most_.channels_;
         }
 
+        constexpr bool Serves() const
+        {
+            return Channels().serves_ != NO_CHANNEL_CAPABILITIES;
+        }
+
         constexpr uint32_t Priority() const
         {
+            if (!Serves())
+            {
+                return CLIENT_PRIORITY;
+            }
+
             return (Channels().calls_ == NO_CHANNEL_CAPABILITIES) ? DEVICE_DRIVER_PRIORITY : SERVICE_PRIORITY;
         }
     };
@@ -152,6 +167,10 @@ namespace
     constexpr uint64_t FILESYSTEM_MAX_HEAP = 16 * 1024 * 1024;
     constexpr uint64_t NETWORK_MAX_HEAP = 16 * 1024 * 1024;
 
+    constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
+
+    constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT}};
+
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], nullptr, EchoDriverCase, nullptr, nullptr},
         {Expected("hw-rng", CapabilityFor(UserDeviceId::HW_RNG), ChannelId::HW_RNG), "drivers/hw_rng.drv", nullptr, nullptr, HardwareRNGPresent, nullptr},
@@ -162,6 +181,7 @@ namespace
         {Expected("usb", CapabilityFor(UserDeviceId::USB), ChannelId::USB), "drivers/usb.drv", nullptr, UsbDriverArgument, UsbPresent, CycleUsbPower},
         {Expected("filesystem", NO_DEVICE_CAPABILITIES, ChannelId::FILESYSTEM, CapabilityFor(ChannelId::SD_CARD), FILESYSTEM_MAX_HEAP), "drivers/filesystem.drv", "bundle:filesystem", nullptr, Always, nullptr},
         {Expected("network", NO_DEVICE_CAPABILITIES, ChannelId::NETWORK, CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::WIFI), NETWORK_MAX_HEAP), "drivers/network.drv", nullptr, NetworkServiceArgument, Always, nullptr},
+        {COMMAND_LINE, "drivers/cli.drv", "bundle:cli", nullptr, nullptr, nullptr},
     };
 
     static_assert(sizeof(DRIVERS) / sizeof(DRIVERS[0]) == static_cast<uint32_t>(DriverId::COUNT), "a definition per driver");
@@ -876,6 +896,13 @@ namespace
                     slot.parking_ = true;
                     slot.SetPhase(SwapPhase::QUIESCING);
                     CloseChannelAdmission(driver.Channels().serves_, PARK_LIMIT);
+
+                    //  A server's receive tells it.
+
+                    if (!driver.Serves())
+                    {
+                        RaiseProcessEvents(slot.Serving().task_id_, EVENT_HAND_OVER);
+                    }
                 }
                 break;
 

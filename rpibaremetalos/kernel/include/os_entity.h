@@ -44,8 +44,7 @@ typedef enum class OSEntityTypes
     BLOCK_DEVICE,
     TASK_MANAGER,
     MEMORY_MANAGER,
-    FILESYSTEM,
-    USER_INTERFACE
+    FILESYSTEM
 } OSEntityTypes;
 
 class OSEntity

@@ -9,16 +9,15 @@
 #include "platform/hypervisor.h"
 
 CharacterIODevice *stdout = nullptr;
-CharacterIODevice *stdin = nullptr;
 
 static volatile bool el2_console_only = false;
 
 
-void SetStandardStreams( CharacterIODevice* new_stdout, CharacterIODevice* new_stdin )
+void SetStandardOutput(CharacterIODevice *new_stdout)
 {
     stdout = new_stdout;
-    stdin = new_stdin;
 }
+
 void UseEL2Console()
 {
     el2_console_only = true;

@@ -443,6 +443,14 @@ uint64_t task::ProcessEvents::Take()
     return events_.Take();
 }
 
+void RaiseProcessEvents(const UUID &task_id, uint64_t events)
+{
+    if (auto found = task::GetTaskManager().FindTask(task_id))
+    {
+        static_cast<task::TaskImpl &>(*found).Events().Raise(events);
+    }
+}
+
 int NotifyOnChannel(task::TaskImpl &task, uint32_t handle, uint32_t client)
 {
     if (client != CHANNEL_SERVER)

@@ -49,6 +49,7 @@
 //      27 -> a client of the network service, over the test NIC; payload holds CASE_27_* flags.  Reports 0x2700 + its
 //                failure count as case 18 does; with CASE_27_UNTIL_STOPPED also once connected, and then streams until the
 //                gauge is CASE_27_STOP
+//      28 -> asks for the console's input, a halt and a kernel command, as only the command line may  -> refused
 
 #include <stdint.h>
 
@@ -2214,6 +2215,19 @@ int main(const StartInformation *start)
         case 27:
             ReportToTheKernel(CASE_27_REPORT + UseNetwork(payload));
             break;
+
+        case 28:
+        {
+            static const char command[] = "list tasks";
+            char typed[8];
+
+            const int refused = (sc_ConsoleRead(typed, sizeof(typed)) == SYS_NOT_PERMITTED) &&
+                                (sc_Manage(MANAGEMENT_HALT, 0, 0) == SYS_NOT_PERMITTED) &&
+                                (sc_Manage(MANAGEMENT_START_COMMAND, command, sizeof(command) - 1) == SYS_NOT_PERMITTED);
+
+            sc_Write(refused ? "case 28: management refused OK\n" : "case 28: FAIL management was not refused\n");
+            break;
+        }
 
         default:
             sc_Write("unknown case\n");

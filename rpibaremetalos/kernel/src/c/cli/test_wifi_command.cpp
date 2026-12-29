@@ -4,6 +4,7 @@
 
 #include "cli/test_command.h"
 
+#include <bytes>
 #include <format>
 
 #include "devices/physical_timer.h"
@@ -344,8 +345,19 @@ namespace cli::commands
 
         void ShowWebServer(Session &session, minstd::string_view name)
         {
-            constexpr uint8_t REQUEST[] = {'H', 'E', 'A', 'D', ' ', '/', ' ', 'H', 'T', 'T', 'P', '/', '1', '.', '0', '\r', '\n', '\r', '\n'};
-            const TcpReplyResult reply = TcpExchange(name, minimaltcpip::tcp_port(80), REQUEST, WEB_TIMEOUT, __os_dynamic_heap_resource);
+            //  Some servers close without an answer if the request has no Host.
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> request;
+            minstd::byte_buffer<MAX_CLI_COMMAND_LENGTH> bytes;
+
+            minstd::format(request, "HEAD / HTTP/1.0\r\nHost: {}\r\n\r\n", name);
+
+            for (size_t i = 0; i < request.length(); i++)
+            {
+                bytes.append(static_cast<uint8_t>(request[i]));
+            }
+
+            const TcpReplyResult reply = TcpExchange(name, minimaltcpip::tcp_port(80), bytes.view(), WEB_TIMEOUT, __os_dynamic_heap_resource);
 
             if (reply)
             {
