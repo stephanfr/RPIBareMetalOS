@@ -83,8 +83,24 @@ public:
     } 
 };
 
+//  A terminal's input for a line reader, echoed.  Both characters that a Backspace key may send come out as DELETE, and keys
+//      that show nothing, such as the arrows, are dropped, so the line read is always the line on the screen.
+
 class EchoingCharacterIODevice : public minstd::character_io_interface<unsigned int>
 {
+private:
+    static constexpr unsigned int BACKSPACE = 0x08;
+    static constexpr unsigned int ESCAPE = 0x1B;
+    static constexpr unsigned int DELETE = 0x7F;
+
+    typedef enum class EscapeState : uint32_t
+    {
+        NONE = 0,
+        STARTED,
+        PARAMETERS,         //  after ESC [, up to a final byte from '@' to '~'
+        LAST_CHARACTER,     //  after ESC O
+    } EscapeState;
+
 public:
     EchoingCharacterIODevice(minstd::character_io_interface<unsigned int> &input_device,
                              minstd::character_io_interface<unsigned int> &output_device)
@@ -102,13 +118,21 @@ public:
     {
         unsigned int c = input_device_.getc();
 
-        //  Handle the delete character
-        
-        if( c == 0x7F )
+        while (InEscapeSequence(c) || !(IsText(c) || IsErase(c)))
         {
-            output_device_.putc(0x08);
+            c = input_device_.getc();
+        }
+
+        if (IsErase(c))
+        {
+            c = DELETE;
+        }
+
+        if (c == DELETE)
+        {
+            output_device_.putc(BACKSPACE);
             output_device_.putc(' ');
-            output_device_.putc(0x08);
+            output_device_.putc(BACKSPACE);
         }
         else
         {
@@ -121,6 +145,53 @@ public:
 private:
     minstd::character_io_interface<unsigned int> &input_device_;
     minstd::character_io_interface<unsigned int> &output_device_;
+
+    EscapeState escape_ = EscapeState::NONE;
+
+    static bool IsText(unsigned int c)
+    {
+        return ((c >= ' ') && (c != DELETE)) || (c == '\n') || (c == '\r') || (c == '\t');
+    }
+
+    static bool IsErase(unsigned int c)
+    {
+        return (c == BACKSPACE) || (c == DELETE);
+    }
+
+    //  A control character cuts a sequence short, and still counts.  So does the key after an Escape by itself.
+
+    bool InEscapeSequence(unsigned int c)
+    {
+        if (c == ESCAPE)
+        {
+            escape_ = EscapeState::STARTED;
+            return true;
+        }
+
+        if ((c < ' ') || (c == DELETE))
+        {
+            escape_ = EscapeState::NONE;
+            return false;
+        }
+
+        switch (escape_)
+        {
+        case EscapeState::STARTED:
+            escape_ = (c == '[') ? EscapeState::PARAMETERS : ((c == 'O') ? EscapeState::LAST_CHARACTER : EscapeState::NONE);
+            return escape_ != EscapeState::NONE;
+
+        case EscapeState::PARAMETERS:
+            escape_ = (c < '@') ? EscapeState::PARAMETERS : EscapeState::NONE;
+            return true;
+
+        case EscapeState::LAST_CHARACTER:
+            escape_ = EscapeState::NONE;
+            return true;
+
+        default:
+            return false;
+        }
+    }
 };
 
 //  Fans output (putc) out to two CharacterIODevices; input (getc) comes

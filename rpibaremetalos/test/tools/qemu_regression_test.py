@@ -292,6 +292,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('list tasks')
         check('list tasks', output, 'Tasks:', 'Kernel Main Task', 'Idle Task', 'CLI')
 
+        # Backspace as Ctrl-H, and keys that show nothing: the left arrow and Delete
+        output = send_command('lisx\bt ta\x1b[Ds\x1b[3~ks')
+        check('command line editing', output, 'Tasks:', 'Kernel Main Task')
+
         # show diagnostics
         output = send_command('show diagnostics')
         check('show diagnostics', output, 'Board Info:', 'RPI Version:')
@@ -546,6 +550,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('wifi', output, 'wifi: no WiFi chip here')
         output = send_command('test wifi')
         check('test wifi', output, 'test wifi: no WiFi chip here')
+        output = send_command('test wifi 192.168.0.500')
+        check('test wifi', output, "'192.168.0.500' is not an address, or a name to look up")
         output = send_command('net dhcp wlan0')
         check('wifi', output, 'wlan0: no such interface')
 

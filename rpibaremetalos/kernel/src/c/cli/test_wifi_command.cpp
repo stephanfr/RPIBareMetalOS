@@ -21,6 +21,7 @@ namespace cli::commands
     namespace wifi_test
     {
         using minimaltcpip::dhcp_client;
+        using minimaltcpip::dns_name;
         using minimaltcpip::ipv4_address;
         using minimaltcpip::network_stack;
         using minstd::chrono::milliseconds;
@@ -193,7 +194,8 @@ namespace cli::commands
         }
 
         //  Pings 'peer', killing or swapping the driver a few pings in, until pings are answered again.  Either way the
-        //      chip is power-cycled: the successor joins the network again and wlan0 keeps its lease.
+        //      chip is power-cycled: the successor joins the network again and wlan0 keeps its lease.  A peer that doesn't answer
+        //      pings can't show that, so then only the driver, the link and the lease are waited for.
 
         typedef enum class Replacement : uint32_t
         {
@@ -201,7 +203,7 @@ namespace cli::commands
             SWAP,
         } Replacement;
 
-        void CheckDriverReplaced(Session &session, ipv4_address peer, const network_stack::dhcp_status &before, Replacement how)
+        void CheckDriverReplaced(Session &session, ipv4_address peer, bool peer_answers, const network_stack::dhcp_status &before, Replacement how)
         {
             const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
             const uint32_t swaps = GetDriverStatus(DriverId::WIFI).swaps;
@@ -232,6 +234,18 @@ namespace cli::commands
                                   "wlan0's link stayed up after the driver was replaced");
                 }
 
+                if (!peer_answers)
+                {
+                    if ((killed_ms != 0) && (GetDriverStatus(DriverId::WIFI).process_id != killed) && LinkUp(session) && Leased(DhcpNow()))
+                    {
+                        recovered = true;
+                        break;
+                    }
+
+                    Pause(PING_INTERVAL);
+                    continue;
+                }
+
                 const PingResult result = Ping(peer, {.sequence_ = static_cast<uint16_t>(sequence), .payload_length_ = PING_PAYLOAD}, PING_TIMEOUT);
                 const bool answered = result && (result->state_ == EchoState::REPLIED);
 
@@ -251,15 +265,21 @@ namespace cli::commands
             //  The driver, link and lease are checked even when pings never came back, so a restart is judged apart
             //      from the frames.
 
-            if (session.Check(recovered, "pings never came back after the driver was replaced"))
+            if (!session.Check(recovered, peer_answers ? "pings never came back after the driver was replaced"
+                                                       : "the link and the lease never came back after the driver was replaced"))
+            {
+                session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} running, link {}\n", killed, replaced,
+                                                  driver.process_id, LinkUp(session) ? "up" : "down");
+            }
+            else if (peer_answers)
             {
                 session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} answering {} ms later, {} ping(s) lost\n",
                                                   killed, replaced, driver.process_id, NowMs() - killed_ms, lost);
             }
             else
             {
-                session.context << minstd::format(session.buffer, "  driver {} {} mid-ping; driver {} running, link {}\n", killed, replaced,
-                                                  driver.process_id, LinkUp(session) ? "up" : "down");
+                session.context << minstd::format(session.buffer, "  driver {} {}; driver {} has the link up {} ms later, and no pings to go by\n",
+                                                  killed, replaced, driver.process_id, NowMs() - killed_ms);
             }
 
             session.Check((driver.process_id != 0) && (driver.process_id != killed), "the same driver is still running");
@@ -267,7 +287,7 @@ namespace cli::commands
             session.Check(LinkUp(session), "the link isn't up");
             session.Check(Leased(after) && (after.lease_.ip_address_ == before.lease_.ip_address_), "wlan0 didn't keep its lease");
 
-            if (recovered)
+            if (recovered && peer_answers)
             {
                 CheckPings(session, peer, "ping after the restart");
             }
@@ -278,6 +298,7 @@ namespace cli::commands
     {
         using namespace wifi_test;
 
+        minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
         const char *name = nullptr;
         ipv4_address peer;
 
@@ -291,12 +312,13 @@ namespace cli::commands
             {
                 peer = *address;
             }
-            else if (name == nullptr)
+            else if ((name == nullptr) && dns_name::parse(minstd::string_view(token)))
             {
                 name = token;
             }
             else
             {
+                context << minstd::format(buffer, "'{}' is not an address, or a name to look up\n", token);
                 context << "Usage: test wifi [PEER] [NAME]: PEER an address that answers pings, the gateway by default\n";
                 return;
             }
@@ -352,7 +374,9 @@ namespace cli::commands
 
                     peer = peer.is_unspecified() ? lease.lease_.gateway_ip_address_ : peer;
 
-                    if (CheckPings(session, peer, (peer == lease.lease_.gateway_ip_address_) ? "ping gateway" : "ping") == 0)
+                    const bool peer_answers = (CheckPings(session, peer, (peer == lease.lease_.gateway_ip_address_) ? "ping gateway" : "ping") != 0);
+
+                    if (!peer_answers)
                     {
                         context << minstd::format(session.buffer, "  {} answered no pings: if it never does, give `test wifi` the "
                                                                   "address of a host that does\n",
@@ -366,8 +390,8 @@ namespace cli::commands
                         CheckPings(session, remote, "ping", false);
                     }
 
-                    CheckDriverReplaced(session, peer, lease, Replacement::SWAP);
-                    CheckDriverReplaced(session, peer, lease, Replacement::KILL);
+                    CheckDriverReplaced(session, peer, peer_answers, lease, Replacement::SWAP);
+                    CheckDriverReplaced(session, peer, peer_answers, lease, Replacement::KILL);
                 }
             }
         }
