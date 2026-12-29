@@ -308,20 +308,32 @@ namespace cli::commands
             const uint64_t start = NowUs();
             uint32_t count = 0;
             uint32_t full = 0;
+            uint64_t last_sent = start;
+            uint64_t longest_full = 0;
             bool ok = true;
 
             while (ok && (NowUs() - start < BLAST_MS * 1000))
             {
                 const NetworkAnswer sent = AskNetwork(datagram, byte_view(session.sent).first(BLAST_PAYLOAD));
 
-                count += sent.Gave(NETWORK_SUCCESS) ? 1 : 0;
-                full += sent.Gave(NETWORK_NOT_SENT) ? 1 : 0;
                 ok = sent.Gave(NETWORK_SUCCESS) || sent.Gave(NETWORK_NOT_SENT);
+
+                if (sent.Gave(NETWORK_SUCCESS))
+                {
+                    count++;
+                    last_sent = NowUs();
+                }
+                else
+                {
+                    full++;
+                    longest_full = minstd::max(longest_full, NowUs() - last_sent);
+                }
             }
 
             if (session.Check(ok && (count > 0), "the UDP blast failed"))
             {
-                session.context << minstd::format(buffer, "  udp blast: {} datagrams in {} ms, the ring full {} time(s)\n", count, (NowUs() - start) / 1000, full);
+                session.context << minstd::format(buffer, "  udp blast: {} datagrams in {} ms, the ring full {} time(s), for {} us at most\n", count, (NowUs() - start) / 1000,
+                                                  full, longest_full);
             }
 
             session.Gives(Close(socket), NETWORK_SUCCESS, "closing a UDP socket");

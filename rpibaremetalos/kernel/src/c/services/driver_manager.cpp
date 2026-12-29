@@ -72,7 +72,12 @@ namespace
     //  Above the default of 1, at which a task never earns the counter to preempt a busy one when its wait ends: a driver
     //      sharing a core with one would serve, or read its own file, one step per tick.
 
-    constexpr uint32_t DRIVER_PRIORITY = 3;
+    constexpr uint32_t SERVICE_PRIORITY = 3;
+
+    //  For a driver that calls no other: woken on the core of a busy service that calls it, it must win.  At the same priority
+    //      they tie, and the driver waits for the tick.
+
+    constexpr uint32_t DEVICE_DRIVER_PRIORITY = 4;
 
     constexpr milliseconds BUNDLE_DRIVERS_LIMIT(20000);
     constexpr milliseconds BUNDLE_DRIVERS_POLL(10);
@@ -101,6 +106,11 @@ namespace
         constexpr const ChannelGrants &Channels() const
         {
             return expected.most_.channels_;
+        }
+
+        constexpr uint32_t Priority() const
+        {
+            return (Channels().calls_ == NO_CHANNEL_CAPABILITIES) ? DEVICE_DRIVER_PRIORITY : SERVICE_PRIORITY;
         }
     };
 
@@ -965,7 +975,7 @@ namespace
 
             const unsigned long argument = (driver.argument != nullptr) ? driver.argument() : 0;
 
-            auto forked = task::GetTaskManager().ForkDriverTask(file, argument, task::TaskDefinition{driver.Name().data(), DRIVER_PRIORITY}, driver.expected, kept);
+            auto forked = task::GetTaskManager().ForkDriverTask(file, argument, task::TaskDefinition{driver.Name().data(), driver.Priority()}, driver.expected, kept);
 
             uint32_t process_id = 0;
 

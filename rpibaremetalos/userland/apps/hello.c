@@ -907,6 +907,7 @@ static int CallEchoChannel(unsigned long flags)
 #define RING_FRAMES             200             /* in a round */
 #define RING_IN_FLIGHT          24              /* so an echo always finds room */
 #define RING_WAIT_US            100000
+#define RING_POLL_US            1               /* 0 waits forever */
 #define RING_ROUND_SECONDS      10
 
 typedef struct RingClient
@@ -987,16 +988,16 @@ static int AttachRings(RingClient *client)
 
 //  Returns the events, or 0 at the timeout.  A request that comes meanwhile is answered.
 
-static uint64_t AwaitRingEvent(const RingClient *client)
+static uint64_t AwaitRingEvent(const RingClient *client, uint64_t timeout_us)
 {
     uint64_t events = 0;
 
     if (!client->serves)
     {
-        return (sc_EventWait(RING_WAIT_US, &events) == CHANNEL_SUCCESS) ? events : 0;
+        return (sc_EventWait(timeout_us, &events) == CHANNEL_SUCCESS) ? events : 0;
     }
 
-    const int length = sc_ChannelReceive(client->echo, RING_WAIT_US, 0);
+    const int length = sc_ChannelReceive(client->echo, timeout_us, 0);
 
     if (length >= 0)
     {
@@ -1100,11 +1101,19 @@ static int EchoRound(RingClient *client)
             }
         }
 
+        //  Every time, as a driver on the same core can have a frame waiting whenever this looks.  An event it takes is for
+        //      frames that the next line sees.
+
+        if (client->serves)
+        {
+            (void)AwaitRingEvent(client, RING_POLL_US);
+        }
+
         const uint32_t waiting = __atomic_load_n(RingIndex(client, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - client->rx_tail;
 
         if (waiting == 0)
         {
-            const uint64_t events = AwaitRingEvent(client);
+            const uint64_t events = AwaitRingEvent(client, RING_WAIT_US);
 
             if ((events & ~CHANNEL_EVENT_BIT(client->nic)) != 0)
             {

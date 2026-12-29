@@ -246,6 +246,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
+  It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
 - **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain

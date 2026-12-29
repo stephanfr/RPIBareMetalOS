@@ -760,6 +760,15 @@ namespace task
     {
         TaskImpl &task = TaskImpl::GetTask();
 
+        //  For a task that a system call woke on this core: IRQs are masked throughout the call, so no preemption point in it
+        //      switches.  Without this the woken task would wait until the caller blocks, or for the tick.
+
+        if (TaskManagerImpl::IsRescheduleRequested(GetCoreID()))
+        {
+            DisableIRQs();      //  a new task's first return comes here with them on
+            TaskManagerImpl::Instance().SwitchToNextTask(SwitchReason::PREEMPT);
+        }
+
         if (task.KillRequested())
         {
             task_kills.Increment();
