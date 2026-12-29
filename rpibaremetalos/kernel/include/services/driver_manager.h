@@ -51,7 +51,7 @@ typedef enum class DriverId : uint32_t
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
     FILESYSTEM,             //  the SD card's files; always started at boot, and the kernel reads files through it
-    NETWORK,                //  a TCP/IP stack on the test NIC, for `test netservice`; not started at boot
+    NETWORK,                //  a TCP/IP stack on the NICs, for `test netservice`; not started at boot
 
     COUNT
 } DriverId;
@@ -103,6 +103,10 @@ void RestartServer(ChannelId channel);
 //  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running.
 
 bool SwapDriver(DriverId id);
+
+//  The NETWORK_ARGUMENT_* NICs (uapi/network.h) that the network service takes from the kernel's stack, from its next start on.
+
+void SetNetworkServiceNics(unsigned long nics);
 
 //  For testing: hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
 

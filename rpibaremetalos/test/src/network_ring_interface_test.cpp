@@ -191,15 +191,23 @@ namespace
     TEST(NetworkRingInterfaceTests, AttachesAndTakesTheDriversLink)
     {
         CHECK_FALSE(interface.link_up());
-        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.LookDue(0));
         CHECK_TRUE(interface.Look());
         CHECK_TRUE(interface.link_up());
         CHECK_EQUAL(1U, interface.link_ups());
         CHECK_EQUAL(MTU, *interface.mtu());
         CHECK_TRUE(interface.address() == mac_address(2, 0, 0, 0, 0, 1));
-        CHECK_FALSE(interface.LookDue());
+        CHECK_FALSE(interface.LookDue(0));
         CHECK_FALSE(interface.Look());
         CHECK_EQUAL(1U, nic.attaches_);
+    }
+
+    TEST(NetworkRingInterfaceTests, IsDueForItsOwnDriversEventsOnly)
+    {
+        (void)interface.Look();
+
+        CHECK_TRUE(interface.LookDue(CHANNEL_EVENT_BIT(NIC_CHANNEL)));
+        CHECK_FALSE(interface.LookDue(~CHANNEL_EVENT_BIT(NIC_CHANNEL)));
     }
 
     TEST(NetworkRingInterfaceTests, TriesAgainUntilTheDriverTakesIt)
@@ -214,11 +222,11 @@ namespace
         for (bool *obstacle : obstacles)
         {
             CHECK_FALSE(interface.Look());
-            CHECK_FALSE(interface.LookDue());
+            CHECK_FALSE(interface.LookDue(0));
             CHECK_TRUE(interface.transmit(Frame(60)).result_code() == TransmitCode::LINK_DOWN);
             CHECK_TRUE(interface.receive().result_code() == ReceiveCode::EMPTY);
             clock.now_ += RETRY;
-            CHECK_TRUE(interface.LookDue());
+            CHECK_TRUE(interface.LookDue(0));
             *obstacle = true;
         }
 
@@ -335,7 +343,7 @@ namespace
         CHECK_TRUE(interface.transmit(Frame(60)).result_code() == TransmitCode::DRIVER_FAILED);
 
         clock.now_ += RESTART_TIME;
-        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.LookDue(0));
         CHECK_TRUE(interface.Look());
         CHECK_TRUE(interface.link_up());
         CHECK_TRUE(interface.transmit(Frame(60)).has_value());
@@ -348,7 +356,7 @@ namespace
         nic.Index(PACKET_RING_RX_HEAD_OFFSET) = 1000;
         CHECK_TRUE(interface.receive().result_code() == ReceiveCode::DRIVER_FAILED);
         CHECK_EQUAL(0U, nic.restarts_);
-        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.LookDue(0));
         CHECK_TRUE(interface.Look());
         CHECK_TRUE(interface.link_up());
     }
@@ -361,7 +369,7 @@ namespace
         CHECK_FALSE(interface.Look());
         CHECK_TRUE(interface.link_up());
         clock.now_ += RETRY;
-        CHECK_TRUE(interface.LookDue());
+        CHECK_TRUE(interface.LookDue(0));
 
         nic.status_.sequence = 2;
         nic.Show();

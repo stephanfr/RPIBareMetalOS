@@ -31,6 +31,13 @@ void FramesAttach(FrameRings *rings, uint8_t *data)
     rings->statistics.bad_heads = 0;
 }
 
+void FramesRestart(FrameRings *rings)
+{
+    rings->tx_tail = 0;
+    rings->rx_head = 0;
+    rings->received = 0;
+}
+
 int FramesPut(FrameRings *rings, const uint8_t *frame, uint32_t length)
 {
     if (!GoodLength(length))

@@ -8,8 +8,8 @@
 //      kept until START boots the firmware (firmware.h) and sets it up over its bus (bus.h).  Once the firmware runs
 //      the driver polls the bus, so the firmware's frames keep draining, and its events reach the scan (scan.h) and
 //      the link (join.h).  The firmware's supplicant does WPA2's handshake.  While the link is up, Ethernet frames move
-//      between the firmware's data channel and the channel's packet rings (frames.h), and the ring's status post tells
-//      the kernel's interface the link and the MAC.
+//      between the firmware's data channel and the channel's packet rings (frames.h), and the kernel, or the client that
+//      has the rings, is told of the link and the MAC (ring_server.h).
 //
 //  The kernel set the pins and cycled the chip's power before starting this driver, where it can.  A killed driver
 //      leaves the chip in any state; its successor resets the SDIO card and starts again from CMD0.
@@ -22,6 +22,7 @@
 #include "frames.h"
 #include "join.h"
 #include "nvram.h"
+#include "ring_server.h"
 #include "scan.h"
 #include "sdio.h"
 #include "start_information.h"
@@ -38,7 +39,7 @@ static_assert((BUS_BAD_REASONS == WIFI_BAD_REASONS) && (BUS_BAD_HEADER == WIFI_B
 #define POLL_INTERVAL_US                20000   /* the tick that times scans and joins */
 #define LINK_UP_POLL_INTERVAL_US        2000    /* while joined, if the chip's interrupt couldn't be enabled */
 #define NEXT_PASS_US                    1       /* frames were left behind: a request may come first, but nothing else */
-#define CREDIT_POLL_US                  1000    /* the kernel's frames wait for credit, which comes only with the chip's */
+#define CREDIT_POLL_US                  1000    /* frames to send wait for credit, which comes only with the chip's */
 #define INTERRUPT_FUNCTIONS             ((1u << 1) | (1u << 2))
 #define MAX_IDLE_INTERRUPTS             1000    /* in a row with the chip raising nothing: a stuck line */
 #define MISSED_POLLING_US               5000000 /* after an interrupt that never came, poll as if there were none */
@@ -114,7 +115,7 @@ typedef struct WiFi
     char ssid[WIFI_SSID_LENGTH];
     uint32_t channel;
     FrameRings rings;
-    int ring_link_up;                   //  as last posted; -1 before the first post
+    RingServer server;
     uint32_t data_dropped;              //  received with the link down
     uint32_t transmit_drops;            //  the kernel's frames not sent: the link down, or the bus failed
     int awaiting_credit;                //  the last Transmit() left frames in the ring
@@ -562,7 +563,7 @@ static void OnData(void *context, const uint8_t *frame, uint32_t length)
         return;
     }
 
-    if (wifi.link.state != WIFI_LINK_UP)
+    if ((wifi.link.state != WIFI_LINK_UP) || wifi.server.detached)
     {
         wifi.data_dropped++;
         return;
@@ -571,7 +572,7 @@ static void OnData(void *context, const uint8_t *frame, uint32_t length)
     FramesPut(&wifi.rings, frame, length);
 }
 
-//  The kernel's frames, while the firmware's credit lasts; the rest wait for the next poll.  With the link down they
+//  The frames to send, while the firmware's credit lasts; the rest wait for the next poll.  With the link down they
 //      are dropped, so the ring never holds frames for a network that has gone.
 
 static void Transmit(void)
@@ -580,6 +581,11 @@ static void Transmit(void)
     uint32_t length;
 
     wifi.awaiting_credit = 0;
+
+    if (wifi.server.detached)
+    {
+        return;
+    }
 
     while (FramesPeek(&wifi.rings, &frame, &length))
     {
@@ -602,27 +608,6 @@ static void Transmit(void)
 
         FramesConsume(&wifi.rings);
     }
-}
-
-static void PostRingStatus(void)
-{
-    const int up = (wifi.link.state == WIFI_LINK_UP);
-
-    if (up == wifi.ring_link_up)
-    {
-        return;
-    }
-
-    PacketRingStatusPost status;
-
-    memset(&status, 0, sizeof(status));
-    status.kind = PACKET_RING_POST_STATUS;
-    status.link_up = (uint32_t)up;
-    status.mtu = ETHERNET_MTU;
-    memcpy(status.mac, wifi.mac, sizeof(status.mac));
-
-    wifi.ring_link_up = up;
-    sc_ChannelPost(wifi.channel, &status, sizeof(status));
 }
 
 static int32_t Scan(const WiFiScanRequest *request)
@@ -960,6 +945,30 @@ static uint32_t Status(WiFiStatusReply *reply)
     return sizeof(*reply);
 }
 
+static void ServeRingClient(uint32_t channel, uint64_t page, uint32_t client, uint32_t length)
+{
+    PacketRingAttachRequest request = {0, 0};
+    PacketRingAttachReply reply = {-1};
+
+    if (length == sizeof(request))
+    {
+        memcpy(&request, (const void *)(page + CHANNEL_REQUEST_OFFSET), sizeof(request));
+    }
+
+    if (request.kind == PACKET_RING_REQUEST_ATTACH)
+    {
+        reply.result = RingServerAttach(&wifi.server, client, request.token);
+
+        if (reply.result == 0)
+        {
+            FramesRestart(&wifi.rings);
+        }
+    }
+
+    memcpy((void *)(page + CHANNEL_REPLY_OFFSET), &reply, sizeof(reply));
+    sc_ChannelReply(channel, sizeof(reply), 0);
+}
+
 static void Serve(uint32_t channel, uint64_t page, int length, uint64_t data_length)
 {
     union
@@ -1121,8 +1130,9 @@ extern "C" int main(const StartInformation *start)
     }
 
     wifi.channel = channel;
-    wifi.ring_link_up = -1;
     FramesAttach(&wifi.rings, (uint8_t *)(page + CHANNEL_DATA_OFFSET));
+    RingServerOpen(&wifi.server, channel, (uint8_t *)(page + CHANNEL_DATA_OFFSET), ETHERNET_MTU);
+    RingServerShow(&wifi.server);
 
     const WiFiReadyPost ready = {WIFI_POST_CHIP_READY, wifi.chip.id, wifi.chip.ram_size};
 
@@ -1130,7 +1140,7 @@ extern "C" int main(const StartInformation *start)
 
     for (;;)
     {
-        uint64_t data_length = 0;
+        ChannelRequest from = {};
         int card_woke = 0;
         const int trusted = wifi.card_interrupt && ((wifi.missed_interrupts == 0) || (NowUs() - wifi.last_missed_us >= MISSED_POLLING_US));
         const int polling = !trusted && (wifi.link.state == WIFI_LINK_UP);
@@ -1139,19 +1149,37 @@ extern "C" int main(const StartInformation *start)
                                  : polling              ? LINK_UP_POLL_INTERVAL_US
                                                         : POLL_INTERVAL_US;
         const uint64_t timeout = (wifi.state == WIFI_FIRMWARE_RUNNING) ? wait_us : CHANNEL_WAIT_FOREVER;
-        const int length = sc_ChannelReceive(channel, timeout, &data_length);
+        const int length = sc_ChannelReceiveFrom(channel, timeout, &from);
 
-        //  The kernel power-cycles the chip before the next driver has it.
+        //  The kernel power-cycles the chip before the next driver has it, so a client of the rings loses the link at once.
 
         if (length == CHANNEL_QUIESCE)
         {
+            if (wifi.server.link_up)
+            {
+                RingServerSetLink(&wifi.server, wifi.mac, 0);
+            }
+
             sc_DriverHandOver();
             continue;
         }
 
+        //  Only the kernel may scan, join or load the firmware.
+
         if (length >= 0)
         {
-            Serve(channel, page, length, data_length);
+            if (from.client == CHANNEL_KERNEL_CLIENT)
+            {
+                Serve(channel, page, length, from.data_length);
+            }
+            else
+            {
+                ServeRingClient(channel, page, from.client, (uint32_t)length);
+            }
+        }
+        else if (length == CHANNEL_CLIENT_EXITED)
+        {
+            RingServerClientExited(&wifi.server, from.client);
         }
         else if (length == CHANNEL_EVENT)
         {
@@ -1251,7 +1279,7 @@ extern "C" int main(const StartInformation *start)
 
             //  The interface's link first, so whatever the link post sets off finds it up.
 
-            PostRingStatus();
+            RingServerSetLink(&wifi.server, wifi.mac, (wifi.link.state == WIFI_LINK_UP) ? 1 : 0);
 
             if (wifi.link.changed)
             {
@@ -1277,10 +1305,8 @@ extern "C" int main(const StartInformation *start)
 
             if (wifi.rings.received > 0)
             {
-                const PacketRingReceivedPost received = {PACKET_RING_POST_RECEIVED};
-
                 wifi.rings.received = 0;
-                sc_ChannelPost(channel, &received, sizeof(received));
+                RingServerReceived(&wifi.server);
             }
         }
     }

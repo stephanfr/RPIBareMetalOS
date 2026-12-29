@@ -16,8 +16,8 @@
 
 //  A NIC driver's packet rings (packet_ring.h) as an interface of the stack's, in place of the kernel.
 //
-//  It attaches to the driver, and again to each that replaces it.  The program calls Look() at each event, and once
-//      LookDue(), and Flush() before it waits.  Until the first Look() the link is down.
+//  It attaches to the driver, and again to each that replaces it.  The program calls Look() when LookDue(), and Flush()
+//      before it waits.  Until the first Look() the link is down.
 
 class RingInterface final : public minimaltcpip::network_interface
 {
@@ -35,12 +35,14 @@ public:
 
     bool Look();
 
-    bool LookDue() const
+    //  'events' are those sc_EventWait() gave.
+
+    bool LookDue(uint64_t events) const
     {
-        return clock_.now() >= look_at_;
+        return ((events & CHANNEL_EVENT_BIT(channel_)) != 0) || (clock_.now() >= look_at_);
     }
 
-    //  Look() is due by then, even with no event.
+    //  When it is due with no event.
 
     minimaltcpip::stack_time LookAt() const
     {

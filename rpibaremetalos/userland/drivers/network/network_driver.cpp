@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  The network service: serves the network channel (network.h) with a TCP/IP stack on the packet rings of a NIC's driver.
+//  The network service: serves the network channel (network.h) with a TCP/IP stack on the packet rings of the NICs' drivers.
 
 #include <string.h>
 
@@ -17,6 +17,7 @@
 #include "socket_service.h"
 #include "start_information.h"
 #include "system_calls.h"
+#include "wifi.h"
 
 namespace
 {
@@ -55,6 +56,20 @@ namespace
         return stack_time(milliseconds((ticks * 1000) / ticks_per_second));
     }
 
+    struct NicDefinition
+    {
+        uint64_t argument_;
+        minstd::string_view name_;
+        minstd::string_view channel_;
+    };
+
+    constexpr NicDefinition NICS[] = {
+        {.argument_ = NETWORK_ARGUMENT_TEST_NIC, .name_ = "tnic0", .channel_ = CHANNEL_NAME_TEST_NIC},
+        {.argument_ = NETWORK_ARGUMENT_WIFI, .name_ = "wlan0", .channel_ = CHANNEL_NAME_WIFI},
+    };
+
+    constexpr size_t MAX_NICS = sizeof(NICS) / sizeof(NICS[0]);
+
     //  What must be hard to guess, each part telling nothing of the others.
 
     struct Secrets
@@ -63,16 +78,20 @@ namespace
         {
             const minimalcrypto::sha512::digest_type digest = minimalcrypto::sha512().update(byte_view(start.random_)).finish();
 
-            static_assert(stack_key::LENGTH + sizeof(instance_) + sizeof(token_) <= minimalcrypto::sha512::DIGEST_SIZE);
+            static_assert(stack_key::LENGTH + sizeof(instance_) + sizeof(tokens_) <= minimalcrypto::sha512::DIGEST_SIZE);
 
             key_.append(digest.view().first(stack_key::LENGTH));
             instance_ = digest.view().be32(stack_key::LENGTH);
-            token_ = digest.view().be32(stack_key::LENGTH + sizeof(instance_));
+
+            for (size_t i = 0; i < MAX_NICS; i++)
+            {
+                tokens_[i] = digest.view().be32(stack_key::LENGTH + sizeof(instance_) + (i * sizeof(uint32_t)));
+            }
         }
 
         minstd::byte_buffer<stack_key::LENGTH> key_;
-        uint32_t instance_;     //  of the handles
-        uint32_t token_;        //  the NIC's driver sees it
+        uint32_t instance_;             //  of the handles
+        uint32_t tokens_[MAX_NICS];     //  each NIC's driver sees its own
     };
 
     //  The stack's run_once() ends in sleep(), so that is where this waits, for whatever comes first: a request, an event or
@@ -94,15 +113,19 @@ namespace
             page_ = reinterpret_cast<uint8_t *>(page);
         }
 
+        void Add(RingInterface &nic)
+        {
+            nics_[nic_count_++] = minstd::reference_wrapper<RingInterface>(nic);
+        }
+
         minstd::byte_region Data() const
         {
             return minstd::byte_region(page_ + CHANNEL_DATA_OFFSET, NETWORK_DATA_SIZE);
         }
 
-        [[noreturn]] void Run(network_stack &stack, SocketService &service, RingInterface &nic)
+        [[noreturn]] void Run(network_stack &stack, SocketService &service)
         {
             service_ = minstd::reference_wrapper<SocketService>(service);
-            nic_ = minstd::reference_wrapper<RingInterface>(nic);
 
             for (;;)
             {
@@ -116,7 +139,7 @@ namespace
                     Receive(POLL_US);       //  more frames wait, but so may clients
                 }
 
-                Handle(service, nic);
+                Handle(service);
             }
         }
 
@@ -136,8 +159,15 @@ namespace
 
         void sleep(milliseconds timeout) override
         {
-            const milliseconds until_look = minstd::max(nic_->get().LookAt() - now(), milliseconds(0));
-            const uint64_t limit_ms = static_cast<uint64_t>(minstd::min(timeout, until_look).count());
+            const stack_time time = now();
+            milliseconds limit = timeout;
+
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                limit = minstd::min(limit, minstd::max(nics_[i]->get().LookAt() - time, milliseconds(0)));
+            }
+
+            const uint64_t limit_ms = static_cast<uint64_t>(limit.count());
 
             Receive((rung_ || (limit_ms == 0)) ? POLL_US : limit_ms * 1000);
         }
@@ -151,7 +181,8 @@ namespace
         uint32_t channel_ = 0;
         uint8_t *page_ = nullptr;
         minstd::optional<minstd::reference_wrapper<SocketService>> service_;
-        minstd::optional<minstd::reference_wrapper<RingInterface>> nic_;
+        minstd::array<minstd::optional<minstd::reference_wrapper<RingInterface>>, MAX_NICS> nics_;
+        uint32_t nic_count_ = 0;
 
         bool rung_ = false;
         bool received_ = false;
@@ -160,7 +191,11 @@ namespace
 
         void Receive(uint64_t timeout_us)
         {
-            nic_->get().Flush();
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                nics_[i]->get().Flush();
+            }
+
             service_->get().TakeEvents([this](uint32_t client) { Tell(client); });
 
             length_ = sc_ChannelReceiveFrom(channel_, timeout_us, &from_);
@@ -180,9 +215,9 @@ namespace
             sc_ChannelPost(channel_, &post, sizeof(post));
         }
 
-        void Handle(SocketService &service, RingInterface &nic)
+        void Handle(SocketService &service)
         {
-            bool look = nic.LookDue();
+            uint64_t events = 0;
 
             if (length_ >= 0)
             {
@@ -190,9 +225,10 @@ namespace
             }
             else if (length_ == CHANNEL_EVENT)
             {
-                uint64_t events;
-
-                look = (sc_EventWait(EVENT_NO_WAIT, &events) == CHANNEL_SUCCESS) || look;
+                if (sc_EventWait(EVENT_NO_WAIT, &events) != CHANNEL_SUCCESS)
+                {
+                    events = 0;
+                }
             }
             else if (length_ == CHANNEL_CLIENT_EXITED)
             {
@@ -207,9 +243,14 @@ namespace
                 Fail("a receive failed");
             }
 
-            if (look && nic.Look())
+            for (uint32_t i = 0; i < nic_count_; i++)
             {
-                service.InterfaceChanged();
+                RingInterface &nic = nics_[i]->get();
+
+                if (nic.LookDue(events) && nic.Look())
+                {
+                    service.InterfaceChanged();
+                }
             }
         }
 
@@ -252,11 +293,9 @@ extern "C" int main(const StartInformation *start)
 
     loop.Open();
 
-    static RingInterface nic(CHANNEL_NAME_TEST_NIC, loop, secrets.token_, __os_dynamic_heap_resource);
-
-    if (!key || !nic.Connect(CHANNEL_NAME_TEST_NIC))
+    if (!key)
     {
-        Fail(key ? "the NIC's channel refused it" : "it was given no random numbers");
+        Fail("it was given no random numbers");
     }
 
     network_stack::create_result stack = network_stack::create(__os_dynamic_heap_resource, *key, loop, TcpBufferSizes(start->board_type_));
@@ -268,10 +307,29 @@ extern "C" int main(const StartInformation *start)
 
     static SocketService service(**stack, secrets.instance_, loop.Data());
 
-    if (!service.AddInterface(nic))
+    static minstd::array<minstd::optional<RingInterface>, MAX_NICS> nics;
+
+    for (size_t i = 0; i < MAX_NICS; i++)
     {
-        Fail("the stack took no interface");
+        if ((start->argument_ & NICS[i].argument_) == 0)
+        {
+            continue;
+        }
+
+        RingInterface &nic = nics[i].emplace(NICS[i].name_, loop, secrets.tokens_[i], __os_dynamic_heap_resource);
+
+        if (!nic.Connect(NICS[i].channel_))
+        {
+            Fail("a NIC's channel refused it");
+        }
+
+        if (!service.AddInterface(nic))
+        {
+            Fail("the stack took no interface");
+        }
+
+        loop.Add(nic);
     }
 
-    loop.Run(**stack, service, nic);
+    loop.Run(**stack, service);
 }

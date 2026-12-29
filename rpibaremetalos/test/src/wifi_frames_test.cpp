@@ -302,4 +302,18 @@ namespace
         CHECK_EQUAL(static_cast<int>(PacketRing::Result::SUCCESS), static_cast<int>(rings.kernel.Transmit(frame)));
         CHECK_TRUE(FramesPeek(&rings.driver, &peeked, &length));
     }
+
+    TEST(FrameRingReceiveTests, StartsAgainFromEmptyRings)
+    {
+        Rings rings;
+        const uint8_t frame[60] = {};
+
+        CHECK_EQUAL(FRAMES_OK, FramesPut(&rings.driver, frame, sizeof(frame)));
+        memset(area, 0, PACKET_RING_STATUS_OFFSET);
+        FramesRestart(&rings.driver);
+        CHECK_EQUAL(0U, rings.driver.received);
+
+        CHECK_EQUAL(FRAMES_OK, FramesPut(&rings.driver, frame, sizeof(frame)));
+        CHECK_EQUAL(1U, GetIndex(PACKET_RING_RX_HEAD_OFFSET));
+    }
 } // namespace

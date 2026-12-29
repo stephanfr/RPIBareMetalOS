@@ -26,6 +26,11 @@
 
 #define CHANNEL_NAME_NETWORK            "network"
 
+//  The service's argument: the NICs it drives, which number its interfaces in this order.
+
+#define NETWORK_ARGUMENT_TEST_NIC       1
+#define NETWORK_ARGUMENT_WIFI           2
+
 #define NETWORK_DATA_SIZE               0x10000
 #define NETWORK_NAME_MAX                253         /* a host name, not NUL terminated */
 #define NETWORK_PING_MAX                1400        /* bytes of data in a ping */

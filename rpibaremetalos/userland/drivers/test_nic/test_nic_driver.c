@@ -10,6 +10,7 @@
 //      killed mid-burst, and its handling of a hostile one.
 
 #include "packet_ring.h"
+#include "ring_server.h"
 #include "start_information.h"
 #include "system_calls.h"
 
@@ -172,11 +173,7 @@ typedef struct TcpPeer
 typedef struct TestNic
 {
     uint32_t channel;
-    uint32_t client;                            /* the process attached to the rings; 0 while the kernel has them */
-    uint32_t token;
-    uint32_t link_up;
-    uint32_t link_ups;
-    uint32_t detached;                          /* the rings are a client's, gone or not attached yet: they stay idle */
+    RingServer server;
     uint8_t *page;
     uint8_t *data;
     uint32_t tx_tail;
@@ -447,75 +444,15 @@ static uint8_t *Slot(const TestNic *nic, uint32_t ring_offset, uint32_t count)
     return nic->data + ring_offset + (count & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
 }
 
-static void PostToKernel(const TestNic *nic, uint32_t link_up)
-{
-    PacketRingStatusPost status = {PACKET_RING_POST_STATUS, link_up, PACKET_RING_MAX_FRAME - 14, {0}, {0}};
-
-    Copy(status.mac, NIC_MAC, PACKET_RING_MAC_LENGTH);
-    sc_ChannelPost(nic->channel, &status, sizeof(status));
-}
-
-static void ShowStatus(const TestNic *nic)
-{
-    volatile PacketRingStatus *status = (volatile PacketRingStatus *)(nic->data + PACKET_RING_STATUS_OFFSET);
-    const uint32_t writing = status->sequence | 1;
-
-    status->sequence = writing;
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-
-    status->token = nic->token;
-    status->link_up = nic->link_up;
-    status->mtu = PACKET_RING_MAX_FRAME - 14;
-    status->link_ups = nic->link_ups;
-
-    for (uint32_t i = 0; i < PACKET_RING_MAC_LENGTH; i++)
-    {
-        status->mac[i] = NIC_MAC[i];
-    }
-
-    __atomic_store_n(&status->sequence, writing + 1, __ATOMIC_RELEASE);
-}
-
-//  Not 0 if the last driver had a client, which still has the rings.
-
-static uint32_t ShownToken(const TestNic *nic)
-{
-    return ((const volatile PacketRingStatus *)(nic->data + PACKET_RING_STATUS_OFFSET))->token;
-}
-
-static void PostStatus(TestNic *nic, uint32_t link_up)
-{
-    nic->link_ups += (link_up && !nic->link_up) ? 1 : 0;
-    nic->link_up = link_up;
-    ShowStatus(nic);
-
-    if (nic->client != 0)
-    {
-        sc_ChannelNotify(nic->channel, nic->client);
-    }
-    else if (!nic->detached)
-    {
-        PostToKernel(nic, link_up);
-    }
-}
-
-//  The kernel's side is told that the link is down, so it leaves the rings alone.
-
 static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
 {
-    if ((token == 0) || (client == CHANNEL_KERNEL_CLIENT) || ((nic->client != 0) && (nic->client != client)))
+    const int32_t result = RingServerAttach(&nic->server, client, token);
+
+    if (result != 0)
     {
-        return -1;
+        return result;
     }
 
-    if ((nic->client == 0) && !nic->detached)
-    {
-        PostToKernel(nic, 0);
-    }
-
-    nic->client = client;
-    nic->token = token;
-    nic->detached = 0;
     nic->tx_tail = 0;
     nic->rx_head = 0;
     nic->received_since_post = 0;
@@ -526,27 +463,7 @@ static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
         nic->tcp[i].state = TCP_FREE;
     }
 
-    __atomic_store_n(Index(nic, PACKET_RING_TX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
-    __atomic_store_n(Index(nic, PACKET_RING_TX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
-    __atomic_store_n(Index(nic, PACKET_RING_RX_HEAD_OFFSET), 0, __ATOMIC_RELEASE);
-    __atomic_store_n(Index(nic, PACKET_RING_RX_TAIL_OFFSET), 0, __ATOMIC_RELEASE);
-
-    ShowStatus(nic);
-
     return 0;
-}
-
-//  The rings stay idle until another client attaches: only a driver that starts afresh goes back to the kernel's side.
-
-static void ClientExited(TestNic *nic, uint32_t client)
-{
-    if ((client != 0) && (client == nic->client))
-    {
-        nic->client = 0;
-        nic->token = 0;
-        nic->detached = 1;
-        ShowStatus(nic);
-    }
 }
 
 #define PASSED_LAYOUT       2
@@ -554,37 +471,31 @@ static void ClientExited(TestNic *nic, uint32_t client)
 typedef struct PassedState
 {
     uint32_t layout;
-    uint32_t client;
-    uint32_t token;
-    uint32_t link_up;
-    uint32_t link_ups;
-    uint32_t detached;
+    RingServerState server;
 } PassedState;
 
 static void HandOver(const TestNic *nic)
 {
-    const PassedState state = {PASSED_LAYOUT, nic->client, nic->token, nic->link_up, nic->link_ups, nic->detached};
+    const PassedState state = {PASSED_LAYOUT, RingServerSave(&nic->server)};
 
     sc_DriverPassState(&state, sizeof(state));
     sc_DriverHandOver();
 }
 
-//  Without what the old driver passed on, the client finds token 0 and attaches again.
+//  Without what the old driver passed on, the client finds token 0 and attaches again, and the link is up.
 
-static void TakeState(TestNic *nic)
+static uint32_t TakeLinkState(TestNic *nic)
 {
     PassedState state = {0};
     uint64_t length = 0;
 
     if ((sc_DriverTakeState(&state, sizeof(state), &length) == DRIVER_SUCCESS) && (length == sizeof(state)) && (state.layout == PASSED_LAYOUT) &&
-        ((state.client == 0) == (state.token == 0)) && (state.link_up <= 1))
+        (RingServerRestore(&nic->server, &state.server) == 0))
     {
-        nic->client = state.client;
-        nic->token = state.token;
-        nic->link_up = state.link_up;
-        nic->link_ups = state.link_ups;
-        nic->detached = state.detached;
+        return nic->server.link_up;
     }
+
+    return 1;
 }
 
 static int ReceiveRingHasRoom(const TestNic *nic)
@@ -2341,7 +2252,7 @@ static void HandleTransmitted(TestNic *nic)
     const uint32_t head = __atomic_load_n(Index(nic, PACKET_RING_TX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
     uint8_t frame[PACKET_RING_MAX_FRAME];
 
-    if (nic->detached || (head - nic->tx_tail > PACKET_RING_SLOTS))
+    if (nic->server.detached || (head - nic->tx_tail > PACKET_RING_SLOTS))
     {
         return;
     }
@@ -2546,7 +2457,7 @@ static void Serve(TestNic *nic, uint32_t client, uint32_t length)
         break;
 
     case TEST_NIC_REQUEST_SET_LINK:
-        PostStatus(nic, request.count != 0);
+        RingServerSetLink(&nic->server, NIC_MAC, request.count != 0);
         break;
 
     case TEST_NIC_REQUEST_PING:
@@ -2706,16 +2617,8 @@ int main(const StartInformation *start)
     nic.tx_tail = __atomic_load_n(Index(&nic, PACKET_RING_TX_TAIL_OFFSET), __ATOMIC_ACQUIRE);
     nic.rx_head = __atomic_load_n(Index(&nic, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE);
 
-    nic.link_up = 1;
-    nic.link_ups = 1;
-    TakeState(&nic);
-
-    if ((nic.client == 0) && (ShownToken(&nic) != 0))
-    {
-        nic.detached = 1;
-    }
-
-    PostStatus(&nic, nic.link_up);
+    RingServerOpen(&nic.server, nic.channel, nic.data, PACKET_RING_MAX_FRAME - 14);
+    RingServerSetLink(&nic.server, NIC_MAC, TakeLinkState(&nic));
 
     for (;;)
     {
@@ -2725,17 +2628,7 @@ int main(const StartInformation *start)
 
         if (nic.received_since_post > 0)
         {
-            const PacketRingReceivedPost received = {PACKET_RING_POST_RECEIVED};
-
-            if (nic.client != 0)
-            {
-                sc_ChannelNotify(nic.channel, nic.client);
-            }
-            else
-            {
-                sc_ChannelPost(nic.channel, &received, sizeof(received));
-            }
-
+            RingServerReceived(&nic.server);
             nic.received_since_post = 0;
         }
 
@@ -2749,7 +2642,7 @@ int main(const StartInformation *start)
         }
         else if (received == CHANNEL_CLIENT_EXITED)
         {
-            ClientExited(&nic, from.client);
+            RingServerClientExited(&nic.server, from.client);
         }
         else if (received == CHANNEL_QUIESCE)
         {

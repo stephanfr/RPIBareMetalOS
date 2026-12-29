@@ -5,12 +5,12 @@
 #pragma once
 
 //  The driver's side of the packet rings (packet_ring.h) in the channel's data area: frames from the air into the
-//      receive ring, and the kernel's frames out of the transmit ring.  Pure C over the memory, so the host tests
+//      receive ring, and the frames to send out of the transmit ring.  Pure C over the memory, so the host tests
 //      compile it as it is.
 //
 //      FramesAttach(&rings, data);                       //  once the channel is open: picks up the indices as they are
 //      FramesPut(&rings, frame, length);                 //  each frame received; post when rings.received > 0
-//      while (FramesPeek(&rings, &frame, &length))       //  the kernel's frames, oldest first
+//      while (FramesPeek(&rings, &frame, &length))       //  the frames to send, oldest first
 //      {
 //          ...send it, or break to try later...
 //          FramesConsume(&rings);
@@ -26,7 +26,7 @@ extern "C"
 #endif
 
 #define FRAMES_OK                       0
-#define FRAMES_FULL                     1       /* the kernel hasn't taken enough: dropped */
+#define FRAMES_FULL                     1       /* too few were taken: dropped */
 #define FRAMES_BAD_LENGTH               2
 
 typedef struct FrameStatistics
@@ -34,7 +34,7 @@ typedef struct FrameStatistics
     uint32_t received;                  //  into the receive ring
     uint32_t receive_drops;             //  the ring full, or a length outside 14-1514
     uint32_t bad_slots;                 //  transmit slots with a length outside 14-1514, skipped
-    uint32_t bad_heads;                 //  the kernel's transmit head more than a ring ahead: its frames skipped
+    uint32_t bad_heads;                 //  a transmit head more than a ring ahead: the frames skipped
 } FrameStatistics;
 
 typedef struct FrameRings
@@ -48,9 +48,13 @@ typedef struct FrameRings
 
 void FramesAttach(FrameRings *rings, uint8_t *data);
 
+//  From empty rings: a client has attached.
+
+void FramesRestart(FrameRings *rings);
+
 int FramesPut(FrameRings *rings, const uint8_t *frame, uint32_t length);
 
-//  The oldest frame the kernel has sent, left in its slot until FramesConsume(); 0 when there is none.
+//  The oldest frame to send, left in its slot until FramesConsume(); 0 when there is none.
 
 int FramesPeek(FrameRings *rings, const uint8_t **frame, uint32_t *length);
 

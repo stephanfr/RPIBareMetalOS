@@ -210,7 +210,8 @@ namespace cli::commands
     };
 
     //  test netservice: the network service's sockets, from the kernel and from hello.bin, over the test NIC
-    //      (kernel/src/c/cli/test_netservice_command.cpp)
+    //      (kernel/src/c/cli/test_netservice_command.cpp).  `test netservice wifi [PEER]`: over the joined WiFi network,
+    //      which the kernel's stack gets back afterwards
 
     class CLITestNetServiceCommand : public CLICommandExecutor
     {

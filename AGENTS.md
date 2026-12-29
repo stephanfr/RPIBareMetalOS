@@ -234,12 +234,14 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
   a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
   channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
-  ring's posts and `Released()`.
+  ring's posts and `Released()`.  Who has the rings, and what they are told, is `RingServer`'s (`userland/drivers/lib/ring_server.h`):
+  move no frames while it is `detached`.  Take the driver's own requests from the kernel only.
 - **A program can take the kernel's place on a NIC's rings:** `sc_ChannelMapRings()` maps them, and only them, for one client at a
   time, which then attaches as `packet_ring.h` describes.  A channel has rings if `HasPacketRings()` says so
   (`channel_registry.h`).  The kernel gets them back when the client is released and the driver starts afresh after that.
 - **The network service** (`userland/drivers/network/`) does so with `RingInterface`, and gives programs sockets
-  (`include/uapi/network.h`); so far it drives only the test NIC, for `test netservice`, beside the kernel's own stack.  It has one
+  (`include/uapi/network.h`); so far only `test netservice` starts it, beside the kernel's own stack.  Its argument names the NICs it takes from that stack
+  (`SetNetworkServiceNics()`), and the kernel gets one back only when that NIC's driver starts again.  It has one
   thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
   `SocketService` makes no system calls, so its tests run on the host.  Kernel code calls it with `AskNetwork()` and
   `AwaitNetwork()` (`net/network_client.h`).
