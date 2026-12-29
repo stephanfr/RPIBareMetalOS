@@ -4868,6 +4868,10 @@ namespace cli::commands
 
             const bool audit = Hypervisor::Stage2AuditOn();
 
+            //  EL2 writes its report straight to the UART, into the middle of anything still waiting there.
+
+            FlushConsole();
+
             if (ReadFaults(BlockedDmaPage()) == audit)
             {
                 context << minstd::format(buffer, "  FAIL: a read of the blocked DMA controller at {:#x} {}\n", BlockedDmaPage(),

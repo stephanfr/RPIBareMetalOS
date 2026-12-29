@@ -272,6 +272,54 @@ namespace
         CHECK_EQUAL(1574U, interface.counters().bytes_received_);
     }
 
+    TEST(NetworkRingInterfaceTests, TracesWhatTheStackWouldTake)
+    {
+        const auto frame = [](uint8_t first, uint16_t ethertype)
+        {
+            minstd::byte_buffer<200> bytes(minstd::byte_view(minstd::array<uint8_t, 12>{first, 0, 0, 0, 0, 9, 2, 0, 0, 0, 0, 1}.data(), 12));
+
+            bytes.append_be16(ethertype);
+            bytes.append_zeros(186);
+
+            return ethernet_frame(bytes.view());
+        };
+
+        (void)interface.Look();
+        CHECK_FALSE(interface.traced_frame(0).has_value());
+        (void)interface.transmit(frame(2, 0x0800));
+        CHECK_FALSE(interface.traced_frame(0).has_value());
+
+        CHECK_TRUE(interface.start_trace());
+
+        for (const auto &each : {frame(2, 0x0800), frame(0xFF, 0x0800), frame(0xFF, 0x0806), frame(0x33, 0x86DD), frame(2, 0x1234)})
+        {
+            (void)interface.transmit(each);
+        }
+
+        CHECK_FALSE(interface.traced_frame(3).has_value());
+
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            const auto traced = interface.traced_frame(i);
+
+            CHECK_TRUE(traced->outbound_);
+            CHECK_EQUAL(200U, traced->length_);
+            CHECK_EQUAL(minimaltcpip::frame_trace::BYTES, traced->bytes_.length());
+        }
+
+        for (uint32_t i = 0; i < 40; i++)
+        {
+            CHECK_TRUE(interface.transmit(frame(2, 0x0800)).has_value());
+            nic.Index(PACKET_RING_TX_TAIL_OFFSET) = nic.Index(PACKET_RING_TX_HEAD_OFFSET);
+        }
+
+        CHECK_TRUE(interface.traced_frame(31).has_value());
+        CHECK_FALSE(interface.traced_frame(32).has_value());
+
+        CHECK_TRUE(interface.start_trace());
+        CHECK_FALSE(interface.traced_frame(0).has_value());
+    }
+
     TEST(NetworkRingInterfaceTests, CountsALinkThatWasDownBetweenTwoLooks)
     {
         (void)interface.Look();

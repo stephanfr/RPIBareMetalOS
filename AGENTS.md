@@ -243,8 +243,9 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   (`include/uapi/network.h`); so far only `test netservice` starts it, beside the kernel's own stack.  Its argument names the NICs it takes from that stack
   (`SetNetworkServiceNics()`), and the kernel gets one back only when that NIC's driver starts again.  It has one
   thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
-  `SocketService` makes no system calls, so its tests run on the host.  Kernel code calls it with `AskNetwork()` and
-  `AwaitNetwork()` (`net/network_client.h`).
+  `SocketService` makes no system calls, so its tests run on the host.  What the stack knows of an interface goes out as the
+  structs of `network.h` (`interface_report.cpp`), and a traced frame as text, so no client parses frames.  Kernel code calls it
+  with `AskNetwork()` and `AwaitNetwork()` (`net/network_client.h`).
 - **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.

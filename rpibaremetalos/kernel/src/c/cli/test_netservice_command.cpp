@@ -552,6 +552,107 @@ namespace cli::commands
             }
         }
 
+        //  One of the reports in 'data', which has 'length' bytes of them.
+
+        template <typename Report>
+        bool ReportAt(const Buffer &data, uint32_t length, size_t index, Report &report)
+        {
+            if ((index + 1) * sizeof(report) > length)
+            {
+                return false;
+            }
+
+            memcpy(&report, data.data() + index * sizeof(report), sizeof(report));
+
+            return true;
+        }
+
+        bool Contains(minstd::string_view text, minstd::string_view part)
+        {
+            for (size_t i = 0; i + part.size() <= text.size(); i++)
+            {
+                if (text.substr(i, part.size()) == part)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        //  What the interface's DHCP, IPv6, neighbours, counters and trace say after CheckAutomatic().
+
+        void CheckReports(Session &session)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t failures = session.failures;
+            const int64_t now = static_cast<int64_t>(NowUs() / 1000);
+            const auto ask = [&](uint32_t operation, uint32_t sequence = 0)
+            {
+                return AskNetwork({.operation = operation, .interface = TEST_NIC_INTERFACE, .sequence = sequence}, {}, byte_region(session.received));
+            };
+
+            NetworkAnswer answer = ask(NETWORK_DHCP);
+            NetworkDhcp dhcp = {};
+
+            session.Gives(answer, NETWORK_SUCCESS, "the DHCP report");
+            session.Check(ReportAt(session.received, answer.reply_.length, 0, dhcp) && (dhcp.state == NETWORK_DHCP_BOUND) && (dhcp.leases == 1) &&
+                              (dhcp.acquired <= now) && (now < dhcp.renew) && (dhcp.renew < dhcp.rebind) && (dhcp.rebind < dhcp.expires),
+                          "the DHCP report isn't of the lease");
+
+            answer = ask(NETWORK_IPV6_STATUS);
+            NetworkIpv6Status ipv6 = {};
+
+            session.Gives(answer, NETWORK_SUCCESS, "the IPv6 report");
+            session.Check(ReportAt(session.received, answer.reply_.length, 0, ipv6) && (ipv6.reach == NETWORK_REACH_GLOBAL) && (ipv6.router_count == 1) &&
+                              (ipv6.address_count >= 2),
+                          "the IPv6 report isn't of an interface with a router");
+
+            answer = ask(NETWORK_NEIGHBOURS);
+            NetworkNeighbour neighbour = {};
+            bool has_ipv4 = false;
+            bool has_ipv6 = false;
+
+            for (size_t i = 0; ReportAt(session.received, answer.reply_.length, i, neighbour); i++)
+            {
+                has_ipv4 |= (neighbour.state != NETWORK_NEIGHBOUR_RESOLVING) && (neighbour.address.family == NETWORK_IPV4);
+                has_ipv6 |= (neighbour.state != NETWORK_NEIGHBOUR_RESOLVING) && (neighbour.address.family == NETWORK_IPV6);
+            }
+
+            session.Gives(answer, NETWORK_SUCCESS, "the neighbours");
+            session.Check(has_ipv4 && has_ipv6, "the peer isn't a neighbour in both families");
+
+            answer = ask(NETWORK_COUNTERS);
+            NetworkCounter counter = {};
+            uint32_t counters = 0;
+            uint32_t counting = 0;
+
+            for (; ReportAt(session.received, answer.reply_.length, counters, counter); counters++)
+            {
+                counting += (counter.value != 0) ? 1 : 0;
+            }
+
+            session.Gives(answer, NETWORK_SUCCESS, "the counters");
+            session.Check(counting != 0, "no counter counts");
+
+            session.Gives(ask(NETWORK_TRACE), NETWORK_SUCCESS, "starting a trace");
+            (void)Ping(Ipv4(TEST_NIC_PEER_ADDRESS), 0);
+
+            answer = ask(NETWORK_TRACED);
+            session.Gives(answer, NETWORK_SUCCESS, "a traced frame");
+            session.Check(Contains(minstd::string_view(reinterpret_cast<const char *>(session.received.data()), answer.reply_.length),
+                                   "98 bytes: IPv4 10.0.2.15 > 10.0.2.2, ttl 64, length 84, ICMP type 8 code 0 id "),
+                          "the first traced frame isn't the ping's");
+
+            if (session.failures == failures)
+            {
+                session.context << minstd::format(buffer, "  reports: a lease from {}, {} IPv6 addresses, {} counters\n",
+                                                  minimaltcpip::ipv4_address(dhcp.server[0], dhcp.server[1], dhcp.server[2], dhcp.server[3]).to_string(), ipv6.address_count,
+                                                  counters);
+                session.context << "  trace: a ping's frame, as the service describes it\n";
+            }
+        }
+
         //  The service finds the link down, then attaches to the new driver.  Its address needs no configuring again.
 
         void CheckDriverRestarts(Session &session)
@@ -654,10 +755,38 @@ namespace cli::commands
             return SwapAndWait(DriverId::NETWORK);
         }
 
+        bool ServiceRuns()
+        {
+            const DriverStatus status = GetDriverStatus(DriverId::NETWORK);
+
+            return (status.state == DriverState::RUNNING) && (GetChannel(ChannelId::NETWORK).Server() == status.process_id);
+        }
+
+        //  A network.drv of another build may describe an interface in another layout, or not have it at all.
+
+        bool CheckBuild(Session &session, uint32_t number)
+        {
+            if (!session.Check(Await(ServiceRuns), "the service didn't start"))
+            {
+                return false;
+            }
+
+            const NetworkAnswer answer = AskNetwork({.operation = NETWORK_INTERFACE, .interface = number}, {}, byte_region(session.received));
+
+            return session.Gives(answer, NETWORK_SUCCESS, "describing an interface, which an old network.drv may not have") &&
+                   session.Check(answer.reply_.length == sizeof(NetworkInterface),
+                                 "this kernel and network.drv are of different builds: copy both from the same one");
+        }
+
         void CheckService(Session &session)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             NetworkInterface interface = {};
+
+            if (!CheckBuild(session, TEST_NIC_INTERFACE))
+            {
+                return;
+            }
 
             if (!session.Check(AwaitInterface(interface, [&]() { return interface.link_up == 1; }), "the service's link didn't come up"))
             {
@@ -683,6 +812,7 @@ namespace cli::commands
             CheckLookup(session);
             CheckProgram(session);
             CheckAutomatic(session);
+            CheckReports(session);
             CheckDriverRestarts(session);
             CheckReplacement(session, "the service killed", Kill);
             CheckReplacement(session, "the service swapped", Swap);
@@ -695,13 +825,6 @@ namespace cli::commands
         constexpr uint64_t WIFI_PING_WAIT_US = 30000000;    //  the lease is asked for again, and its address checked
         constexpr uint32_t HTTP_PORT = 80;
         constexpr const char WIFI_NAME[] = "one.one.one.one";
-
-        bool ServiceRuns()
-        {
-            const DriverStatus status = GetDriverStatus(DriverId::NETWORK);
-
-            return (status.state == DriverState::RUNNING) && (GetChannel(ChannelId::NETWORK).Server() == status.process_id);
-        }
 
         //  The kernel's stack has the network, with a lease.
 
@@ -842,9 +965,18 @@ namespace cli::commands
 
         void CheckWiFi(Session &session, minimaltcpip::ipv4_address peer, const minimaltcpip::network_stack::configuration &kernels)
         {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             NetworkInterface interface = {};
 
-            if (!session.Check(Await(ServiceRuns), "the service didn't start") || !LeaseWiFi(session, interface))
+            if (!CheckBuild(session, WIFI_INTERFACE))
+            {
+                return;
+            }
+
+            session.context << minstd::format(buffer, "  service version {}, WiFi driver version {}\n", GetDriverStatus(DriverId::NETWORK).version,
+                                              GetDriverStatus(DriverId::WIFI).version);
+
+            if (!LeaseWiFi(session, interface))
             {
                 return;
             }

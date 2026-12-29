@@ -134,6 +134,7 @@ minimaltcpip::network_interface::transmit_result RingInterface::transmit(const e
     case PacketRing::Result::SUCCESS:
         counters_.frames_sent_++;
         counters_.bytes_sent_ += frame.length();
+        Trace(true, frame);
 
         if (++unsignalled_ >= FRAMES_PER_SIGNAL)
         {
@@ -179,8 +180,52 @@ minimaltcpip::network_interface::receive_result RingInterface::receive()
 
     counters_.frames_received_++;
     counters_.bytes_received_ += frame->length();
+    Trace(false, *frame);
 
     return minstd::move(frame);
+}
+
+bool RingInterface::start_trace()
+{
+    trace_.clear();
+    tracing_ = true;
+
+    return true;
+}
+
+minimaltcpip::network_interface::trace_result RingInterface::traced_frame(uint32_t index) const
+{
+    if (index >= trace_.size())
+    {
+        return minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
+    }
+
+    return trace_[index];
+}
+
+void RingInterface::Trace(bool outbound, const ethernet_frame &frame)
+{
+    using minimaltcpip::ethernet_header;
+
+    if (!tracing_ || (trace_.size() >= TRACE_FRAMES))
+    {
+        return;
+    }
+
+    const ethernet_header::parse_result header = ethernet_header::parse(frame);
+
+    if (!header || ((header->ethertype() != ethernet_header::ETHERTYPE_ARP) && (header->ethertype() != ethernet_header::ETHERTYPE_IPV6) &&
+                    ((header->ethertype() != ethernet_header::ETHERTYPE_IPV4) || is_group_address(header->destination()))))
+    {
+        return;
+    }
+
+    minimaltcpip::frame_trace entry;
+
+    entry.outbound_ = outbound;
+    entry.length_ = static_cast<uint16_t>(frame.length());
+    entry.bytes_.append(frame.bytes().first(minimaltcpip::frame_trace::BYTES));
+    trace_.push_back(entry);
 }
 
 bool RingInterface::MapRings()

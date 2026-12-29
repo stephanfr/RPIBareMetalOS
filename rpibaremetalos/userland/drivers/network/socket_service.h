@@ -153,7 +153,21 @@ private:
     bool MayOpen(uint32_t client, Kind kind);
     NetworkReply Added(uint32_t client, Socket &&socket);
 
+    //  A report, after those already in the reply's data; one with no room left for all of it is left out.
+
+    template <typename Report>
+    void AppendTo(NetworkReply &reply, const Report &report)
+    {
+        if (data_.length() - reply.length >= sizeof(report))
+        {
+            reply.length += static_cast<uint32_t>(data_.copy_in(reply.length, minstd::byte_view(reinterpret_cast<const uint8_t *>(&report), sizeof(report))));
+        }
+    }
+
     NetworkReply DescribeInterface(uint32_t interface);
+    NetworkReply DescribeState(uint32_t client, const NetworkRequest &request);
+    NetworkReply Trace(uint32_t client, const NetworkRequest &request, minimaltcpip::network_interface &device);
+    NetworkReply ListCounters();
     NetworkReply Configure(uint32_t client, uint32_t interface, uint64_t data_length);
     NetworkReply Connect(uint32_t client, const NetworkRequest &request);
     NetworkReply Listen(uint32_t client, const NetworkRequest &request);

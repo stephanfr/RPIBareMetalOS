@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include <basic_string>
+#include <inplace_vector>
 #include <optional>
 #include <string_view>
 
@@ -86,6 +87,11 @@ public:
     transmit_result transmit(const minimaltcpip::ethernet_frame &frame) override;
     receive_result receive() override;
 
+    //  ARP, unicast IPv4 and IPv6 frames, both ways, until TRACE_FRAMES are held.
+
+    bool start_trace() override;
+    trace_result traced_frame(uint32_t index) const override;
+
     //  The program waits, in its channel's receive.
 
     bool wait_for_activity(minstd::chrono::microseconds) override
@@ -127,6 +133,12 @@ private:
     uint32_t drivers_link_ups_ = 0;
     minimaltcpip::interface_counters counters_ = {};
 
+    static constexpr uint32_t TRACE_FRAMES = 32;
+
+    minstd::inplace_vector<minimaltcpip::frame_trace, TRACE_FRAMES> trace_;
+    bool tracing_ = false;
+
+    void Trace(bool outbound, const minimaltcpip::ethernet_frame &frame);
     bool MapRings();
     StatusResult ReadStatus() const;
     bool Attach();

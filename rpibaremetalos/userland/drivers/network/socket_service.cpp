@@ -10,6 +10,10 @@
 #include <string_view>
 #include <utility>
 
+#include "address_conversion.h"
+#include "frame_text.h"
+#include "interface_report.h"
+
 namespace
 {
     using minimaltcpip::attached_interface;
@@ -28,8 +32,6 @@ namespace
     using minimaltcpip::udp_socket;
     using minstd::byte_view;
 
-    constexpr size_t IPV4_LENGTH = 4;
-
     NetworkReply Answer(int32_t result)
     {
         return NetworkReply{.result = result, .length = 0, .handle = 0, .size = 0, .address = {}};
@@ -38,36 +40,6 @@ namespace
     ipv4_address Ipv4From(const uint8_t (&bytes)[16])
     {
         return ipv4_address(byte_view(bytes).be32(0));
-    }
-
-    void Put(const ipv4_address &address, uint8_t *bytes)
-    {
-        for (size_t i = 0; i < IPV4_LENGTH; i++)
-        {
-            bytes[i] = static_cast<uint8_t>(address.value() >> (24 - 8 * i));
-        }
-    }
-
-    void Put(const ipv6_address &address, uint8_t (&bytes)[16])
-    {
-        memcpy(bytes, address.bytes().data(), sizeof(bytes));
-    }
-
-    NetworkAddress AddressOf(const ip_address &address, uint16_t port)
-    {
-        NetworkAddress result = {.family = NETWORK_IPV4, .port = port, .bytes = {}};
-
-        if (const auto ipv6 = address.as_ipv6(); ipv6)
-        {
-            result.family = NETWORK_IPV6;
-            Put(*ipv6, result.bytes);
-        }
-        else
-        {
-            Put(*address.as_ipv4(), result.bytes);
-        }
-
-        return result;
     }
 
     using HostResult = minstd::value_result<minstd::simple_success_or_failure, ip_address>;
@@ -251,8 +223,9 @@ namespace
         case State::REPLIED:
             return NETWORK_SUCCESS;
         case State::UNREACHABLE:
-        case State::UNRESOLVED:
             return NETWORK_UNREACHABLE;
+        case State::UNRESOLVED:
+            return NETWORK_UNRESOLVED;
         case State::NOT_SENT:
             return NETWORK_NOT_SENT;
         case State::TIMED_OUT:
@@ -279,13 +252,16 @@ namespace
         {
         case Code::SUCCESS:
             return NETWORK_SUCCESS;
+        case Code::BAD_PREFIX:
+            return NETWORK_BAD_PREFIX;
         case Code::BAD_ADDRESS:
-        case Code::BAD_GATEWAY:
-        case Code::BAD_DNS_SERVER:
             return NETWORK_BAD_ADDRESS;
+        case Code::BAD_GATEWAY:
+            return NETWORK_BAD_GATEWAY;
+        case Code::BAD_DNS_SERVER:
+            return NETWORK_BAD_DNS_SERVER;
         case Code::RELEASING:
             return NETWORK_BUSY;
-        case Code::BAD_PREFIX:
         case Code::DETACHED:
             break;
         }
@@ -301,12 +277,16 @@ namespace
         {
         case Code::SUCCESS:
             return NETWORK_SUCCESS;
-        case Code::BAD_ADDRESS:
-        case Code::BAD_GATEWAY:
-        case Code::BAD_DNS_SERVER:
-            return NETWORK_BAD_ADDRESS;
         case Code::BAD_PREFIX:
+            return NETWORK_BAD_PREFIX;
+        case Code::BAD_ADDRESS:
+            return NETWORK_BAD_ADDRESS;
+        case Code::BAD_GATEWAY:
+            return NETWORK_BAD_GATEWAY;
+        case Code::BAD_DNS_SERVER:
+            return NETWORK_BAD_DNS_SERVER;
         case Code::MTU_TOO_SMALL:
+            return NETWORK_MTU_TOO_SMALL;
         case Code::DETACHED:
             break;
         }
@@ -347,43 +327,29 @@ namespace
             return ResultOf(interface.stop_ipv6().result_code());
         }
 
+        const minstd::optional<ipv6_address> address = Ipv6Unless0(wanted.address);
         minimaltcpip::ipv6_settings settings;
 
-        if (wanted.mode == NETWORK_STATIC)
+        settings.autoconfigure_ = (wanted.mode == NETWORK_AUTOMATIC);
+        settings.gateway_ = Ipv6Unless0(wanted.gateway);
+        settings.dns_server_ = Ipv6Unless0(wanted.dns_server);
+
+        if (address || (wanted.mode == NETWORK_STATIC))
         {
-            settings.autoconfigure_ = false;
             settings.address_ = minimaltcpip::ipv6_prefix{.ip_address_ = ipv6_address(byte_view(wanted.address)), .length_ = wanted.prefix_length};
-            settings.gateway_ = Ipv6Unless0(wanted.gateway);
-            settings.dns_server_ = Ipv6Unless0(wanted.dns_server);
+        }
+
+        minimaltcpip::stack_key::bytes_type secret;
+
+        static_assert(sizeof(secret) == sizeof(wanted.identifier_secret));
+        memcpy(secret.data(), wanted.identifier_secret, sizeof(secret));
+
+        if (secret != minimaltcpip::stack_key::bytes_type{})
+        {
+            settings.identifier_secret_ = secret;
         }
 
         return ResultOf(interface.start_ipv6(settings).result_code());
-    }
-
-    uint32_t StateOf(minimaltcpip::address_state state)
-    {
-        using State = minimaltcpip::address_state;
-
-        switch (state)
-        {
-        case State::CHECKING:
-            return NETWORK_ADDRESS_CHECKING;
-        case State::IN_USE:
-            return NETWORK_ADDRESS_IN_USE;
-        case State::CONFLICT:
-            return NETWORK_ADDRESS_CONFLICT;
-        case State::NONE:
-            break;
-        }
-
-        return NETWORK_ADDRESS_NONE;
-    }
-
-    uint32_t StateOf(const minimaltcpip::ipv6_addresses::entry &entry)
-    {
-        using State = minimaltcpip::ipv6_addresses::address_state;
-
-        return entry.is_usable() ? NETWORK_ADDRESS_IN_USE : (entry.state_ == State::DUPLICATE) ? NETWORK_ADDRESS_CONFLICT : NETWORK_ADDRESS_CHECKING;
     }
 
     //  How many of each kind an EL0 client may have: half, so that none can keep the others from the network.
@@ -422,6 +388,14 @@ NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request
         return DescribeInterface(request.interface);
     case NETWORK_CONFIGURE:
         return Configure(client, request.interface, data_length);
+    case NETWORK_DHCP:
+    case NETWORK_IPV6_STATUS:
+    case NETWORK_NEIGHBOURS:
+    case NETWORK_TRACE:
+    case NETWORK_TRACED:
+        return DescribeState(client, request);
+    case NETWORK_COUNTERS:
+        return ListCounters();
     case NETWORK_CONNECT:
         return Connect(client, request);
     case NETWORK_LISTEN:
@@ -603,8 +577,12 @@ NetworkReply SocketService::DescribeInterface(uint32_t interface)
 
     if (const auto status = found.attached_.address_status(); status)
     {
-        description.ipv4.state = StateOf(*status);
+        description.ipv4.state = AddressStateOf(*status);
     }
+
+    description.ipv4_mode = found.attached_.dhcp()                               ? NETWORK_AUTOMATIC
+                            : (description.ipv4.state != NETWORK_ADDRESS_NONE) ? NETWORK_STATIC
+                                                                               : NETWORK_OFF;
 
     if (const auto configuration = found.attached_.configuration(); configuration)
     {
@@ -624,14 +602,117 @@ NetworkReply SocketService::DescribeInterface(uint32_t interface)
 
                 Put(entry.prefix_.ip_address_, address.bytes);
                 address.prefix_length = entry.prefix_.length_;
-                address.state = StateOf(entry);
+                address.state = AddressStateOf(entry);
             }
         }
     }
 
+    const minimaltcpip::interface_counters counters = device.counters();
+
+    description.frames_received = counters.frames_received_;
+    description.bytes_received = counters.bytes_received_;
+    description.frames_sent = counters.frames_sent_;
+    description.bytes_sent = counters.bytes_sent_;
+
     NetworkReply reply = Answer(NETWORK_SUCCESS);
 
-    reply.length = static_cast<uint32_t>(data_.copy_in(0, byte_view(reinterpret_cast<const uint8_t *>(&description), sizeof(description))));
+    AppendTo(reply, description);
+
+    return reply;
+}
+
+NetworkReply SocketService::DescribeState(uint32_t client, const NetworkRequest &request)
+{
+    if ((request.interface == 0) || (request.interface > interface_count_))
+    {
+        return Answer(NETWORK_NO_SUCH_INTERFACE);
+    }
+
+    const Interface &found = *interfaces_[request.interface - 1];
+    NetworkReply reply = Answer(NETWORK_SUCCESS);
+
+    if (request.operation == NETWORK_DHCP)
+    {
+        const auto status = found.attached_.dhcp();
+
+        if (!status)
+        {
+            return Answer(NETWORK_NOT_FOUND);
+        }
+
+        AppendTo(reply, ReportOf(*status));
+    }
+    else if (request.operation == NETWORK_IPV6_STATUS)
+    {
+        if (const auto status = found.attached_.ipv6(); status)
+        {
+            AppendTo(reply, ReportOf(*status));
+        }
+    }
+    else if (request.operation == NETWORK_NEIGHBOURS)
+    {
+        const auto add = [&](const auto &entry) { AppendTo(reply, ReportOf(entry)); };
+
+        if (const auto ipv4 = found.attached_.neighbours(); ipv4)
+        {
+            ipv4->for_each(add);
+        }
+
+        if (const auto ipv6 = found.attached_.ipv6_neighbours(); ipv6)
+        {
+            ipv6->for_each(add);
+        }
+    }
+    else
+    {
+        return Trace(client, request, found.device_.get());
+    }
+
+    return reply;
+}
+
+NetworkReply SocketService::Trace(uint32_t client, const NetworkRequest &request, minimaltcpip::network_interface &device)
+{
+    if (client != CHANNEL_KERNEL_CLIENT)
+    {
+        return Answer(NETWORK_NOT_PERMITTED);
+    }
+
+    if (request.operation == NETWORK_TRACE)
+    {
+        return Answer(device.start_trace() ? NETWORK_SUCCESS : NETWORK_BAD_REQUEST);
+    }
+
+    const auto frame = device.traced_frame(request.sequence);
+
+    if (!frame)
+    {
+        return Answer(NETWORK_NOT_FOUND);
+    }
+
+    const FrameText text = DescribeFrame(*frame);
+    NetworkReply reply = Answer(NETWORK_SUCCESS);
+
+    reply.length = static_cast<uint32_t>(data_.copy_in(0, byte_view(reinterpret_cast<const uint8_t *>(text.data()), text.size())));
+
+    return reply;
+}
+
+NetworkReply SocketService::ListCounters()
+{
+    using counter = network_stack::counter;
+
+    NetworkReply reply = Answer(NETWORK_SUCCESS);
+
+    for (uint32_t i = 0; i < static_cast<uint32_t>(counter::COUNT); i++)
+    {
+        const counter which = static_cast<counter>(i);
+        const minstd::string_view name = network_stack::to_string(which);
+        NetworkCounter entry = {.name = {}, .value = stack_.count(which)};
+
+        memcpy(entry.name, name.data(), minstd::min(name.size(), sizeof(entry.name) - 1));
+        AppendTo(reply, entry);
+    }
 
     return reply;
 }
@@ -951,11 +1032,11 @@ NetworkReply SocketService::State(const Socket &socket)
         const minimaltcpip::lookup_status status = socket.lookup_->status();
         NetworkReply reply = Answer(ResultOf(status.state_));
 
+        reply.size = status.cached_ ? 0 : status.queries_;
+
         for (const ip_address &found : status.addresses_)
         {
-            const NetworkAddress address = AddressOf(found, 0);
-
-            reply.length += static_cast<uint32_t>(data_.copy_in(reply.length, byte_view(reinterpret_cast<const uint8_t *>(&address), sizeof(address))));
+            AppendTo(reply, AddressOf(found, 0));
         }
 
         return reply;
@@ -967,6 +1048,7 @@ NetworkReply SocketService::State(const Socket &socket)
         NetworkReply reply = Answer(ResultOf(status.state_));
 
         reply.address = AddressOf(status.responder_, 0);
+        reply.size = (static_cast<uint64_t>(status.error_type_) << 8) | status.error_code_;
 
         return reply;
     }
@@ -1051,7 +1133,7 @@ NetworkReply SocketService::ListEvents(uint32_t client)
                          {
                              const NetworkEvent event = {.handle = handle, .events = socket.events_, .reserved = 0};
 
-                             reply.length += static_cast<uint32_t>(data_.copy_in(reply.length, byte_view(reinterpret_cast<const uint8_t *>(&event), sizeof(event))));
+                             AppendTo(reply, event);
                              socket.events_ = 0;
                          }
                      });

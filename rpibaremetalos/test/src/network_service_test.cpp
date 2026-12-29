@@ -6,6 +6,8 @@
 
 //  The network service's requests are pure; they compile here as they are.
 
+#include "../../userland/drivers/network/frame_text.cpp"
+#include "../../userland/drivers/network/interface_report.cpp"
 #include "../../userland/drivers/network/socket_service.cpp"
 
 #include <memory>
@@ -93,6 +95,18 @@ namespace
             }
 
             other.frames_[(other.first_ + other.count_++) % SLOTS] = frame;
+            counters_.frames_sent_++;
+            counters_.bytes_sent_ += frame.length();
+
+            if (tracing_ && (traced_count_ < traced_.size()))
+            {
+                minimaltcpip::frame_trace &entry = traced_[traced_count_++];
+
+                entry.outbound_ = true;
+                entry.length_ = static_cast<uint16_t>(frame.length());
+                entry.bytes_.clear();
+                entry.bytes_.append(frame.bytes().first(minimaltcpip::frame_trace::BYTES));
+            }
 
             return {};
         }
@@ -122,6 +136,31 @@ namespace
         void set_activity_listener(network_activity_listener &) override {}
         void clear_activity_listener() override {}
 
+        minimaltcpip::interface_counters counters() const override
+        {
+            return counters_;
+        }
+
+        //  What it sends only.
+
+        bool start_trace() override
+        {
+            traced_count_ = 0;
+            tracing_ = true;
+
+            return true;
+        }
+
+        trace_result traced_frame(uint32_t index) const override
+        {
+            if (index >= traced_count_)
+            {
+                return minstd::unexpected(minstd::simple_success_or_failure::FAILURE);
+            }
+
+            return traced_[index];
+        }
+
     private:
         static constexpr size_t SLOTS = 64;
 
@@ -131,6 +170,10 @@ namespace
         minstd::array<ethernet_frame, SLOTS> frames_;
         size_t first_ = 0;
         size_t count_ = 0;
+        minimaltcpip::interface_counters counters_ = {};
+        minstd::array<minimaltcpip::frame_trace, 4> traced_;
+        size_t traced_count_ = 0;
+        bool tracing_ = false;
     };
 
     stack_time clock_now{milliseconds(1000000)};
@@ -222,6 +265,44 @@ namespace
         minstd::string_view Text(const NetworkReply &reply) const
         {
             return minstd::string_view(reinterpret_cast<const char *>(data_->data()), reply.length);
+        }
+
+        //  The 'index'th of the reports in the data area.
+
+        template <typename Report>
+        Report ReportAt(size_t index = 0) const
+        {
+            Report report;
+
+            memcpy(&report, data_->data() + index * sizeof(report), sizeof(report));
+
+            return report;
+        }
+
+        NetworkIpv6Status Ipv6Status()
+        {
+            CHECK_EQUAL(sizeof(NetworkIpv6Status), Ask(CLIENT, {.operation = NETWORK_IPV6_STATUS, .interface = 1}).length);
+
+            return ReportAt<NetworkIpv6Status>();
+        }
+
+        uint64_t Counter(minstd::string_view name)
+        {
+            const NetworkReply reply = Ask(CLIENT, {.operation = NETWORK_COUNTERS});
+
+            for (size_t i = 0; i < reply.length / sizeof(NetworkCounter); i++)
+            {
+                const NetworkCounter counter = ReportAt<NetworkCounter>(i);
+
+                if (minstd::string_view(counter.name) == name)
+                {
+                    return counter.value;
+                }
+            }
+
+            FAIL("no such counter");
+
+            return 0;
         }
 
         //  A set with a bit for each client told, by its low bits.
@@ -327,6 +408,9 @@ namespace
     TEST_GROUP(NetworkServiceInterfaceTests)
     {};
 
+    TEST_GROUP(NetworkServiceReportTests)
+    {};
+
     TEST_GROUP(NetworkServiceConnectionTests)
     {};
 
@@ -355,6 +439,9 @@ namespace
         CHECK_EQUAL(24U, description.ipv4.prefix_length);
         MEMCMP_EQUAL(OUR_ADDRESS.bytes, description.ipv4.bytes, sizeof(description.ipv4.bytes));
         CHECK_EQUAL(0U, description.ipv6_count);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_STATIC), description.ipv4_mode);
+        CHECK_TRUE(description.frames_sent > 0);
+        CHECK_TRUE(description.bytes_sent >= description.frames_sent * 42);
 
         CHECK_EQUAL(NETWORK_NO_SUCH_INTERFACE, network->ours_.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 0}).result);
         CHECK_EQUAL(NETWORK_NO_SUCH_INTERFACE, network->ours_.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 2}).result);
@@ -370,6 +457,250 @@ namespace
         CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Ask(KERNEL, {.operation = NETWORK_CONFIGURE, .interface = 1}, 1).result);
         CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Configure(KERNEL, {.family = 5, .mode = NETWORK_OFF}).result);
         CHECK_EQUAL(NETWORK_BAD_REQUEST, host.Configure(KERNEL, {.family = NETWORK_IPV4, .mode = 3}).result);
+    }
+
+    TEST(NetworkServiceInterfaceTests, SaysWhatIsWrongWithAConfiguration)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+        NetworkConfiguration wrong = Network::Static(OUR_ADDRESS);
+
+        wrong.prefix_length = 33;
+        CHECK_EQUAL(NETWORK_BAD_PREFIX, host.Configure(KERNEL, wrong).result);
+
+        wrong = Network::Static(OUR_ADDRESS);
+        wrong.address[0] = 224;
+        CHECK_EQUAL(NETWORK_BAD_ADDRESS, host.Configure(KERNEL, wrong).result);
+
+        wrong = Network::Static(OUR_ADDRESS);
+        memset(wrong.gateway, 255, 4);
+        CHECK_EQUAL(NETWORK_BAD_GATEWAY, host.Configure(KERNEL, wrong).result);
+
+        wrong = Network::Static(OUR_ADDRESS);
+        memset(wrong.dns_server, 255, 4);
+        CHECK_EQUAL(NETWORK_BAD_DNS_SERVER, host.Configure(KERNEL, wrong).result);
+    }
+
+    TEST(NetworkServiceInterfaceTests, TheSameSecretGivesTheSameIpv6Address)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+        NetworkConfiguration wanted = {.family = NETWORK_IPV6, .mode = NETWORK_AUTOMATIC};
+        NetworkIpv6Status found[3];
+
+        for (size_t i = 0; i < 3; i++)
+        {
+            memset(wanted.identifier_secret, (i < 2) ? 0x5A : 0, sizeof(wanted.identifier_secret));
+            CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, wanted).result);
+            network->Run(milliseconds(3000));
+            found[i] = host.Ipv6Status();
+            CHECK_EQUAL(1U, found[i].address_count);
+            CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, {.family = NETWORK_IPV6, .mode = NETWORK_OFF}).result);
+        }
+
+        MEMCMP_EQUAL(found[0].addresses[0].bytes, found[1].addresses[0].bytes, 16);
+        CHECK_TRUE(memcmp(found[0].addresses[0].bytes, found[2].addresses[0].bytes, 16) != 0);
+    }
+
+    TEST(NetworkServiceInterfaceTests, AnAutomaticIpv6InterfaceMayHaveAFixedAddressToo)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+
+        CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, {.family = NETWORK_IPV6, .mode = NETWORK_AUTOMATIC, .prefix_length = 64, .address = {0xFD, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9}}).result);
+        network->Run(milliseconds(3000));
+
+        const NetworkIpv6Status status = host.Ipv6Status();
+
+        CHECK_EQUAL(2U, status.address_count);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_REACH_GLOBAL), status.reach);
+
+        const NetworkIpv6Address &fixed = status.addresses[(status.addresses[0].source == NETWORK_SOURCE_STATIC) ? 0 : 1];
+
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_SOURCE_STATIC), fixed.source);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_ADDRESS_IN_USE), fixed.state);
+        CHECK_EQUAL(0xFD, fixed.bytes[0]);
+        CHECK_EQUAL(9, fixed.bytes[15]);
+        CHECK_TRUE(fixed.valid_until == NETWORK_NEVER);
+    }
+
+    TEST(NetworkServiceReportTests, DhcpIsReportedWhileItRuns)
+    {
+        auto network = dynamic_new<Network>();
+        Host &host = network->ours_;
+        const NetworkRequest dhcp = {.operation = NETWORK_DHCP, .interface = 1};
+
+        CHECK_EQUAL(NETWORK_NOT_FOUND, host.Ask(CLIENT, dhcp).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, {.family = NETWORK_IPV4, .mode = NETWORK_AUTOMATIC}).result);
+        network->Run(milliseconds(5000));
+
+        const NetworkReply reply = host.Ask(CLIENT, dhcp);
+        const NetworkDhcp status = host.ReportAt<NetworkDhcp>();
+
+        CHECK_EQUAL(NETWORK_SUCCESS, reply.result);
+        CHECK_EQUAL(sizeof(status), reply.length);
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_DHCP_SELECTING), status.state);
+        CHECK_TRUE(status.discovers > 0);
+        CHECK_EQUAL(0U, status.leases);
+
+        (void)host.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 1});
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_AUTOMATIC), host.ReportAt<NetworkInterface>().ipv4_mode);
+
+        CHECK_EQUAL(NETWORK_SUCCESS, host.Configure(KERNEL, {.family = NETWORK_IPV4, .mode = NETWORK_OFF}).result);
+        network->Run();
+        CHECK_EQUAL(NETWORK_NOT_FOUND, host.Ask(CLIENT, dhcp).result);
+        (void)host.Ask(CLIENT, {.operation = NETWORK_INTERFACE, .interface = 1});
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_OFF), host.ReportAt<NetworkInterface>().ipv4_mode);
+    }
+
+    TEST(NetworkServiceReportTests, ALeaseIsReportedWithItsTimes)
+    {
+        minimaltcpip::dhcp_status status = {};
+
+        status.state_ = minimaltcpip::dhcp_client::client_state::BOUND;
+        status.lease_.ip_address_ = ipv4_address(10, 1, 2, 3);
+        status.lease_.prefix_length_ = 20;
+        status.lease_.gateway_ip_address_ = ipv4_address(10, 1, 0, 1);
+        status.lease_.dns_server_ip_address_ = ipv4_address(10, 1, 0, 2);
+        status.lease_.server_ = ipv4_address(10, 1, 0, 3);
+        status.lease_.lease_seconds_ = 3600;
+        status.lease_.acquired_ = stack_time(milliseconds(1000));
+        status.lease_.renew_ = stack_time(milliseconds(1801000));
+        status.lease_.rebind_ = stack_time(milliseconds(3151000));
+        status.lease_.expires_ = minimaltcpip::NO_DEADLINE;
+
+        const NetworkDhcp report = ReportOf(status);
+
+        CHECK_EQUAL(static_cast<uint32_t>(NETWORK_DHCP_BOUND), report.state);
+        CHECK_EQUAL(3, report.address[3]);
+        CHECK_EQUAL(20U, report.prefix_length);
+        CHECK_EQUAL(1, report.gateway[3]);
+        CHECK_EQUAL(2, report.dns_server[3]);
+        CHECK_EQUAL(3, report.server[3]);
+        CHECK_EQUAL(3600U, report.lease_seconds);
+        CHECK_TRUE(report.acquired == 1000);
+        CHECK_TRUE(report.renew == 1801000);
+        CHECK_TRUE(report.rebind == 3151000);
+        CHECK_TRUE(report.expires == NETWORK_NEVER);
+    }
+
+    TEST(NetworkServiceReportTests, ListsNeighboursOfBothFamilies)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkConfiguration automatic = {.family = NETWORK_IPV6, .mode = NETWORK_AUTOMATIC};
+
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Configure(KERNEL, automatic).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, network->peer_.Configure(KERNEL, automatic).result);
+        network->Run(milliseconds(3000));
+
+        NetworkAddress peer_ipv6 = {.family = NETWORK_IPV6, .port = 0, .bytes = {}};
+
+        memcpy(peer_ipv6.bytes, network->peer_.Ipv6Status().addresses[0].bytes, sizeof(peer_ipv6.bytes));
+
+        for (const NetworkAddress &address : {PEER_ADDRESS, SILENT_ADDRESS, peer_ipv6})
+        {
+            CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(CLIENT, {.operation = NETWORK_PING, .interface = 1, .address = address, .length = 8, .timeout_ms = 1000}).result);
+        }
+
+        network->Run();
+
+        const NetworkReply reply = ours.Ask(CLIENT, {.operation = NETWORK_NEIGHBOURS, .interface = 1});
+        uint32_t found = 0;
+
+        CHECK_EQUAL(NETWORK_SUCCESS, reply.result);
+
+        for (size_t i = 0; i < reply.length / sizeof(NetworkNeighbour); i++)
+        {
+            const NetworkNeighbour neighbour = ours.ReportAt<NetworkNeighbour>(i);
+
+            if (memcmp(neighbour.address.bytes, SILENT_ADDRESS.bytes, 16) == 0)
+            {
+                CHECK_EQUAL(static_cast<uint32_t>(NETWORK_NEIGHBOUR_RESOLVING), neighbour.state);
+                found |= 1;
+            }
+            else
+            {
+                CHECK_EQUAL(static_cast<uint32_t>(NETWORK_NEIGHBOUR_REACHABLE), neighbour.state);
+                CHECK_EQUAL(2, neighbour.mac[5]);
+                found |= (neighbour.address.family == NETWORK_IPV6) ? 4 : 2;
+            }
+        }
+
+        CHECK_EQUAL(7U, found);
+    }
+
+    TEST(NetworkServiceReportTests, NamesEveryCounter)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkReply reply = ours.Ask(CLIENT, {.operation = NETWORK_COUNTERS});
+
+        CHECK_EQUAL(static_cast<size_t>(network_stack::counter::COUNT) * sizeof(NetworkCounter), reply.length);
+
+        for (size_t i = 0; i < static_cast<size_t>(network_stack::counter::COUNT); i++)
+        {
+            const minstd::string_view name = network_stack::to_string(static_cast<network_stack::counter>(i));
+
+            CHECK_TRUE((name.size() > 0) && (name.size() < NETWORK_COUNTER_NAME_LENGTH));
+            CHECK_TRUE(ours.Counter(name) == ours.stack_->count(static_cast<network_stack::counter>(i)));
+        }
+    }
+
+    TEST(NetworkServiceReportTests, DescribesTracedFramesForTheKernel)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkRequest first = {.operation = NETWORK_TRACED, .interface = 1, .sequence = 0};
+
+        CHECK_EQUAL(NETWORK_NOT_PERMITTED, ours.Ask(CLIENT, {.operation = NETWORK_TRACE, .interface = 1}).result);
+        CHECK_EQUAL(NETWORK_NOT_PERMITTED, ours.Ask(CLIENT, first).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(KERNEL, {.operation = NETWORK_TRACE, .interface = 1}).result);
+        CHECK_EQUAL(NETWORK_NOT_FOUND, ours.Ask(KERNEL, first).result);
+
+        (void)ours.Ask(CLIENT, {.operation = NETWORK_PING, .address = PEER_ADDRESS, .length = 56, .timeout_ms = 1000, .sequence = 5});
+        network->Run();
+
+        const minstd::string_view expected = "out 02:00:00:00:00:01 > 02:00:00:00:00:02, 98 bytes: IPv4 10.0.0.1 > 10.0.0.2, ttl 64, length 84, ICMP type 8 code 0 id ";
+        bool found = false;
+
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            const NetworkReply reply = ours.Ask(KERNEL, {.operation = NETWORK_TRACED, .interface = 1, .sequence = i});
+
+            found |= (reply.result == NETWORK_SUCCESS) && (ours.Text(reply).substr(0, expected.size()) == expected);
+        }
+
+        CHECK_TRUE(found);
+    }
+
+    TEST(NetworkServiceReportTests, DescribesFramesThatMakeNoSense)
+    {
+        const struct
+        {
+            minstd::array<uint8_t, 24> bytes_;
+            uint16_t length_;
+            const char *expected_;
+        } cases[] = {
+            {{2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x08, 0x00, 0x15}, 60, "in  02:00:00:00:00:02 > 02:00:00:00:00:01, 60 bytes: IPv4, malformed: "},
+            {{2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x86, 0xDD, 0x15}, 60, "in  02:00:00:00:00:02 > 02:00:00:00:00:01, 60 bytes: IPv6, malformed: "},
+            {{2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x08, 0x06, 0x15}, 60, "in  02:00:00:00:00:02 > 02:00:00:00:00:01, 60 bytes: ARP, malformed: "},
+            {{2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x12, 0x34, 0x15}, 60, "in  02:00:00:00:00:02 > 02:00:00:00:00:01, 60 bytes: ethertype 0x1234"},
+            {{2, 0, 0, 0}, 4, "in  4 bytes: Ethernet, "},
+        };
+
+        for (const auto &each : cases)
+        {
+            minimaltcpip::frame_trace frame;
+
+            frame.outbound_ = false;
+            frame.length_ = each.length_;
+            frame.bytes_.append(minstd::byte_view(each.bytes_.data(), minstd::min<size_t>(each.bytes_.size(), each.length_)));
+
+            const FrameText text = DescribeFrame(frame);
+
+            STRNCMP_EQUAL(each.expected_, text.c_str(), minstd::string_view(each.expected_).size());
+        }
     }
 
     TEST(NetworkServiceInterfaceTests, TheKernelIsToldWhenAnAddressChanges)
@@ -581,6 +912,16 @@ namespace
         CHECK_EQUAL(NETWORK_TIMED_OUT, ours.State(CLIENT, silent.handle));
     }
 
+    TEST(NetworkServiceDatagramTests, APingToAHostThatDoesNotAnswerArpEndsBeforeItsTimeout)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkReply ping = ours.Ask(CLIENT, {.operation = NETWORK_PING, .address = SILENT_ADDRESS, .length = 56, .timeout_ms = 60000, .sequence = 1});
+
+        network->Run(milliseconds(10000));
+        CHECK_EQUAL(NETWORK_UNRESOLVED, ours.State(CLIENT, ping.handle));
+    }
+
     TEST(NetworkServiceDatagramTests, ALookupThatNeedsNoServerIsDoneAtOnce)
     {
         auto network = dynamic_new<Network>();
@@ -592,6 +933,7 @@ namespace
 
         CHECK_EQUAL(NETWORK_SUCCESS, state.result);
         CHECK_EQUAL(sizeof(address), state.length);
+        CHECK_EQUAL(0U, state.size);
         memcpy(&address, ours.data_->data(), sizeof(address));
         CHECK_EQUAL(127, address.bytes[0]);
 

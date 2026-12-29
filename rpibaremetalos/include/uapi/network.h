@@ -51,13 +51,21 @@
 #define NETWORK_LOOKUP                  13      /* name -> handle */
 #define NETWORK_PING                    14      /* address, length, sequence, timeout_ms -> handle */
 #define NETWORK_EVENTS                  15      /* -> a NetworkEvent for each of the client's handles that changed since it last asked */
+#define NETWORK_DHCP                    16      /* interface -> its NetworkDhcp; NETWORK_NOT_FOUND if DHCP is off */
+#define NETWORK_IPV6_STATUS             17      /* interface -> its NetworkIpv6Status */
+#define NETWORK_NEIGHBOURS              18      /* interface -> a NetworkNeighbour for each it knows, of both families */
+#define NETWORK_COUNTERS                19      /* -> a NetworkCounter for each the stack has */
+#define NETWORK_TRACE                   20      /* interface: keeps the next ARP, unicast IPv4 and IPv6 frames; for the kernel only */
+#define NETWORK_TRACED                  21      /* interface, sequence: which frame, from 0 -> its description, text without a NUL;
+                                                   NETWORK_NOT_FOUND past the last; for the kernel only */
 
 //  NETWORK_STATE is NETWORK_WOULD_BLOCK while a connection is being made, a name looked up or a ping answered.  Then:
 //
 //      connection      NETWORK_SUCCESS while it is open, NETWORK_ENDED once both ends have finished and all is acknowledged,
 //                      else why it ended; address: the peer's
-//      lookup          NETWORK_SUCCESS with one or two NetworkAddress in the data area, the one to try first in front, else why not
-//      ping            NETWORK_SUCCESS, or why not; address: who answered
+//      lookup          NETWORK_SUCCESS with one or two NetworkAddress in the data area, the one to try first in front, else why not;
+//                      size: the queries sent, 0 for an answer from the cache
+//      ping            NETWORK_SUCCESS, or why not; address: who answered; size: an ICMP error's type * 256 + its code
 //      others          NETWORK_SUCCESS
 
 #define NETWORK_FLAG_NO_DELAY           1       /* small segments are sent at once */
@@ -105,13 +113,18 @@ typedef struct NetworkRequest
 #define NETWORK_CLOSED                  -15     /* by this end */
 #define NETWORK_REFUSED                 -16
 #define NETWORK_RESET                   -17
-#define NETWORK_UNREACHABLE             -18     /* an ICMP error, or a next hop that doesn't answer */
+#define NETWORK_UNREACHABLE             -18     /* an ICMP error */
 #define NETWORK_TIMED_OUT               -19
 #define NETWORK_ADDRESS_LOST            -20     /* its local address went out of use */
 #define NETWORK_NOT_FOUND               -21     /* no such name, or no address for it */
 #define NETWORK_NO_SERVER               -22     /* no DNS server to ask */
 #define NETWORK_SERVER_FAILED           -23
 #define NETWORK_BUSY                    -24     /* the interface is giving its lease back */
+#define NETWORK_UNRESOLVED              -25     /* the next hop doesn't answer ARP or neighbour discovery */
+#define NETWORK_BAD_PREFIX              -26
+#define NETWORK_BAD_GATEWAY             -27
+#define NETWORK_BAD_DNS_SERVER          -28
+#define NETWORK_MTU_TOO_SMALL           -29     /* the link carries less than IPv6 needs */
 
 typedef struct NetworkReply
 {
@@ -146,14 +159,17 @@ typedef struct NetworkPost
 #define NETWORK_STATIC                  1
 #define NETWORK_AUTOMATIC               2       /* DHCP, or for IPv6 what routers advertise */
 
+#define NETWORK_SECRET_LENGTH           32
+
 typedef struct NetworkConfiguration
 {
     uint32_t family;
     uint32_t mode;
-    uint32_t prefix_length;             /* this and the rest for NETWORK_STATIC */
-    uint8_t address[16];
+    uint32_t prefix_length;             /* this and the next three for NETWORK_STATIC, and for NETWORK_AUTOMATIC with IPv6: */
+    uint8_t address[16];                /* in addition to what routers advertise, if not all 0 */
     uint8_t gateway[16];                /* all 0: none */
     uint8_t dns_server[16];
+    uint8_t identifier_secret[NETWORK_SECRET_LENGTH];   /* IPv6: the same one gives the same addresses; all 0: new ones each time */
 } NetworkConfiguration;
 
 #define NETWORK_INTERFACE_NAME_LENGTH   16      /* including the terminating NUL */
@@ -181,6 +197,135 @@ typedef struct NetworkInterface
     NetworkInterfaceAddress ipv4;       /* its first four bytes */
     uint8_t gateway[4];
     uint8_t dns_server[4];
+    uint32_t ipv4_mode;                 /* NETWORK_OFF once a lease has been given back */
     uint32_t ipv6_count;
     NetworkInterfaceAddress ipv6[NETWORK_INTERFACE_ADDRESSES];
+    uint64_t frames_received;           /* these since the service started */
+    uint64_t bytes_received;
+    uint64_t frames_sent;
+    uint64_t bytes_sent;
 } NetworkInterface;
+
+//  Times are milliseconds on the physical counter, CNTPCT_EL0.
+
+#define NETWORK_NEVER                   0x7FFFFFFFFFFFFFFFLL
+
+#define NETWORK_DHCP_STOPPED            0
+#define NETWORK_DHCP_SELECTING          1
+#define NETWORK_DHCP_REQUESTING         2
+#define NETWORK_DHCP_REBOOTING          3       /* asking whether the lease is still good, as the link came up */
+#define NETWORK_DHCP_CHECKING           4       /* that no other host has the address */
+#define NETWORK_DHCP_BOUND              5
+#define NETWORK_DHCP_RENEWING           6
+#define NETWORK_DHCP_REBINDING          7
+
+typedef struct NetworkDhcp
+{
+    uint32_t state;
+    uint8_t address[4];                 /* this and the rest of the lease all 0: none */
+    uint32_t prefix_length;
+    uint8_t gateway[4];
+    uint8_t dns_server[4];
+    uint8_t server[4];
+    uint32_t lease_seconds;             /* 0xFFFFFFFF: for good */
+    int64_t acquired;
+    int64_t renew;
+    int64_t rebind;
+    int64_t expires;
+    uint32_t discovers;                 /* messages, then what became of leases, since DHCP was started */
+    uint32_t requests;
+    uint32_t offers;
+    uint32_t acks;
+    uint32_t naks;
+    uint32_t ignored;
+    uint32_t leases;
+    uint32_t renewals;
+    uint32_t losses;
+    uint32_t releases;
+    uint32_t declines;
+    uint32_t defenses;
+} NetworkDhcp;
+
+//  How far an interface's IPv6 reaches.
+
+#define NETWORK_REACH_OFF               0
+#define NETWORK_REACH_CHECKING          1       /* nowhere yet */
+#define NETWORK_REACH_LINK              2
+#define NETWORK_REACH_GLOBAL            3
+#define NETWORK_REACH_CONFLICT          4       /* nowhere: other hosts have every address it tried */
+
+#define NETWORK_SOURCE_LINK_LOCAL       0
+#define NETWORK_SOURCE_STATIC           1
+#define NETWORK_SOURCE_SLAAC            2
+#define NETWORK_SOURCE_DHCPV6           3
+
+#define NETWORK_DHCPV6_STOPPED          0
+#define NETWORK_DHCPV6_IDLE             1       /* started, and asked for nothing */
+#define NETWORK_DHCPV6_SOLICITING       2
+#define NETWORK_DHCPV6_REQUESTING       3
+#define NETWORK_DHCPV6_BOUND            4
+#define NETWORK_DHCPV6_RENEWING         5
+#define NETWORK_DHCPV6_REBINDING        6
+#define NETWORK_DHCPV6_CONFIRMING       7
+#define NETWORK_DHCPV6_DECLINING        8
+#define NETWORK_DHCPV6_INFORMING        9
+#define NETWORK_DHCPV6_INFORMED         10
+
+#define NETWORK_IPV6_ROUTERS            2
+
+typedef struct NetworkIpv6Address
+{
+    uint8_t bytes[16];
+    uint32_t prefix_length;
+    uint32_t state;                     /* NETWORK_ADDRESS_* */
+    uint32_t source;
+    uint32_t deprecated;                /* in use, but not for new connections */
+    int64_t preferred_until;
+    int64_t valid_until;
+} NetworkIpv6Address;
+
+typedef struct NetworkIpv6Router
+{
+    uint8_t address[16];
+    int64_t expires;
+} NetworkIpv6Router;
+
+typedef struct NetworkIpv6Status
+{
+    uint32_t reach;
+    uint32_t managed;                   /* a router says that addresses come from DHCPv6 */
+    uint32_t other_configuration;       /* or that the rest does */
+    uint32_t dhcpv6_state;
+    uint8_t dns_server[16];             /* all 0: none */
+    uint8_t lease_address[16];          /* DHCPv6's, all 0: none */
+    int64_t lease_renew;
+    int64_t lease_rebind;
+    int64_t lease_preferred_until;
+    int64_t lease_valid_until;
+    uint32_t address_count;
+    uint32_t router_count;
+    NetworkIpv6Address addresses[NETWORK_INTERFACE_ADDRESSES];
+    NetworkIpv6Router routers[NETWORK_IPV6_ROUTERS];
+} NetworkIpv6Status;
+
+#define NETWORK_NEIGHBOUR_RESOLVING     1       /* it has no MAC yet */
+#define NETWORK_NEIGHBOUR_REACHABLE     2       /* this alone for IPv4 */
+#define NETWORK_NEIGHBOUR_STALE         3
+#define NETWORK_NEIGHBOUR_DELAY         4
+#define NETWORK_NEIGHBOUR_PROBE         5
+
+typedef struct NetworkNeighbour
+{
+    NetworkAddress address;
+    uint32_t state;
+    uint8_t mac[6];
+    uint8_t reserved[2];
+} NetworkNeighbour;
+
+#define NETWORK_COUNTER_NAME_LENGTH     32      /* including the terminating NUL */
+
+typedef struct NetworkCounter
+{
+    char name[NETWORK_COUNTER_NAME_LENGTH];
+    uint64_t value;
+} NetworkCounter;
