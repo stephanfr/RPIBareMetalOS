@@ -483,7 +483,12 @@ namespace syscall
 
     int DriverPassState(const void *state, uint64_t length)
     {
-        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length);
+        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, false);
+    }
+
+    int DriverPassMoreState(const void *state, uint64_t length)
+    {
+        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, true);
     }
 
     int DriverTakeState(void *state, uint64_t capacity, uint64_t *length)
@@ -570,6 +575,7 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelNotify, SystemCallCallers::ANY},
     {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
     {(void *)syscall::EventWait, SystemCallCallers::ANY},
+    {(void *)syscall::DriverPassMoreState, SystemCallCallers::ANY},
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

@@ -700,6 +700,10 @@ void SurrenderChannels(task::TaskImpl &task)
                            ReleaseRings(id, task.ProcessId());
                        }
 
+                       //  Now, not when it is reaped: a NIC's driver takes no new client before it hears that the old one has gone.
+
+                       channels[id].Disconnect(minstd::move(task.ConnectedChannels()[id]));
+
                        return true;
                    });
 }

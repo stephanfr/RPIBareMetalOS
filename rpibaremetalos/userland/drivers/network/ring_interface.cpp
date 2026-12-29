@@ -30,6 +30,10 @@ namespace
 
     constexpr milliseconds RESTART_TIME(1000);
 
+    //  For the driver to hear that the service this one replaces has gone.
+
+    constexpr milliseconds RESUME_TIME(1000);
+
     //  Without an event there is nothing to see.
 
     constexpr milliseconds IDLE_LOOK(3600000);
@@ -61,10 +65,40 @@ bool RingInterface::Connect(minstd::string_view channel)
     return (sc_ChannelConnect(channel.data(), &channel_, &data_size) == CHANNEL_SUCCESS) && (data_size >= PACKET_RING_DATA_SIZE);
 }
 
+void RingInterface::Resume(const LinkState &link)
+{
+    link_up_ = link.link_up_;
+    link_ups_ = link.link_ups_;
+    drivers_link_ups_ = link.drivers_link_ups_;
+    address_ = link.address_;
+    mtu_ = link.mtu_;
+    resume_by_ = clock_.now() + RESUME_TIME;
+}
+
 bool RingInterface::Look()
 {
     const bool was_up = link_up_;
     const uint32_t link_ups = link_ups_;
+
+    FollowDriver();
+
+    if (!attached_ && (clock_.now() >= resume_by_))
+    {
+        link_up_ = false;
+    }
+
+    const bool changed = (link_up_ != was_up) || (link_ups_ != link_ups);
+
+    if (changed && listener_)
+    {
+        listener_->get().activity();
+    }
+
+    return changed;
+}
+
+void RingInterface::FollowDriver()
+{
     const stack_time now = clock_.now();
     const bool due = now >= look_at_;
 
@@ -72,14 +106,14 @@ bool RingInterface::Look()
 
     if (!MapRings())
     {
-        return false;
+        return;
     }
 
     const StatusResult status = ReadStatus();
 
     if (!status)
     {
-        return false;       //  a driver is writing it, or died doing so
+        return;             //  a driver is writing it, or died doing so
     }
 
     if (attached_ && (status->token != token_))
@@ -103,16 +137,8 @@ bool RingInterface::Look()
     if (attached_ || !served)
     {
         look_at_ = now + IDLE_LOOK;     //  a driver's first receive is an event
+        resume_by_ = now;
     }
-
-    const bool changed = (link_up_ != was_up) || (link_ups_ != link_ups);
-
-    if (changed && listener_)
-    {
-        listener_->get().activity();
-    }
-
-    return changed;
 }
 
 void RingInterface::Flush()

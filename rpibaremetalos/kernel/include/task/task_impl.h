@@ -515,6 +515,11 @@ namespace task
 
         uint64_t GrowUserHeap(uint64_t size);
 
+        uint64_t MaxUserHeap() const
+        {
+            return user_heap_limit_ - USER_HEAP_BASE;
+        }
+
         //  Demand-page the page containing user_va if it is an unmapped live-heap or stack
         //      page.  The ONE entry point for both first-touch paths: the EL0 fault handler
         //      and the kernel's user_access copies.  False for a kernel task.

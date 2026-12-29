@@ -13,12 +13,15 @@
 #include "frame_text.h"
 #include "interface_report.h"
 #include "net/address_conversion.h"
+#include "network_state_layout.h"
 
 namespace
 {
     using minimaltcpip::attached_interface;
     using minimaltcpip::completion_event;
     using minimaltcpip::completion_events;
+    using minimaltcpip::control_block_id;
+    using minimaltcpip::control_block_kind;
     using minimaltcpip::ip_address;
     using minimaltcpip::ipv6_address;
     using minimaltcpip::network_stack;
@@ -29,7 +32,22 @@ namespace
     using minimaltcpip::tcp_state;
     using minimaltcpip::udp_port;
     using minimaltcpip::udp_socket;
+    using minstd::byte_region;
     using minstd::byte_view;
+
+    //  The structs of network.h, as they are.
+
+    template <typename Struct>
+    byte_view ViewOf(const Struct &value)
+    {
+        return byte_view(reinterpret_cast<const uint8_t *>(&value), sizeof(value));
+    }
+
+    template <typename Struct>
+    byte_region RegionOf(Struct &value)
+    {
+        return byte_region(reinterpret_cast<uint8_t *>(&value), sizeof(value));
+    }
 
     NetworkReply Answer(int32_t result)
     {
@@ -329,6 +347,12 @@ namespace
         return ResultOf(interface.start_ipv6(settings).result_code());
     }
 
+    bool MakesSense(const NetworkRequest &request)
+    {
+        return (request.length <= NETWORK_DATA_SIZE) && ((request.flags & ~static_cast<uint32_t>(NETWORK_FLAGS)) == 0) &&
+               (request.name_length <= NETWORK_NAME_MAX) && (request.address.port <= tcp_port::MAX_VALUE);
+    }
+
     //  How many of each kind an EL0 client may have: half, so that none can keep the others from the network.
 
     constexpr uint32_t Half(uint32_t all)
@@ -351,10 +375,198 @@ bool SocketService::AddInterface(minimaltcpip::network_interface &device)
     return true;
 }
 
+//  What the stack passes on follows its limits (kernel/config/minimaltcpip_config.h) too.
+
+static_assert((NETWORK_STATE_LAYOUT == 1) && (network_stack::STATE_LAYOUT == 1) && (minimaltcpip::network_stack_limits::SIGNATURE == 0xA8CEDFBA),
+              "the state's layout has changed: raise NETWORK_STATE_LAYOUT, then follow it here");
+
+//  Puts each owner the stack restored into the slot that had it.  One that no slot had is closed.
+
+class SocketService::RestoredOwners final : public minimaltcpip::restored_owners
+{
+public:
+    explicit RestoredOwners(SocketTable &sockets)
+        : sockets_(sockets)
+    {
+    }
+
+    void Expect(size_t slot, const control_block_id &id)
+    {
+        ids_[slot] = id;
+    }
+
+    void take(minimaltcpip::tcp_listener &&listener) override
+    {
+        Give(minstd::move(listener), &Socket::listener_);
+    }
+
+    void take(tcp_connection &&connection) override
+    {
+        Give(minstd::move(connection), &Socket::connection_);
+    }
+
+private:
+    SocketTable &sockets_;
+    minstd::array<control_block_id, MAX_HANDLES> ids_ = {};
+
+    template <typename Owner>
+    void Give(Owner &&owner, minstd::optional<Owner> Socket::*place)
+    {
+        for (size_t slot = 0; slot < MAX_HANDLES; slot++)
+        {
+            if (sockets_.RecordOf(slot).used_ && (ids_[slot] == owner.id()) && !(sockets_.ItemAt(slot).*place))
+            {
+                (sockets_.ItemAt(slot).*place).emplace(minstd::move(owner));
+                return;
+            }
+        }
+    }
+};
+
+void SocketService::Save(minimaltcpip::state_sink &sink)
+{
+    minimaltcpip::state_writer archive(sink);
+
+    archive(sockets_.Instance(), interface_count_);
+
+    for (uint32_t i = 0; i < interface_count_; i++)
+    {
+        for (const minstd::optional<NetworkConfiguration> &told : interfaces_[i]->told_)
+        {
+            archive(told.has_value());
+            archive.bytes(told ? ViewOf(*told) : byte_view());
+        }
+    }
+
+    for (size_t slot = 0; slot < MAX_HANDLES; slot++)
+    {
+        const SocketTable::SlotRecord record = sockets_.RecordOf(slot);
+        const Socket &socket = sockets_.ItemAt(slot);
+
+        archive(record.generation_, record.client_, record.used_);
+        archive.enumeration(socket.kind_, Kind::LOST);
+
+        if (IsTcp(socket.kind_))
+        {
+            const control_block_id id = socket.connection_ ? socket.connection_->id() : socket.listener_->id();
+
+            archive(id.slot_, id.generation_);
+        }
+        else if (StartsAgain(socket.kind_))
+        {
+            archive.bytes(ViewOf(socket.opened_by_));
+        }
+    }
+
+    stack_.save(sink);
+}
+
+bool SocketService::Restore(minimaltcpip::state_source &source)
+{
+    minimaltcpip::state_reader archive(source);
+    RestoredOwners owners(sockets_);
+    uint32_t instance = 0;
+
+    archive(instance);
+
+    if (!ReadHandles(archive, owners) || !stack_.restore(source, owners))
+    {
+        ForgetHandles();
+        return false;
+    }
+
+    sockets_.TakeOver(instance);
+
+    sockets_.ForEach([this](uint32_t, uint64_t, Socket &socket)
+                     {
+                         const bool there = IsTcp(socket.kind_) ? (socket.connection_ || socket.listener_)
+                                                                : (StartsAgain(socket.kind_) && (Start(socket) == NETWORK_SUCCESS));
+
+                         socket.kind_ = there ? socket.kind_ : Kind::LOST;
+                         socket.events_ = NETWORK_READABLE | NETWORK_WRITABLE | NETWORK_SETTLED;
+                     });
+
+    //  The stack doesn't pass on what its owners weren't told yet, so each client looks at all it has.
+
+    tell_everyone_ = true;
+
+    return true;
+}
+
+//  Of a slot in use, all but what the stack or Start() gives.
+
+bool SocketService::ReadHandles(minimaltcpip::state_reader &archive, RestoredOwners &owners)
+{
+    uint32_t interface_count = 0;
+
+    archive(interface_count);
+    archive.require(interface_count == interface_count_);
+
+    for (uint32_t i = 0; archive.ok() && (i < interface_count_); i++)
+    {
+        for (minstd::optional<NetworkConfiguration> &told : interfaces_[i]->told_)
+        {
+            bool was_told = false;
+
+            archive(was_told);
+
+            if (was_told)
+            {
+                archive.bytes(RegionOf(told.emplace()));
+            }
+        }
+
+        interfaces_[i]->resumed_ = {true, true};
+    }
+
+    for (size_t slot = 0; archive.ok() && (slot < MAX_HANDLES); slot++)
+    {
+        SocketTable::SlotRecord record = {};
+        Socket socket;
+
+        archive(record.generation_, record.client_, record.used_);
+        archive.enumeration(socket.kind_, Kind::LOST);
+
+        if (IsTcp(socket.kind_))
+        {
+            control_block_id id{.kind_ = (socket.kind_ == Kind::CONNECTION) ? control_block_kind::TCP_CONNECTION : control_block_kind::TCP_LISTENER};
+
+            archive(id.slot_, id.generation_);
+            owners.Expect(slot, id);
+        }
+        else if (StartsAgain(socket.kind_))
+        {
+            archive.bytes(RegionOf(socket.opened_by_));
+        }
+
+        archive.require((record.generation_ <= HANDLE_GENERATION_MAX) && (record.used_ == (socket.kind_ != Kind::NONE)) && MakesSense(socket.opened_by_));
+
+        if (archive.ok())
+        {
+            sockets_.Restore(slot, record, minstd::move(socket));
+        }
+    }
+
+    return archive.ok();
+}
+
+void SocketService::ForgetHandles()
+{
+    for (size_t slot = 0; slot < MAX_HANDLES; slot++)
+    {
+        sockets_.Restore(slot, {}, Socket());
+    }
+
+    for (uint32_t i = 0; i < interface_count_; i++)
+    {
+        interfaces_[i]->told_ = {};
+        interfaces_[i]->resumed_ = {};
+    }
+}
+
 NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request, uint64_t data_length)
 {
-    if ((data_length > data_.length()) || (request.length > data_.length()) || ((request.flags & ~static_cast<uint32_t>(NETWORK_FLAGS)) != 0) ||
-        (request.name_length > NETWORK_NAME_MAX) || (request.address.port > tcp_port::MAX_VALUE))
+    if ((data_length > data_.length()) || !MakesSense(request))
     {
         return Answer(NETWORK_BAD_REQUEST);
     }
@@ -380,11 +592,11 @@ NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request
     case NETWORK_ACCEPT:
         return Accept(client, request.handle);
     case NETWORK_OPEN_UDP:
-        return OpenUdp(client, request);
+        return Open(client, Kind::UDP, request);
     case NETWORK_LOOKUP:
-        return StartLookup(client, request);
+        return Open(client, Kind::LOOKUP, request);
     case NETWORK_PING:
-        return StartPing(client, request);
+        return Open(client, Kind::PING, request);
     case NETWORK_EVENTS:
         return ListEvents(client);
     default:
@@ -399,6 +611,11 @@ NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request
     }
 
     Socket &socket = *found;
+
+    if ((socket.kind_ == Kind::LOST) && (request.operation != NETWORK_CLOSE))
+    {
+        return Answer(NETWORK_CLOSED);
+    }
 
     switch (request.operation)
     {
@@ -456,6 +673,7 @@ uint32_t SocketService::NewEvents(Socket &socket)
         events = socket.echo_->take_events();
         break;
     case Kind::NONE:
+    case Kind::LOST:
         break;
     }
 
@@ -720,9 +938,29 @@ NetworkReply SocketService::Configure(uint32_t client, uint32_t interface, uint6
         return Answer(NETWORK_BAD_REQUEST);
     }
 
-    attached_interface &attached = interfaces_[interface - 1]->attached_;
+    Interface &found = *interfaces_[interface - 1];
+    minstd::optional<NetworkConfiguration> &told = found.told_[(wanted.family == NETWORK_IPV4) ? 0 : 1];
+    bool &resumed = found.resumed_[(wanted.family == NETWORK_IPV4) ? 0 : 1];
 
-    return Answer((wanted.family == NETWORK_IPV4) ? ConfigureIpv4(attached, wanted) : ConfigureIpv6(attached, wanted));
+    //  The kernel tells each new service what the last one knew.  Doing it again would lose the address, and the connections with it.
+
+    const bool done = resumed && told && minstd::equal_bytes(ViewOf(*told), ViewOf(wanted));
+
+    resumed = false;
+
+    if (done)
+    {
+        return Answer(NETWORK_SUCCESS);
+    }
+
+    const int32_t result = (wanted.family == NETWORK_IPV4) ? ConfigureIpv4(found.attached_, wanted) : ConfigureIpv6(found.attached_, wanted);
+
+    if (result == NETWORK_SUCCESS)
+    {
+        told = wanted;
+    }
+
+    return Answer(result);
 }
 
 NetworkReply SocketService::Connect(uint32_t client, const NetworkRequest &request)
@@ -822,40 +1060,100 @@ NetworkReply SocketService::Accept(uint32_t client, uint64_t handle)
     return reply;
 }
 
-NetworkReply SocketService::OpenUdp(uint32_t client, const NetworkRequest &request)
+NetworkReply SocketService::Open(uint32_t client, Kind kind, const NetworkRequest &request)
 {
-    using Code = network_stack::open_udp_result_code;
-
-    const GroupResult group = Group(request.interface);
-
-    if (!group)
-    {
-        return Answer(NETWORK_NO_SUCH_INTERFACE);
-    }
-
-    if (!MayOpen(client, Kind::UDP))
+    if (!MayOpen(client, kind))
     {
         return Answer(NETWORK_NO_ROOM);
     }
 
-    network_stack::open_udp_result opened = group->open_udp(udp_port(static_cast<uint16_t>(request.address.port)));
-
-    if (!opened)
-    {
-        return Answer((opened.result_code() == Code::PORT_IN_USE) ? NETWORK_PORT_IN_USE : NETWORK_NO_ROOM);
-    }
-
-    const uint16_t port = opened->port().value();
     Socket socket;
 
-    socket.kind_ = Kind::UDP;
-    socket.udp_.emplace(minstd::move(*opened));
+    socket.kind_ = kind;
+    socket.opened_by_ = request;
 
+    if (const int32_t result = Start(socket); result != NETWORK_SUCCESS)
+    {
+        return Answer(result);
+    }
+
+    const uint32_t port = socket.udp_ ? socket.opened_by_.address.port : 0;
     NetworkReply reply = Added(client, minstd::move(socket));
 
     reply.address.port = port;
 
     return reply;
+}
+
+int32_t SocketService::Start(Socket &socket)
+{
+    GroupResult group = Group(socket.opened_by_.interface);
+
+    if (!group)
+    {
+        return NETWORK_NO_SUCH_INTERFACE;
+    }
+
+    return (socket.kind_ == Kind::UDP) ? StartUdp(socket, *group) : (socket.kind_ == Kind::LOOKUP) ? StartLookup(socket, *group) : StartPing(socket, *group);
+}
+
+int32_t SocketService::StartUdp(Socket &socket, minimaltcpip::interface_group &group)
+{
+    using Code = network_stack::open_udp_result_code;
+
+    network_stack::open_udp_result opened = group.open_udp(udp_port(static_cast<uint16_t>(socket.opened_by_.address.port)));
+
+    if (!opened)
+    {
+        return (opened.result_code() == Code::PORT_IN_USE) ? NETWORK_PORT_IN_USE : NETWORK_NO_ROOM;
+    }
+
+    socket.opened_by_.address.port = opened->port().value();
+    socket.udp_.emplace(minstd::move(*opened));
+
+    return NETWORK_SUCCESS;
+}
+
+int32_t SocketService::StartLookup(Socket &socket, minimaltcpip::interface_group &group)
+{
+    network_stack::start_lookup_result started = group.start_lookup(minstd::string_view(socket.opened_by_.name, socket.opened_by_.name_length));
+
+    if (!started)
+    {
+        return NETWORK_NO_ROOM;
+    }
+
+    socket.lookup_.emplace(minstd::move(*started));
+
+    return NETWORK_SUCCESS;
+}
+
+int32_t SocketService::StartPing(Socket &socket, minimaltcpip::interface_group &group)
+{
+    const NetworkRequest &request = socket.opened_by_;
+    const minstd::optional<ip_address> host = AddressFrom(request.address);
+
+    if (!host || (request.sequence > UINT16_MAX))
+    {
+        return NETWORK_BAD_REQUEST;
+    }
+
+    if (request.length > NETWORK_PING_MAX)
+    {
+        return NETWORK_TOO_LONG;
+    }
+
+    network_stack::start_echo_result started = group.start_echo(*host, {.sequence_ = static_cast<uint16_t>(request.sequence), .payload_length_ = request.length},
+                                                                minimaltcpip::milliseconds(request.timeout_ms));
+
+    if (!started)
+    {
+        return ResultOf(started.result_code());
+    }
+
+    socket.echo_.emplace(minstd::move(*started));
+
+    return NETWORK_SUCCESS;
 }
 
 NetworkReply SocketService::Send(Socket &socket, const NetworkRequest &request, uint64_t data_length)
@@ -917,42 +1215,31 @@ NetworkReply SocketService::Receive(Socket &socket, uint32_t length)
     return socket.udp_ ? ReceiveDatagram(socket, length) : Answer(NETWORK_BAD_HANDLE);
 }
 
-//  As many pieces as fit.  What doesn't stays in the connection's buffer, where it is good until its next receive().
-
 NetworkReply SocketService::ReceiveStream(Socket &socket, uint32_t length)
 {
     NetworkReply reply = Answer(NETWORK_SUCCESS);
 
     while (reply.length < length)
     {
-        if (socket.unread_.empty())
+        const tcp_connection::receive_result received = socket.connection_->receive(length - reply.length);
+
+        if (!received)
         {
-            const tcp_connection::receive_result received = socket.connection_->receive();
-
-            if (!received)
+            if (reply.length > 0)
             {
-                if (reply.length > 0)
-                {
-                    break;
-                }
-
-                if (received.result_code() == tcp_connection_result_code::EMPTY)
-                {
-                    return Answer(NETWORK_WOULD_BLOCK);
-                }
-
-                return Answer((received.result_code() == tcp_connection_result_code::END) ? NETWORK_ENDED
-                                                                                         : ResultOf(socket.connection_->progress().ending_));
+                break;
             }
 
-            socket.unread_ = *received;
+            if (received.result_code() == tcp_connection_result_code::EMPTY)
+            {
+                return Answer(NETWORK_WOULD_BLOCK);
+            }
+
+            return Answer((received.result_code() == tcp_connection_result_code::END) ? NETWORK_ENDED
+                                                                                     : ResultOf(socket.connection_->progress().ending_));
         }
 
-        const byte_view piece = socket.unread_.first(length - reply.length);
-
-        data_.copy_in(reply.length, piece);
-        reply.length += static_cast<uint32_t>(piece.length());
-        socket.unread_ = socket.unread_.subview(piece.length());
+        reply.length += static_cast<uint32_t>(data_.copy_in(reply.length, *received));
     }
 
     reply.size = reply.length;
@@ -1031,71 +1318,6 @@ NetworkReply SocketService::State(const Socket &socket)
     }
 
     return Answer(NETWORK_SUCCESS);
-}
-
-NetworkReply SocketService::StartLookup(uint32_t client, const NetworkRequest &request)
-{
-    const GroupResult group = Group(request.interface);
-
-    if (!group)
-    {
-        return Answer(NETWORK_NO_SUCH_INTERFACE);
-    }
-
-    if (!MayOpen(client, Kind::LOOKUP))
-    {
-        return Answer(NETWORK_NO_ROOM);
-    }
-
-    network_stack::start_lookup_result started = group->start_lookup(minstd::string_view(request.name, request.name_length));
-
-    if (!started)
-    {
-        return Answer(NETWORK_NO_ROOM);
-    }
-
-    Socket socket;
-
-    socket.kind_ = Kind::LOOKUP;
-    socket.lookup_.emplace(minstd::move(*started));
-
-    return Added(client, minstd::move(socket));
-}
-
-NetworkReply SocketService::StartPing(uint32_t client, const NetworkRequest &request)
-{
-    const GroupResult group = Group(request.interface);
-    const minstd::optional<ip_address> host = AddressFrom(request.address);
-
-    if (!group || !host || (request.sequence > UINT16_MAX))
-    {
-        return Answer(group ? NETWORK_BAD_REQUEST : NETWORK_NO_SUCH_INTERFACE);
-    }
-
-    if (request.length > NETWORK_PING_MAX)
-    {
-        return Answer(NETWORK_TOO_LONG);
-    }
-
-    if (!MayOpen(client, Kind::PING))
-    {
-        return Answer(NETWORK_NO_ROOM);
-    }
-
-    network_stack::start_echo_result started = group->start_echo(*host, {.sequence_ = static_cast<uint16_t>(request.sequence), .payload_length_ = request.length},
-                                                                 minimaltcpip::milliseconds(request.timeout_ms));
-
-    if (!started)
-    {
-        return Answer(ResultOf(started.result_code()));
-    }
-
-    Socket socket;
-
-    socket.kind_ = Kind::PING;
-    socket.echo_.emplace(minstd::move(*started));
-
-    return Added(client, minstd::move(socket));
 }
 
 NetworkReply SocketService::ListEvents(uint32_t client)

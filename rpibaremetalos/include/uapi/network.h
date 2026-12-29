@@ -8,7 +8,8 @@
 //      (include/uapi): plain C, also included by the kernel.
 //
 //  A request is a NetworkRequest, the reply a NetworkReply.  What a client opens is a handle, its own until it closes it or
-//      exits.  A handle from before the service restarted gives NETWORK_STALE_HANDLE, never another's socket.
+//      exits.  A handle from before the service restarted gives NETWORK_STALE_HANDLE, never another's socket.  Replacing the
+//      service with 'driver swap' keeps handles and what they stand for, unless it is told to drop the state.
 //
 //  No request waits for the network.  Where there is nothing yet, the result is NETWORK_WOULD_BLOCK, and the client is
 //      notified (CHANNEL_EVENT_BIT, channels.h) once that may have changed.  So a client asks until NETWORK_WOULD_BLOCK, and
@@ -16,7 +17,8 @@
 //
 //      NETWORK_CONNECT -> handle; NETWORK_STATE until it isn't NETWORK_WOULD_BLOCK; NETWORK_SEND and NETWORK_RECEIVE; NETWORK_CLOSE
 //
-//  Notifications merge.  A client with several handles asks NETWORK_EVENTS which of them changed.
+//  Notifications merge.  A client with several handles asks NETWORK_EVENTS which of them changed.  After a swap it is told
+//      that all of them may have.
 //
 //  The kernel, as a client, is told by a post, a NetworkPost.
 
@@ -99,7 +101,7 @@ typedef struct NetworkRequest
 #define NETWORK_WOULD_BLOCK             -1
 #define NETWORK_BAD_REQUEST             -2
 #define NETWORK_BAD_HANDLE              -3      /* not one the client has open, or not of a kind that can do this */
-#define NETWORK_STALE_HANDLE            -4      /* from before the service restarted */
+#define NETWORK_STALE_HANDLE            -4      /* from before the service restarted, or was swapped without its state */
 #define NETWORK_NOT_PERMITTED           -5
 #define NETWORK_NO_ROOM                 -6      /* too many open, by this client or by all */
 #define NETWORK_NO_SUCH_INTERFACE       -7

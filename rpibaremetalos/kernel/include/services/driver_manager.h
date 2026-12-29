@@ -100,9 +100,17 @@ void RestartDriver(DriverId id);
 
 void RestartServer(ChannelId channel);
 
-//  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running.
+//  Asks for the swap; DriverStatus counts how it ends.  False if the driver isn't running.  A new version whose record names
+//      another state layout (state_layout_) is refused, unless the state is dropped: clients then lose what the old driver
+//      kept for them.
 
-bool SwapDriver(DriverId id);
+typedef enum class SwapState : uint32_t
+{
+    PASS_ON = 0,
+    DROP,
+} SwapState;
+
+bool SwapDriver(DriverId id, SwapState state = SwapState::PASS_ON);
 
 //  For testing: hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
 
@@ -155,7 +163,7 @@ void NotifyDriverServing();
 int TakeOverDriver(task::TaskImpl &task);
 int HandOverDriver(task::TaskImpl &task);
 
-//  'state' is an address in the caller.  TakeDriverState() gives a length of 0 when nothing was passed on.
+//  'state' is an address in the caller.  TakeDriverState() gives a length of 0 when nothing is left.
 
-int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length);
+int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length, bool append);
 int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uint64_t &length);

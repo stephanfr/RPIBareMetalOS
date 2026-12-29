@@ -120,8 +120,8 @@ int RestartHungServer(task::TaskImpl &task, uint32_t handle);
 
 //  The channel half of a driver swap (services/driver_manager.h), for every channel in 'channels', or that the task may
 //      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels, and
-//      mapping rings, will need.  Surrender, on the old one, unmaps them all.  Rebind gives them to the new one, with the same grants as the
-//      old; false if a channel wasn't the old one's or was in use.
+//      mapping rings, will need.  Surrender, on the old one, unmaps them all and ends its connections as a client.  Rebind
+//      gives them to the new one, with the same grants as the old; false if a channel wasn't the old one's or was in use.
 
 void CloseChannelAdmission(ChannelCapabilities channels, microseconds limit);
 void CloseChannelAdmissionUntilServed(ChannelCapabilities channels, microseconds limit);

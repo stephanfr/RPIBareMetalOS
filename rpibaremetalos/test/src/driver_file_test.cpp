@@ -211,6 +211,9 @@ namespace
         CheckRefused(DriverFileResultCodes::MALFORMED);
 
         record.reserved_fields_[sizeof(record.reserved_fields_) - 1] = 0;
+        record.state_layout_ = 1;
+        CHECK_TRUE(Check().has_value());
+
         record.reserved_ = 1;
         CheckRefused(DriverFileResultCodes::MALFORMED);
 

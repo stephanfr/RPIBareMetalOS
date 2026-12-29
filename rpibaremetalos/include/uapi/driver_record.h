@@ -31,7 +31,7 @@
 #define DRIVER_RECORD_MAX_SERVES    2
 #define DRIVER_RECORD_MAX_CALLS     8
 
-#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS) + 8)
+#define DRIVER_RECORD_FIELDS_SIZE   (16 + DRIVER_NAME_LENGTH * (1 + DRIVER_RECORD_MAX_DEVICES + DRIVER_RECORD_MAX_SERVES + DRIVER_RECORD_MAX_CALLS) + 8 + 4)
 
 typedef struct DriverRecord
 {
@@ -48,6 +48,11 @@ typedef struct DriverRecord
     char calls_[DRIVER_RECORD_MAX_CALLS][DRIVER_NAME_LENGTH];
 
     uint64_t max_heap_;     //  bytes, a whole number of pages
+
+    //  Of what it passes on in a swap that its clients would miss (driver_swap.h), 0 for nothing.  A driver isn't swapped for one
+    //      with another layout, unless the operator gives up its state.
+
+    uint32_t state_layout_;
 
     //  Zero, or the kernel refuses the file: a field added here means nothing to an older kernel.
 

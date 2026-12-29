@@ -351,7 +351,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 5 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'driver rollback: version 1000 exited 3 times, and version 6 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -779,14 +779,15 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it; then started it once more, restarted it after a crash and killed it to stop it.
-        # The swap test started the driver, 12 processes to replace it, one of them let down by a test flag and
-        # restarted, and one more it was stopped in the middle of: 15 starts, 1 restart, 14 kills.  On raspi3b the
+        # The swap test started the driver, 13 processes to replace it, one of them let down by a test flag and
+        # restarted, and one more it was stopped in the middle of: 16 starts, 1 restart, 15 kills.  On raspi3b the
         # hw-rng driver was swapped once too.
         # The refused files test started it from two bad files, a missing one and its own, swapped it to a bad one and
         # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
-        # The rollback test started it, swapped it and stopped it, and restarted it after 3 exits: 5 starts, 3 restarts, 2 kills.
+        # The rollback test started it, had a swap refused after the new process started, swapped it and stopped it, and
+        # restarted it after 3 exits: 6 starts, 3 restarts, 3 kills.
         # The filesystem service started at boot, and test filesystem killed it three times to restart it and swapped it
         # twice, and killed the sd-card driver once: 7 starts, 4 restarts, 6 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
@@ -799,9 +800,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 15 + 5 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 6 + 14 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 2 + 6 + 2)):
+                                        (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 6 + 2)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -1001,9 +1002,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores')
 
         # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: sockets from the kernel and
-        # from hello.bin, then the NIC's driver killed and breaking the ring protocol under it, and the service killed
-        # and swapped.  Also after the exact statistics.
-        output = send_command('test netservice', timeout=120)
+        # from hello.bin, then the NIC's driver killed and breaking the ring protocol under it, and the service killed and
+        # swapped: without its state, and with it, under the kernel's connections and a program's.  Also after the exact statistics.
+        output = send_command('test netservice', timeout=240)
         check('test netservice', output, 'PASS: network service test', 'ping the gateway: 5 of 5 replied', 'udp echo: 20 datagrams back intact',
               'udp blast:', 'tcp stream: 65536 bytes echoed, in order', 'tcp blast:', 'all acknowledged',
               'a closed port refused the connection; bad requests refused', 'lookup: peer.tnic is 10.0.2.2',
@@ -1014,7 +1015,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'ping after the NIC driver broke the ring protocol: 5 of 5 replied',
               'the NIC driver restarted 2 times, and its link went down and up, under one service',
               'the service killed: old handles are stale, and the new service works',
-              'the service swapped: old handles are stale, and the new service works',
+              'the service swapped, its state dropped: old handles are stale, and the new service works',
+              'the service swapped 3 times under a stream:', 'bytes echoed, in order, in',
+              "a listener, a UDP socket and a program's connections were kept, and so was the address",
               'the service killed: the new one was told to use DHCP, and has a lease')
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that

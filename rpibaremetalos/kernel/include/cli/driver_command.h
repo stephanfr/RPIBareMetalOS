@@ -8,7 +8,7 @@
 
 namespace cli::commands
 {
-    //  driver swap <name>: replaces a running driver with the one in its file in /drivers on the boot partition.
+    //  driver swap NAME [drop-state]: replaces a running driver with the one in its file in /drivers on the boot partition.
 
     class CLIDriverSwapCommand : public CLICommandExecutor
     {

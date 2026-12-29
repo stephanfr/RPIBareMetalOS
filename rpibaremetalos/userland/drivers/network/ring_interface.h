@@ -18,11 +18,28 @@
 //  A NIC driver's packet rings (packet_ring.h) as an interface of the stack's.
 //
 //  It attaches to the driver, and again to each that replaces it.  The program calls Look() when LookDue(), and Flush()
-//      before it waits.  Until the first Look() the link is down.
+//      before it waits.  Until the first Look() the link is down, unless it resumes another's.
 
 class RingInterface final : public minimaltcpip::network_interface
 {
 public:
+    //  What the stack was told of the link, for the interface that goes on in a swap's new service.
+
+    struct LinkState
+    {
+        bool link_up_ = false;
+        uint32_t link_ups_ = 0;
+        uint32_t drivers_link_ups_ = 0;
+        minimaltcpip::mac_address address_;
+        minstd::optional<uint32_t> mtu_;
+
+        template <typename Archive, typename Self>
+        static void transfer(Archive &archive, Self &self)
+        {
+            archive(self.link_up_, self.link_ups_, self.drivers_link_ups_, self.address_, self.mtu_);
+        }
+    };
+
     //  Received frames come from 'frames'.  'token' starts the numbers it attaches with: one that another client is unlikely
     //      to have used.
 
@@ -31,6 +48,15 @@ public:
     //  Becomes a client of the NIC's channel, a literal's name.  False if the kernel refuses it.
 
     bool Connect(minstd::string_view channel);
+
+    LinkState Link() const
+    {
+        return LinkState{.link_up_ = link_up_, .link_ups_ = link_ups_, .drivers_link_ups_ = drivers_link_ups_, .address_ = address_, .mtu_ = mtu_};
+    }
+
+    //  Before the first Look().  A link that was up stays up, unless attaching to the driver takes too long or shows otherwise.
+
+    void Resume(const LinkState &link);
 
     //  True if the link changed.
 
@@ -136,6 +162,7 @@ private:
     uint32_t token_;
     bool attached_ = false;
     minimaltcpip::stack_time look_at_;
+    minimaltcpip::stack_time resume_by_;
 
     PacketRing ring_;
     uint32_t unsignalled_ = 0;
@@ -158,6 +185,7 @@ private:
     bool MapRings();
     StatusResult ReadStatus() const;
     bool Served() const;
+    void FollowDriver();
     bool Attach();
     void Detach();
     void Take(const PacketRingStatus &status);

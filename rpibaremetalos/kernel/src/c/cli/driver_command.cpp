@@ -26,9 +26,12 @@ namespace cli::commands
 
         const char *name = parser.NextToken();
 
-        if (name == nullptr)
+        const char *option = parser.NextToken();
+
+        if ((name == nullptr) || ((option != nullptr) && (minstd::string_view(option) != "drop-state")))
         {
-            context << "Usage: driver swap NAME, where `list drivers` gives the names\n";
+            context << "Usage: driver swap NAME [drop-state], where `list drivers` gives the names.  With drop-state its clients\n"
+                       "       lose what it keeps for them, such as connections and open files.\n";
             return;
         }
 
@@ -42,7 +45,7 @@ namespace cli::commands
 
         const DriverStatus before = GetDriverStatus(*id);
 
-        if (!SwapDriver(*id))
+        if (!SwapDriver(*id, (option != nullptr) ? SwapState::DROP : SwapState::PASS_ON))
         {
             context << minstd::format(buffer, "Driver '{}' is {}: only a running one can be swapped\n", name, ToString(before.state));
             return;

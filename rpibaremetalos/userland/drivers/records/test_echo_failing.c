@@ -10,4 +10,5 @@ DRIVER_RECORD = {
     .version_ = 1000,
     .name_ = "test-echo",
     .serves_ = {CHANNEL_NAME_TEST_ECHO},
+    .state_layout_ = 2,             /* not test_echo.c's */
 };

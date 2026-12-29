@@ -8,9 +8,10 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 4,
+    .version_ = 5,
     .name_ = "filesystem",
     .serves_ = {CHANNEL_NAME_FILESYSTEM},
     .calls_ = {CHANNEL_NAME_SD_CARD},
     .max_heap_ = 0x400000,
+    .state_layout_ = 1,             /* ServiceState::LAYOUT */
 };

@@ -47,7 +47,8 @@
 //                CASE_26_STOP; payload holds CASE_26_* flags.  Its counter is the frames echoed, its public statistic the
 //                times it attached.  Reports 0x2600 + its failure count when it starts to echo, and again as case 18 does
 //      27 -> a client of the network service, over the test NIC; payload holds CASE_27_* flags.  Reports 0x2700 + its
-//                failure count as case 18 does
+//                failure count as case 18 does; with CASE_27_UNTIL_STOPPED also once connected, and then streams until the
+//                gauge is CASE_27_STOP
 
 #include <stdint.h>
 
@@ -358,7 +359,11 @@ static uint32_t GetWord(const volatile uint8_t *bytes)
     return value;
 }
 
-//  What the test-echo driver passes on at a swap: how many there have been, its failures, and a pattern up to the most the kernel takes.
+//  What the test-echo driver passes on at a swap: how many there have been, its failures, and a pattern, in as many pieces as the
+//      kernel takes.
+
+#define STATE_PIECES        4
+#define LAST_PIECE_LENGTH   100
 
 static uint8_t driver_state[DRIVER_STATE_MAX];
 
@@ -377,7 +382,39 @@ static int PassDriverState(uint32_t swaps, uint32_t failures)
         driver_state[i] = DriverStateByte(i, swaps);
     }
 
-    return sc_DriverPassState(driver_state, sizeof(driver_state));
+    int result = sc_DriverPassState(driver_state, sizeof(driver_state));
+
+    for (uint32_t piece = 1; (piece < STATE_PIECES) && (result == DRIVER_SUCCESS); piece++)
+    {
+        for (uint32_t i = 0; i < sizeof(driver_state); i++)
+        {
+            driver_state[i] = DriverStateByte(i, swaps + piece);
+        }
+
+        result = sc_DriverPassMoreState(driver_state, (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH);
+    }
+
+    return result;
+}
+
+static int TakeMorePieces(uint32_t swaps)
+{
+    int same = 1;
+
+    for (uint32_t piece = 1; piece < STATE_PIECES; piece++)
+    {
+        const uint64_t expected = (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH;
+        uint64_t length = 0;
+
+        same = same && (sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == expected);
+
+        for (uint32_t i = 0; i < expected; i++)
+        {
+            same = same && (driver_state[i] == DriverStateByte(i, swaps + piece));
+        }
+    }
+
+    return same;
 }
 
 static uint32_t TakeDriverState(uint32_t *swaps)
@@ -406,6 +443,7 @@ static uint32_t TakeDriverState(uint32_t *swaps)
         }
 
         failures += Check(same, "case 19: FAIL the passed state differs\n");
+        failures += Check(TakeMorePieces(*swaps - 1), "case 19: FAIL a further piece of state differs\n");
     }
 
     failures += Check((sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == 0), "case 19: FAIL state was given twice\n");
@@ -485,6 +523,7 @@ static void ServeEchoChannel(unsigned long flags)
         failures += Check(sc_ChannelNotify(channel, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 19: FAIL signalled itself\n");
         failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over with no swap\n");
         failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
+        failures += Check(sc_DriverPassMoreState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed more state on with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
         UserGaugeSet(&hello_gauge, CASE_19_REPORT + failures);
     }
@@ -529,6 +568,7 @@ static void ServeEchoChannel(unsigned long flags)
                 failures += Check(sc_DriverPassState((const void *)KERNEL_VA_BASE, 8) == DRIVER_BAD_ADDRESS, "case 19: FAIL state from the kernel was not refused\n");
                 failures += Check(PassDriverState(swaps + 1, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on was refused\n");
                 failures += Check(PassDriverState(swaps, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on again was refused\n");
+                failures += Check(sc_DriverPassMoreState(driver_state, 1) == DRIVER_STATE_TOO_LONG, "case 19: FAIL too many pieces of state were not refused\n");
             }
 
             failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handing over returned\n");
@@ -1257,6 +1297,8 @@ static int UseRings(unsigned long flags)
 
 #define CASE_27_REPORT          0x2700LL
 #define CASE_27_LEAVE_OPEN      0x1             /* exits with its connections open */
+#define CASE_27_UNTIL_STOPPED   0x2
+#define CASE_27_STOP            3
 
 #define NETWORK_SHARE           4               /* the connections one program may have */
 #define NETWORK_WAIT_SECONDS    10
@@ -1302,11 +1344,12 @@ static NetworkRequest RequestFor(uint32_t operation, uint64_t handle)
     return request;
 }
 
-//  64 KB out and back.
+//  64 KB out and back, or as much as goes until the gauge is CASE_27_STOP.
 
-static int StreamEchoes(uint32_t channel, uint64_t connection)
+static int StreamEchoes(uint32_t channel, uint64_t connection, int until_stopped)
 {
-    const uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+    uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+    uint64_t total = until_stopped ? UINT64_MAX : ECHO_DATA_SIZE;
     NetworkRequest request;
     NetworkReply reply;
     uint64_t sent = 0;
@@ -1317,9 +1360,9 @@ static int StreamEchoes(uint32_t channel, uint64_t connection)
         uint64_t events = 0;
         int blocked = 1;
 
-        if (sent < ECHO_DATA_SIZE)
+        if (sent < total)
         {
-            const uint64_t length = (ECHO_DATA_SIZE - sent < 10000) ? ECHO_DATA_SIZE - sent : 10000;
+            const uint64_t length = (total - sent < 10000) ? total - sent : 10000;
 
             for (uint64_t i = 0; i < length; i++)
             {
@@ -1336,7 +1379,12 @@ static int StreamEchoes(uint32_t channel, uint64_t connection)
             blocked = (reply.size == 0);
             sent += reply.size;
 
-            if (sent == ECHO_DATA_SIZE)
+            if (until_stopped && (UserStatisticGet(&hello_gauge) == CASE_27_STOP))
+            {
+                total = sent;
+            }
+
+            if (sent == total)
             {
                 request = RequestFor(NETWORK_SHUTDOWN, connection);
 
@@ -1357,7 +1405,7 @@ static int StreamEchoes(uint32_t channel, uint64_t connection)
 
         if (reply.result == NETWORK_ENDED)
         {
-            return received == ECHO_DATA_SIZE;
+            return received == total;
         }
 
         if (reply.result == NETWORK_SUCCESS)
@@ -1371,6 +1419,7 @@ static int StreamEchoes(uint32_t channel, uint64_t connection)
             }
 
             received += reply.length;
+            deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
         }
         else if (reply.result != NETWORK_WOULD_BLOCK)
         {
@@ -1431,7 +1480,13 @@ static int UseNetwork(unsigned long flags)
         return failures;
     }
 
-    failures += Check(StreamEchoes(channel, connections[0]), "case 27: FAIL the stream's echo was wrong, or stopped\n");
+    if (flags & CASE_27_UNTIL_STOPPED)
+    {
+        UserGaugeSet(&hello_gauge, CASE_27_REPORT + failures);
+        failures += Check(StreamEchoes(channel, connections[0], 1), "case 27: FAIL a stream's echo was wrong, or stopped, before the kernel stopped it\n");
+    }
+
+    failures += Check(StreamEchoes(channel, connections[opened - 1], 0), "case 27: FAIL the stream's echo was wrong, or stopped\n");
 
     request = RequestFor(NETWORK_EVENTS, 0);
     failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS) && ((reply.length % sizeof(NetworkEvent)) == 0),

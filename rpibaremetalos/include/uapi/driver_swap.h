@@ -25,7 +25,11 @@
 //      swap's, or if the old driver passed nothing on.  Only the two drivers know the layout, so it starts with a number
 //      for it.  The old one may be another version, or faulty: check everything, and be ready to start without it.
 //
-//  Passing state again replaces it, and a swap called off discards it.
+//  State longer than DRIVER_STATE_MAX goes in pieces: sc_DriverPassMoreState() adds one after those passed already, and each
+//      sc_DriverTakeState() gives the next.  Fill each but the last: a driver has 4, and one more for each DRIVER_STATE_MAX of
+//      its record's max_heap_.
+//
+//  sc_DriverPassState() replaces all that was passed, and a swap called off discards it.
 
 #define DRIVER_SUCCESS              0
 #define DRIVER_NO_SWAP              -1      /* no swap to hand over for: carry on serving */
@@ -33,6 +37,6 @@
 #define DRIVER_NO_MEMORY            -3
 #define DRIVER_INTERRUPTED          -4      /* the process is being killed, so never sees it */
 #define DRIVER_BAD_ADDRESS          -5
-#define DRIVER_STATE_TOO_LONG       -6      /* over DRIVER_STATE_MAX, or the capacity: then length says what it needs */
+#define DRIVER_STATE_TOO_LONG       -6      /* over DRIVER_STATE_MAX, too many pieces, or over the capacity: then length says what it needs */
 
 #define DRIVER_STATE_MAX            0x10000

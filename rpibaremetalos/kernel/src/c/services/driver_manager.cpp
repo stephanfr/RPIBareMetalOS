@@ -143,6 +143,10 @@ namespace
         return {.name_ = name, .most_ = {.devices_ = devices, .channels_ = {.serves_ = CapabilityFor(serves), .calls_ = calls}, .max_heap_ = max_heap}};
     }
 
+    //  What a driver may pass on: a few pieces, and its heap's worth.
+
+    constexpr uint64_t FEW_STATE_PIECES = 4;
+
     //  Room for a service to grow without a new kernel.
 
     constexpr uint64_t FILESYSTEM_MAX_HEAP = 16 * 1024 * 1024;
@@ -227,51 +231,116 @@ namespace
         ADOPTING,       //  the new one has them, and has yet to receive
     } SwapPhase;
 
-    using PassedState = minstd::heap_buffer<uint8_t>;
+    struct PassedState;
+
     using PassedStatePointer = minstd::unique_ptr<PassedState>;
 
-    //  What a driver leaves for the one that replaces it.  The drivers' own calls and the manager all use it, and nothing is
-    //      allocated, freed or copied under its lock.
+    struct PassedState
+    {
+        explicit PassedState(uint64_t length)
+            : bytes_(__os_dynamic_heap_resource, length)
+        {
+        }
+
+        minstd::heap_buffer<uint8_t> bytes_;
+        PassedStatePointer next_;
+    };
+
+    //  What a driver leaves for the one that replaces it, piece by piece.  The drivers' own calls and the manager all use it,
+    //      and nothing is allocated, freed or copied under its lock.
 
     class DriverHandover
     {
     public:
-        //  Kept only if 'allowed' still holds under the lock, so that nothing follows a Discard().
+        //  For the swap that begins.  With 'drop' what is passed on is thrown away, and the driver can't tell.
+
+        void Begin(bool drop)
+        {
+            Free(TakeAll(drop));
+        }
+
+        void Discard()
+        {
+            Begin(false);
+        }
+
+        //  A null 'piece' is none.  DRIVER_NO_SWAP unless 'allowed' still holds under the lock, so that nothing follows a Discard().
 
         template <typename Allowed>
-        bool Keep(PassedStatePointer state, Allowed allowed)
+        int Replace(PassedStatePointer piece, Allowed allowed)
         {
             PassedStatePointer replaced;
 
+            {
+                Guard guard(lock_);
+
+                if (!allowed())
+                {
+                    return DRIVER_NO_SWAP;
+                }
+
+                pieces_ = piece ? 1 : 0;
+                replaced = minstd::move(first_);
+                first_ = drop_ ? PassedStatePointer() : minstd::move(piece);
+            }
+
+            Free(minstd::move(replaced));
+
+            return DRIVER_SUCCESS;
+        }
+
+        template <typename Allowed>
+        int Append(PassedStatePointer piece, uint64_t most_pieces, Allowed allowed)
+        {
             Guard guard(lock_);
 
             if (!allowed())
             {
-                return false;
+                return DRIVER_NO_SWAP;
             }
 
-            replaced = minstd::move(state_);
-            state_ = minstd::move(state);
+            if (pieces_ >= most_pieces)
+            {
+                return DRIVER_STATE_TOO_LONG;
+            }
 
-            return true;
+            pieces_++;
+
+            if (drop_)
+            {
+                return DRIVER_SUCCESS;
+            }
+
+            minstd::reference_wrapper<PassedStatePointer> end(first_);
+
+            while (end.get())
+            {
+                end = minstd::reference_wrapper<PassedStatePointer>(end.get()->next_);
+            }
+
+            end.get() = minstd::move(piece);
+
+            return DRIVER_SUCCESS;
         }
 
-        //  Null if there is none.  One longer than 'capacity' stays.
+        //  The first piece left, null if there is none.  One longer than 'capacity' stays.
 
         PassedStatePointer Take(uint64_t capacity, uint64_t &length)
         {
             Guard guard(lock_);
 
-            length = state_ ? state_->buffer_size() : 0;
+            length = first_ ? first_->bytes_.buffer_size() : 0;
 
-            return (length <= capacity) ? minstd::move(state_) : PassedStatePointer();
-        }
+            if ((length == 0) || (length > capacity))
+            {
+                return PassedStatePointer();
+            }
 
-        void Discard()
-        {
-            uint64_t length;
+            PassedStatePointer taken = minstd::move(first_);
 
-            Take(UINT64_MAX, length);
+            first_ = minstd::move(taken->next_);
+
+            return taken;
         }
 
     private:
@@ -298,7 +367,31 @@ namespace
         };
 
         SpinLock lock_;
-        PassedStatePointer state_;
+        PassedStatePointer first_;
+        uint64_t pieces_ = 0;           //  passed, dropped ones too
+        bool drop_ = false;
+
+        PassedStatePointer TakeAll(bool drop)
+        {
+            Guard guard(lock_);
+
+            pieces_ = 0;
+            drop_ = drop;
+
+            return minstd::move(first_);
+        }
+
+        //  One by one: a chain that frees itself needs stack for every piece.
+
+        static void Free(PassedStatePointer first)
+        {
+            while (first)
+            {
+                PassedStatePointer next = minstd::move(first->next_);
+
+                first = minstd::move(next);
+            }
+        }
     };
 
     //  id_ and released_ are read or written by other tasks.
@@ -332,6 +425,7 @@ namespace
         minstd::atomic<bool> wanted_{false};
         minstd::atomic<bool> restart_requested_{false};
         minstd::atomic<bool> swap_requested_{false};
+        minstd::atomic<bool> drop_requested_{false};    //  the swap requested is to drop the driver's state
         minstd::atomic<uint32_t> state_{static_cast<uint32_t>(DriverState::STOPPED)};
         minstd::atomic<uint32_t> starts_{0};
         minstd::atomic<uint32_t> exits_{0};
@@ -359,6 +453,7 @@ namespace
         time_point<nanoseconds> swap_deadline_;     //  STAGING and QUIESCING
         time_point<nanoseconds> park_deadline_;     //  while parking_
         bool parking_ = false;
+        bool dropping_ = false;
 
         DriverHandover handover_;
 
@@ -409,6 +504,16 @@ namespace
         void NoteVersion()
         {
             version_.store(files_.Bytes().le32(DRIVER_FILE_RECORD_OFFSET + offsetof(DriverRecord, version_)));
+        }
+
+        //  A driver that names no layout passes on nothing that its clients would miss.
+
+        bool StagedFileReadsState() const
+        {
+            constexpr size_t LAYOUT = DRIVER_FILE_RECORD_OFFSET + offsetof(DriverRecord, state_layout_);
+            const uint32_t passed = files_.Bytes().le32(LAYOUT);
+
+            return (passed == 0) || (staged_file_->bytes().le32(LAYOUT) == passed);
         }
 
         DriverProcess &Other()
@@ -726,6 +831,8 @@ namespace
 
                 slot.ready_.store(0, minstd::memory_order_release);
                 slot.swap_deadline_ = now + LOAD_LIMIT;
+                slot.dropping_ = slot.drop_requested_.load(minstd::memory_order_acquire);
+                slot.handover_.Begin(slot.dropping_);
                 slot.SetPhase(SwapPhase::STAGING);
 
                 if (!Fork(id, other, now, driver.file, {}))
@@ -755,6 +862,12 @@ namespace
                     if (!slot.staged_file_)
                     {
                         FailSwap(id, "the new process's file could not be kept");
+                        break;
+                    }
+
+                    if (!slot.dropping_ && !slot.StagedFileReadsState())
+                    {
+                        FailSwap(id, "the new version can't read the running one's state");
                         break;
                     }
 
@@ -1107,13 +1220,14 @@ void RestartServer(ChannelId channel)
     }
 }
 
-bool SwapDriver(DriverId id)
+bool SwapDriver(DriverId id, SwapState state)
 {
     if ((id >= DriverId::COUNT) || (slots[static_cast<uint32_t>(id)].State() != DriverState::RUNNING))
     {
         return false;
     }
 
+    slots[static_cast<uint32_t>(id)].drop_requested_.store(state == SwapState::DROP, minstd::memory_order_release);
     slots[static_cast<uint32_t>(id)].swap_requested_.store(true, minstd::memory_order_release);
     manager_doorbell.Ring();
 
@@ -1320,7 +1434,7 @@ int HandOverDriver(task::TaskImpl &task)
     return DRIVER_INTERRUPTED;
 }
 
-int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length)
+int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length, bool append)
 {
     if (length > DRIVER_STATE_MAX)
     {
@@ -1350,20 +1464,25 @@ int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length)
 
     if (length > 0)
     {
-        passed = dynamic_new<PassedState>(__os_dynamic_heap_resource, length);
+        passed = dynamic_new<PassedState>(length);
 
-        if (!passed || (passed->buffer_size() != length))
+        if (!passed || (passed->bytes_.buffer_size() != length))
         {
             return DRIVER_NO_MEMORY;
         }
 
-        if (!task::CopyToKernelSpaceFromUserSpace(passed->data(), state, length))
+        if (!task::CopyToKernelSpaceFromUserSpace(passed->bytes_.data(), state, length))
         {
             return DRIVER_BAD_ADDRESS;
         }
     }
 
-    return slot.handover_.Keep(minstd::move(passed), quiescing) ? DRIVER_SUCCESS : DRIVER_NO_SWAP;
+    if (!append)
+    {
+        return slot.handover_.Replace(minstd::move(passed), quiescing);
+    }
+
+    return passed ? slot.handover_.Append(minstd::move(passed), FEW_STATE_PIECES + (task.MaxUserHeap() / DRIVER_STATE_MAX), quiescing) : DRIVER_SUCCESS;
 }
 
 int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uint64_t &length)
@@ -1384,5 +1503,5 @@ int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uin
         return (length == 0) ? DRIVER_SUCCESS : DRIVER_STATE_TOO_LONG;
     }
 
-    return task::CopyToUserSpaceFromKernelSpace(state, passed->data(), length) ? DRIVER_SUCCESS : DRIVER_BAD_ADDRESS;
+    return task::CopyToUserSpaceFromKernelSpace(state, passed->bytes_.data(), length) ? DRIVER_SUCCESS : DRIVER_BAD_ADDRESS;
 }

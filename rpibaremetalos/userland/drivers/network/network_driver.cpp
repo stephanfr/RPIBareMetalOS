@@ -13,6 +13,8 @@
 #include <sha2.h>
 
 #include "heaps.h"
+#include "network_state_layout.h"
+#include "passed_state.h"
 #include "ring_interface.h"
 #include "socket_service.h"
 #include "start_information.h"
@@ -49,6 +51,10 @@ namespace
     //  Not 0, which waits forever.
 
     constexpr uint64_t POLL_US = 1;
+
+    //  Before the kernel says again to hand over, or that the swap is off.
+
+    constexpr uint64_t HAND_OVER_RETRY_US = 10000;
 
     constexpr uint32_t PI_3 = 3;
 
@@ -119,6 +125,11 @@ namespace
     class EventLoop final : public minimaltcpip::stack_platform
     {
     public:
+        explicit EventLoop(uint64_t argument)
+            : argument_(argument)
+        {
+        }
+
         void Open()
         {
             uint64_t page = 0;
@@ -140,6 +151,30 @@ namespace
         minstd::byte_region Data() const
         {
             return minstd::byte_region(page_ + CHANNEL_DATA_OFFSET, NETWORK_DATA_SIZE);
+        }
+
+        //  What the service that this one replaces passed on, if there was one.  With every NIC added, before Run().
+
+        void TakeOver(SocketService &service)
+        {
+            StateTaker passed;
+
+            if (!passed.HasMore())
+            {
+                return;
+            }
+
+            if (!TakeLinks(passed) || !service.Restore(passed))
+            {
+                sc_Write("network service: what the old service passed on was not understood, so its connections are lost\n");
+            }
+
+            //  Now, or the stack's first frames would be lost.
+
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                (void)nics_[i]->get().Look();
+            }
         }
 
         [[noreturn]] void Run(network_stack &stack, SocketService &service)
@@ -202,6 +237,7 @@ namespace
         }
 
     private:
+        const uint64_t argument_;           //  names the NICs, so both services have the same ones in the same order
         uint32_t channel_ = 0;
         uint8_t *page_ = nullptr;
         minstd::optional<minstd::reference_wrapper<SocketService>> service_;
@@ -226,6 +262,56 @@ namespace
 
             length_ = sc_ChannelReceiveFrom(channel_, timeout_us, &from_);
             received_ = true;
+        }
+
+        bool TakeLinks(minimaltcpip::state_source &passed)
+        {
+            minimaltcpip::state_reader archive(passed);
+            uint32_t layout = 0;
+            uint64_t argument = 0;
+            minstd::array<RingInterface::LinkState, MAX_NICS> links;
+
+            archive(layout, argument);
+            archive.require((layout == NETWORK_STATE_LAYOUT) && (argument == argument_));
+            archive(links);
+
+            for (uint32_t i = 0; archive.ok() && (i < nic_count_); i++)
+            {
+                nics_[i]->get().Resume(links[i]);
+            }
+
+            return archive.ok();
+        }
+
+        //  Returns if the swap is called off, or the state can't be passed on: then this serves on, and the kernel calls the swap off.
+
+        void HandOver(SocketService &service)
+        {
+            StatePasser passer;
+            minimaltcpip::state_writer archive(passer);
+            minstd::array<RingInterface::LinkState, MAX_NICS> links;
+
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                links[i] = nics_[i]->get().Link();
+            }
+
+            archive(uint32_t{NETWORK_STATE_LAYOUT}, argument_, links);
+            service.Save(passer);
+
+            for (uint32_t i = 0; i < nic_count_; i++)
+            {
+                nics_[i]->get().Flush();
+            }
+
+            if (passer.Finish())
+            {
+                sc_DriverHandOver();
+            }
+            else
+            {
+                sc_Sleep(HAND_OVER_RETRY_US);
+            }
         }
 
         void PublishStatistics()
@@ -301,7 +387,7 @@ namespace
             }
             else if (length_ == CHANNEL_QUIESCE)
             {
-                sc_DriverHandOver();
+                HandOver(service);
             }
             else if (length_ != CHANNEL_TIMED_OUT)
             {
@@ -357,7 +443,7 @@ extern "C" int main(const StartInformation *start)
     const Secrets secrets(*start);
     const stack_key::parse_result key = stack_key::from_bytes(secrets.key_.view());
 
-    static EventLoop loop;
+    static EventLoop loop(start->argument_);
 
     loop.Open();
 
@@ -399,5 +485,6 @@ extern "C" int main(const StartInformation *start)
         loop.Add(nic);
     }
 
+    loop.TakeOver(service);
     loop.Run(**stack, service);
 }

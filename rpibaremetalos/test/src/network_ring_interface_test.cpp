@@ -438,4 +438,84 @@ namespace
         CHECK_TRUE(interface.Look());
         CHECK_FALSE(interface.link_up());
     }
+
+    //  The interface of the service that replaces another's in a swap.
+
+    TEST(NetworkRingInterfaceTests, ALinkThatStaysUpIsNoNewLink)
+    {
+        RingInterface successor("test-nic", clock, 100, __os_dynamic_heap_resource);
+
+        (void)interface.Look();
+        CHECK_TRUE(successor.Connect("test-nic"));
+        successor.Resume(interface.Link());
+        CHECK_TRUE(successor.link_up());
+        CHECK_TRUE(successor.address() == interface.address());
+        CHECK_EQUAL(MTU, *successor.mtu());
+
+        //  The driver hasn't heard yet that the other has gone.
+
+        nic.accepts_ = false;
+        CHECK_FALSE(successor.Look());
+        CHECK_TRUE(successor.link_up());
+        CHECK_TRUE(successor.transmit(Frame(60)).result_code() == TransmitCode::LINK_DOWN);
+
+        nic.accepts_ = true;
+        clock.now_ += RETRY;
+        CHECK_FALSE(successor.Look());
+        CHECK_EQUAL(1U, successor.link_ups());
+        CHECK_TRUE(successor.transmit(Frame(60)).has_value());
+    }
+
+    TEST(NetworkRingInterfaceTests, AResumedLinkFollowsTheDriver)
+    {
+        const struct
+        {
+            bool link_up_;
+            uint32_t link_ups_;
+            bool changed_;
+            uint32_t expected_link_ups_;
+        } cases[] = {
+            {true, 1, false, 1},
+            {true, 2, true, 2},
+            {false, 1, true, 1},
+        };
+
+        (void)interface.Look();
+
+        for (const auto &each : cases)
+        {
+            RingInterface successor("test-nic", clock, 100, __os_dynamic_heap_resource);
+
+            CHECK_TRUE(successor.Connect("test-nic"));
+            successor.Resume(interface.Link());
+            nic.status_.link_up = each.link_up_ ? 1 : 0;
+            nic.status_.link_ups = each.link_ups_;
+            nic.Show();
+            CHECK_EQUAL(each.changed_, successor.Look());
+            CHECK_EQUAL(each.link_up_, successor.link_up());
+            CHECK_EQUAL(each.expected_link_ups_, successor.link_ups());
+        }
+    }
+
+    TEST(NetworkRingInterfaceTests, AResumedLinkGoesDownWithoutADriver)
+    {
+        for (const bool served : {true, false})
+        {
+            RingInterface successor("test-nic", clock, 100, __os_dynamic_heap_resource);
+
+            nic.Start();
+            (void)interface.Look();
+            CHECK_TRUE(successor.Connect("test-nic"));
+            successor.Resume({.link_up_ = true, .link_ups_ = 1, .drivers_link_ups_ = 1, .address_ = interface.address(), .mtu_ = MTU});
+            nic.accepts_ = false;
+            nic.served_ = served;
+            CHECK_EQUAL(!served, successor.Look());
+            CHECK_EQUAL(served, successor.link_up());
+
+            clock.now_ += RESUME_TIME;
+            CHECK_EQUAL(served, successor.LookDue(0));
+            CHECK_EQUAL(served, successor.Look());
+            CHECK_FALSE(successor.link_up());
+        }
+    }
 } // namespace

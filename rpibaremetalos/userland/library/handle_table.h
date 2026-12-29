@@ -151,6 +151,11 @@ public:
         return slots_[index].item_;
     }
 
+    Item &ItemAt(size_t index)
+    {
+        return slots_[index].item_;
+    }
+
     void TakeOver(uint32_t instance)
     {
         instance_ = instance;

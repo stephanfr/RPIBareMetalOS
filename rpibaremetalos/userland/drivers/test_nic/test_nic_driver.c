@@ -151,11 +151,14 @@ typedef struct TcpSegment
 } TcpSegment;
 
 //  A connection the client opened.  'buffer' holds what an echo connection has yet to have acknowledged, from SND.UNA
-//      on; SND.NXT goes back to SND.UNA when the timer runs out, and an ACK up to 'sent_max' moves it on again.
+//      on; SND.NXT goes back to SND.UNA when the timer runs out, and an ACK up to 'sent_max' moves it on again.  It outlives the
+//      client's attachment, as a service that replaces another in a swap has its connections; 'token' is that of the last one it
+//      was heard on.
 
 typedef struct TcpPeer
 {
     TcpState state;
+    uint32_t token;
     TcpEnds ends;
     uint32_t snd_una;
     uint32_t snd_nxt;
@@ -457,11 +460,6 @@ static int32_t Attach(TestNic *nic, uint32_t client, uint32_t token)
     nic->rx_head = 0;
     nic->unnotified = 0;
     nic->generate_remaining = 0;
-
-    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
-    {
-        nic->tcp[i].state = TCP_FREE;
-    }
 
     return 0;
 }
@@ -1383,36 +1381,62 @@ static TcpPeer *FindPeer(TestNic *nic, const TcpEnds *ends)
     return 0;
 }
 
-//  A SYN to one of the services: a SYN-ACK, if a connection is free.
+//  Of a client that has gone, as far as the peer can tell.
+
+static int Abandoned(const TestNic *nic, const TcpPeer *peer)
+{
+    return peer->token != nic->server.token;
+}
+
+//  A free one if there is one, as an abandoned one may only have been idle since the service was swapped.
+
+static TcpPeer *PeerForSyn(TestNic *nic)
+{
+    TcpPeer *abandoned = 0;
+
+    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    {
+        if (nic->tcp[i].state == TCP_FREE)
+        {
+            return &nic->tcp[i];
+        }
+
+        if (Abandoned(nic, &nic->tcp[i]))
+        {
+            abandoned = &nic->tcp[i];
+        }
+    }
+
+    return abandoned;
+}
+
+//  A SYN to one of the services: a SYN-ACK, if there is a connection for it.
 
 static void TcpAccept(TestNic *nic, const TcpEnds *ends, uint32_t sequence, uint32_t window, const uint8_t *tcp, uint32_t header)
 {
-    for (uint32_t i = 0; i < TEST_NIC_TCP_CONNECTIONS; i++)
+    TcpPeer *peer = PeerForSyn(nic);
+
+    if (peer == 0)
     {
-        TcpPeer *peer = &nic->tcp[i];
-
-        if (peer->state != TCP_FREE)
-        {
-            continue;
-        }
-
-        nic->tcp_initial_sequence += 0x10000 + (uint32_t)NowUs();
-
-        peer->state = TCP_SYN_RECEIVED;
-        peer->ends = *ends;
-        peer->snd_una = nic->tcp_initial_sequence;
-        peer->snd_nxt = peer->snd_una + 1;
-        peer->sent_max = peer->snd_nxt;
-        peer->rcv_nxt = sequence + 1;
-        peer->snd_wnd = window;
-        peer->mss = MssOption(tcp, header);
-        peer->resends = 0;
-        peer->resend_at = 0;
-        peer->length = 0;
-        SendFromPeer(nic, peer, peer->snd_una, TCP_SYN | TCP_ACK, 0, 0);
-        ArmResend(peer);
         return;
     }
+
+    nic->tcp_initial_sequence += 0x10000 + (uint32_t)NowUs();
+
+    peer->state = TCP_SYN_RECEIVED;
+    peer->token = nic->server.token;
+    peer->ends = *ends;
+    peer->snd_una = nic->tcp_initial_sequence;
+    peer->snd_nxt = peer->snd_una + 1;
+    peer->sent_max = peer->snd_nxt;
+    peer->rcv_nxt = sequence + 1;
+    peer->snd_wnd = window;
+    peer->mss = MssOption(tcp, header);
+    peer->resends = 0;
+    peer->resend_at = 0;
+    peer->length = 0;
+    SendFromPeer(nic, peer, peer->snd_una, TCP_SYN | TCP_ACK, 0, 0);
+    ArmResend(peer);
 }
 
 //  RFC 9293 3.10.7.1: a segment for no connection is answered with a RST, unless it is one.
@@ -1583,6 +1607,12 @@ static void HandleTcpSegment(TestNic *nic, const IpPath *path, const uint8_t *tc
         return;
     }
 
+    if ((peer != 0) && ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) && Abandoned(nic, peer))
+    {
+        peer->state = TCP_FREE;         /* another client's, whose port this one chose too */
+        peer = 0;
+    }
+
     if (peer == 0)
     {
         const int served = ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) &&
@@ -1619,6 +1649,7 @@ static void HandleTcpSegment(TestNic *nic, const IpPath *path, const uint8_t *tc
         return;
     }
 
+    peer->token = nic->server.token;
     TcpAcknowledged(nic, peer, acknowledgment, window);
 
     if (peer->state != TCP_FREE)

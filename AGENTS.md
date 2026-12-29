@@ -227,10 +227,15 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
   listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
-- **What clients would lose in a swap is passed on:** the old driver calls `sc_DriverPassState()` before it hands over, the new
-  one `sc_DriverTakeState()` before its first receive (at most 64 KB).  The layout starts with its own number, as the two may
-  be different versions; the new one checks all of it and starts without it if it makes no sense.  The filesystem service
-  passes its open files (`service_state.h`), so handles survive a swap, though not a crash or a kill.
+- **What clients would lose in a swap is passed on:** the old driver calls `sc_DriverPassState()` before it hands over, and
+  `sc_DriverPassMoreState()` for each further piece; the new one calls `sc_DriverTakeState()` for each, before its first receive.  A
+  piece is at most 64 KB, and a driver has 4, and one more for each 64 KB of its `max_heap_`.  The new one checks all of it and
+  starts without it if it makes no sense.  The filesystem service passes its open files (`service_state.h`) and the network
+  service its sockets and the stack's state, so handles survive a swap, though not a crash or a kill.
+- **The state's layout has a number,** at the front of the state and in the record's `state_layout_`: raise both with any change to
+  it.  A swap to a file with another number is refused, as the new version couldn't read the state;
+  `driver swap NAME drop-state` (`SwapState::DROP`) replaces the driver all the same, and its clients lose what they had open.
+- **A swapped driver's own connections to other channels end as it hands over,** so a NIC's driver takes the new service at once.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, for one client: the network
   service, or a test program.  `userland/drivers/test_nic/` is the reference.  Who has the rings, and what they are told, is
   `RingServer`'s (`userland/drivers/lib/ring_server.h`): without a client, leave the rings alone.  Take the driver's own
@@ -248,7 +253,11 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   into it.  Its code calls the functions of `net/network.h`, and those alone call the service, with `AskNetwork()` and
   `AwaitNetwork()` (`net/network_client.h`).
 - **The kernel keeps each interface's settings** (`net/network.cpp`), as given to `ConfigureNetworkInterface()` and the like, and
-  tells them to every new service process.  Sockets don't outlive a service: a handle is stale after an exit or a swap.
+  tells them to every new service process.  One that took over the old one's state ignores those it already has, so
+  addresses and leases stay.  Sockets survive a swap; a handle is stale after an exit, or a swap that drops the state.
+- **What the service passes on** is its handles and links (`SocketService::Save()`, `RingInterface::Link()`), then what
+  minimaltcpip's `network_stack::save()` writes.  A change to either, or to the stack's limits, raises `NETWORK_STATE_LAYOUT`
+  (`network_state_layout.h`): a `static_assert` in `socket_service.cpp` catches a new stack layout or limit, not a new field of the service's own.
 - **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.

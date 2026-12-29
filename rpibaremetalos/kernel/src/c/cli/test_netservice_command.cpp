@@ -483,6 +483,124 @@ namespace cli::commands
             session.Gives(Close(opened.reply_.handle), NETWORK_SUCCESS, "closing a lookup");
         }
 
+        bool SwapEnded(const DriverStatus &before)
+        {
+            const DriverStatus now = GetDriverStatus(DriverId::NETWORK);
+
+            return now.swaps + now.failed_swaps != before.swaps + before.failed_swaps;
+        }
+
+        bool Swap(SwapState state)
+        {
+            const DriverStatus before = GetDriverStatus(DriverId::NETWORK);
+
+            return SwapDriver(DriverId::NETWORK, state) && Await([&]() { return SwapEnded(before); }) &&
+                   (GetDriverStatus(DriverId::NETWORK).swaps == before.swaps + 1);
+        }
+
+        //  The service swapped again and again under a stream that the peer echoes.  At the first swap both of the connection's buffers
+        //      are full.  No call may fail, and every byte comes back in order.
+
+        void CheckStreamThroughSwaps(Session &session, uint32_t swaps)
+        {
+            constexpr size_t BYTES_BETWEEN_SWAPS = 256 * 1024;
+            constexpr uint32_t FULL_POLLS = 20;
+            constexpr uint64_t LIMIT_US = 60000000;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint64_t connection = Connect(session, Ipv4(TEST_NIC_PEER_ADDRESS, TEST_NIC_TCP_ECHO_PORT));
+
+            if (connection == 0)
+            {
+                return;
+            }
+
+            const DriverStatus first = GetDriverStatus(DriverId::NETWORK);
+            const uint64_t start = NowUs();
+            DriverStatus before = first;
+            uint32_t asked = 0;
+            size_t next_swap = 0;           //  once so much has come back
+            bool all_sent = false;
+            size_t sent = 0;
+            size_t received = 0;
+            uint32_t full = 0;
+            uint64_t longest = 0;
+            bool ok = true;
+            NetworkAnswer read;
+
+            const auto ask = [&](const NetworkRequest &request, byte_view data)
+            {
+                const uint64_t asked_at = NowUs();
+                const NetworkAnswer answer = AskNetwork(request, data, byte_region(session.received));
+
+                longest = minstd::max(longest, NowUs() - asked_at);
+                ok = ok && (answer.Gave(NETWORK_WOULD_BLOCK) || answer.Gave(NETWORK_ENDED) || session.Gives(answer, NETWORK_SUCCESS, "a call as the service was swapped"));
+
+                return answer;
+            };
+
+            while (ok && !read.Gave(NETWORK_ENDED) && (NowUs() - start < LIMIT_US))
+            {
+                if (!all_sent)
+                {
+                    const NetworkAnswer queued = ask({.operation = NETWORK_SEND, .handle = connection}, byte_view(session.sent).subview(sent % NETWORK_DATA_SIZE));
+
+                    sent += queued.Gave(NETWORK_SUCCESS) ? queued.reply_.size : 0;
+                    full = (queued.Gave(NETWORK_WOULD_BLOCK) && (full < FULL_POLLS)) ? full + 1 : full;
+                }
+
+                if (full < FULL_POLLS)
+                {
+                    PhysicalTimer::Wait((full > 0) ? POLL : milliseconds(0));
+                    continue;               //  nothing is read until the peer stops reading, too
+                }
+
+                if ((asked > 0) && !SwapEnded(before))
+                {
+                    next_swap = received + BYTES_BETWEEN_SWAPS;
+                }
+                else if ((received >= next_swap) && (asked < swaps))
+                {
+                    before = GetDriverStatus(DriverId::NETWORK);
+                    asked += SwapDriver(DriverId::NETWORK) ? 1 : 0;
+                }
+                else if ((received >= next_swap) && !all_sent)
+                {
+                    all_sent = true;
+                    (void)ask({.operation = NETWORK_SHUTDOWN, .handle = connection}, {});
+                }
+
+                read = ask({.operation = NETWORK_RECEIVE, .handle = connection, .length = static_cast<uint32_t>(NETWORK_DATA_SIZE - (received % NETWORK_DATA_SIZE))}, {});
+
+                if (read.Gave(NETWORK_SUCCESS))
+                {
+                    ok = session.Check(equal_bytes(byte_view(session.received).first(read.reply_.length),
+                                                   byte_view(session.sent).subview(received % NETWORK_DATA_SIZE).first(read.reply_.length)),
+                                       "a stream's echo wasn't what was sent as the service was swapped");
+                    received += read.reply_.length;
+                }
+                else if (read.Gave(NETWORK_WOULD_BLOCK))
+                {
+                    PhysicalTimer::Wait(milliseconds(1));
+                }
+            }
+
+            const uint64_t elapsed = NowUs() - start;
+
+            session.Check(Await([&]() { return SwapEnded(before); }), "a swap did not end");
+
+            const DriverStatus after = GetDriverStatus(DriverId::NETWORK);
+
+            if (ok && session.Check(all_sent && (received == sent), "a stream's echo stopped short as the service was swapped") &&
+                session.Check((after.swaps == first.swaps + swaps) && (after.failed_swaps == first.failed_swaps), "not every swap succeeded"))
+            {
+                session.context << minstd::format(buffer, "  the service swapped {} times under a stream: {} bytes echoed, in order, in {} ms, and the longest call took {} ms\n",
+                                                  swaps, received, elapsed / 1000, longest / 1000);
+            }
+
+            session.Gives(Close(connection), NETWORK_SUCCESS, "closing a connection after swaps");
+        }
+
         //  hello.bin, as a client.  The first exits with connections open, which the others can only have once they are closed.
 
         void CheckProgram(Session &session)
@@ -755,28 +873,87 @@ namespace cli::commands
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
         }
 
+        //  What was open stays open, for the kernel and for a program.  The kernel's own calls set the address, as it tells each new
+        //      service what those said.
+
+        void CheckSwaps(Session &session)
+        {
+            constexpr uint32_t STREAM_SWAPS = 3;
+            constexpr uint32_t LISTENER_PORT = 8080;
+            constexpr uint32_t CASE = 27;
+            constexpr uint32_t UNTIL_STOPPED = 2;
+            constexpr int64_t STOP = 3;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t failures = session.failures;
+            NetworkInterface interface = {};
+
+            const minimaltcpip::network_stack::configuration configuration = {.ip_address_ = minimaltcpip::ipv4_address(TEST_NIC_LEASE_ADDRESS),
+                                                                              .prefix_length_ = PREFIX,
+                                                                              .gateway_ip_address_ = minimaltcpip::ipv4_address(TEST_NIC_PEER_ADDRESS),
+                                                                              .dns_server_ip_address_ = minimaltcpip::ipv4_address(TEST_NIC_PEER_ADDRESS)};
+
+            if (!session.Check(ConfigureNetworkInterface(TEST_NIC_INTERFACE_NAME, configuration) == NetworkResult::SUCCESS, "the address could not be set") ||
+                !session.Check(AwaitInterface(interface, [&]() { return interface.ipv4.state == NETWORK_ADDRESS_IN_USE; }), "the address never came into use"))
+            {
+                return;
+            }
+
+            const NetworkRequest listen = {.operation = NETWORK_LISTEN, .address = Ipv4(0, LISTENER_PORT)};
+            const NetworkAnswer listener = AskNetwork(listen);
+            const NetworkAnswer socket = AskNetwork({.operation = NETWORK_OPEN_UDP});
+
+            session.Gives(listener, NETWORK_SUCCESS, "a listener");
+            session.Gives(socket, NETWORK_SUCCESS, "opening a UDP socket");
+
+            CheckStreamThroughSwaps(session, STREAM_SWAPS);
+
+            session.Check(Describe(interface) && (interface.link_up == 1) && (interface.ipv4.state == NETWORK_ADDRESS_IN_USE), "a swap lost the link or the address");
+            session.Gives(AskNetwork(listen), NETWORK_PORT_IN_USE, "listening on a port that a listener has kept");
+            session.Gives(AskNetwork({.operation = NETWORK_ACCEPT, .handle = listener.reply_.handle}), NETWORK_WOULD_BLOCK, "accepting after swaps");
+            session.Gives(Close(listener.reply_.handle), NETWORK_SUCCESS, "closing the listener after swaps");
+
+            const byte_view datagram = byte_view(session.sent).first(100);
+
+            session.Gives(AskNetwork({.operation = NETWORK_SEND, .handle = socket.reply_.handle, .address = Ipv4(TEST_NIC_PEER_ADDRESS, TEST_NIC_ECHO_PORT)}, datagram),
+                          NETWORK_SUCCESS, "sending from a UDP socket after swaps");
+
+            const NetworkAnswer echo =
+                AwaitNetwork({.operation = NETWORK_RECEIVE, .handle = socket.reply_.handle, .length = NETWORK_DATA_SIZE}, TIMEOUT, {}, byte_region(session.received));
+
+            session.Check(echo.Gave(NETWORK_SUCCESS) && equal_bytes(byte_view(session.received).first(echo.reply_.length), datagram), "no echo to a UDP socket after swaps");
+            session.Gives(Close(socket.reply_.handle), NETWORK_SUCCESS, "closing the UDP socket after swaps");
+
+            //  It streams on one of its connections, while the others are idle.
+
+            const HelloProgram program(session.context, "socket client", CASE, UNTIL_STOPPED, {.calls_ = CapabilityFor(ChannelId::NETWORK)});
+
+            session.Check(program.AwaitReport() == 0, "a program could not connect after swaps");
+            session.Check(Swap(SwapState::PASS_ON) && Swap(SwapState::PASS_ON), "a swap under a program failed");
+            session.Check(program.Read("gauge") != -1, "a program ended as the service was swapped");
+            program.SetGauge(STOP);
+
+            const int64_t failed = program.Finish();
+
+            session.Check(failed == 0, minstd::format(buffer, "a program failed {} checks as the service was swapped, -1 if it didn't end", failed));
+
+            if (session.failures == failures)
+            {
+                session.context << "  a listener, a UDP socket and a program's connections were kept, and so was the address\n";
+            }
+
+            session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");
+        }
+
         bool Kill()
         {
             RestartDriver(DriverId::NETWORK);
             return true;
         }
 
-        bool SwapAndWait(DriverId driver)
+        bool SwapWithoutState()
         {
-            const DriverStatus before = GetDriverStatus(driver);
-
-            return SwapDriver(driver) &&
-                   Await([&]()
-                         {
-                             const DriverStatus now = GetDriverStatus(driver);
-                             return now.swaps + now.failed_swaps != before.swaps + before.failed_swaps;
-                         }) &&
-                   (GetDriverStatus(driver).swaps == before.swaps + 1);
-        }
-
-        bool Swap()
-        {
-            return SwapAndWait(DriverId::NETWORK);
+            return Swap(SwapState::DROP);
         }
 
         bool ServiceRuns()
@@ -839,7 +1016,8 @@ namespace cli::commands
             CheckReports(session);
             CheckDriverRestarts(session);
             CheckReplacement(session, "the service killed", Kill);
-            CheckReplacement(session, "the service swapped", Swap);
+            CheckReplacement(session, "the service swapped, its state dropped", SwapWithoutState);
+            CheckSwaps(session);
             CheckKeptSettings(session);
         }
     } // namespace netservice_test

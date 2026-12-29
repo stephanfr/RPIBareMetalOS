@@ -296,13 +296,15 @@ namespace cli::commands
             }
         }
 
-        //  The WiFi driver keeps the network joined for the next service, which the kernel tells to ask for a lease.
+        //  The WiFi driver keeps the network joined for the next service.  A swapped one passes its lease on, and the kernel tells the
+        //      successor of a killed one to ask for another.
 
         void CheckServiceReplaced(Session &session, ipv4_address peer, bool peer_answers, Replacement how)
         {
             const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
             const DriverStatus before = GetDriverStatus(DriverId::NETWORK);
             const uint32_t driver = GetDriverStatus(DriverId::WIFI).process_id;
+            const int64_t acquired = DhcpNow().acquired;
 
             if (how == Replacement::SWAP)
             {
@@ -314,7 +316,12 @@ namespace cli::commands
             }
 
             const int64_t lease_ms = AwaitCondition([&]()
-                                                    { return (GetDriverStatus(DriverId::NETWORK).process_id != before.process_id) && InterfaceUp() && Leased(DhcpNow()); },
+                                                    {
+                                                        const DriverStatus now = GetDriverStatus(DriverId::NETWORK);
+
+                                                        return (now.process_id != before.process_id) && ((how == Replacement::KILL) || (now.swaps != before.swaps)) &&
+                                                               InterfaceUp() && Leased(DhcpNow());
+                                                    },
                                                     LEASE_WAIT_MS);
 
             if (session.Check(lease_ms >= 0, "no lease under a new network service"))
@@ -323,6 +330,7 @@ namespace cli::commands
                                                   Ipv4From(DhcpNow().address).to_string(), lease_ms);
             }
 
+            session.Check((how == Replacement::KILL) || (DhcpNow().acquired == acquired), "the swapped service didn't keep its lease");
             session.Check(GetDriverStatus(DriverId::NETWORK).swaps == before.swaps + ((how == Replacement::SWAP) ? 1 : 0), "the service wasn't swapped, or was when killed");
             session.Check(GetDriverStatus(DriverId::WIFI).process_id == driver, "the WiFi driver was restarted with the service");
 

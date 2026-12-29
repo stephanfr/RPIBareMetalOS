@@ -181,3 +181,9 @@ sc_EventWait:
     mov     w8, #SYS_EVENT_WAIT_NUMBER
     svc     #0
     ret
+
+    .globl sc_DriverPassMoreState
+sc_DriverPassMoreState:
+    mov     w8, #SYS_DRIVER_PASS_MORE_STATE_NUMBER
+    svc     #0
+    ret

@@ -5918,7 +5918,8 @@ namespace cli::commands
 
         //  One swap of the test-echo driver, its new process given 'flags'.
 
-        uint32_t CheckSwap(CLISessionContext &context, unsigned long flags, bool expected, bool same_process, const char *label)
+        uint32_t CheckSwap(CLISessionContext &context, unsigned long flags, bool expected, bool same_process, const char *label,
+                           SwapState state = SwapState::PASS_ON)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
@@ -5926,7 +5927,7 @@ namespace cli::commands
 
             SetTestEchoFlags(flags);
 
-            const bool asked = SwapDriver(DriverId::TEST_ECHO);
+            const bool asked = SwapDriver(DriverId::TEST_ECHO, state);
             const bool swapped = asked && AwaitSwap(DriverId::TEST_ECHO, before);
             const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
 
@@ -6024,6 +6025,8 @@ namespace cli::commands
             failures += CheckPassedState(context, 0, "a swap that passed nothing on");
             failures += CheckSwap(context, 0, true, false, "a swap after that");
             failures += CheckPassedState(context, 1, "a swap after that");
+            failures += CheckSwap(context, 0, true, false, "a swap that drops the state", SwapState::DROP);
+            failures += CheckPassedState(context, 0, "a swap that dropped the state");
 
             const uint32_t called_off_ms = stream.TakeLongest();
             const DriverStatus before_death = GetDriverStatus(DriverId::TEST_ECHO);
@@ -6165,8 +6168,8 @@ namespace cli::commands
             return failures;
         }
 
-        //  The test-echo driver swapped for a version that takes over and then keeps exiting: after its third exit the old one
-        //      is back, from memory.
+        //  The test-echo driver swapped for a version that names another state layout, so only a swap that drops the state takes it.
+        //      It takes over and then keeps exiting: after its third exit the old one is back, from memory.
 
         uint32_t CheckRollback(CLISessionContext &context)
         {
@@ -6176,11 +6179,14 @@ namespace cli::commands
             StartDriver(DriverId::TEST_ECHO);
             failures += CheckEcho(context, 16);
 
+            SetTestEchoFile(TestEchoFile::FAILING);
+            failures += CheckSwap(context, 0, false, true, "a swap to a version that can't read the state");
+
             const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
 
             SetTestEchoFile(TestEchoFile::FAILING);
 
-            const bool swapped = SwapDriver(DriverId::TEST_ECHO) && AwaitSwap(DriverId::TEST_ECHO, before);
+            const bool swapped = SwapDriver(DriverId::TEST_ECHO, SwapState::DROP) && AwaitSwap(DriverId::TEST_ECHO, before);
             const DriverStatus failing = GetDriverStatus(DriverId::TEST_ECHO);
 
             for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetDriverStatus(DriverId::TEST_ECHO).rollbacks == before.rollbacks); poll++)

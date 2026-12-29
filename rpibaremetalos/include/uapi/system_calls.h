@@ -40,8 +40,9 @@
 #define SYS_CHANNEL_NOTIFY_NUMBER   26
 #define SYS_CHANNEL_MAP_RINGS_NUMBER 27
 #define SYS_EVENT_WAIT_NUMBER       28
+#define SYS_DRIVER_PASS_MORE_STATE_NUMBER 29
 
-#define NUMBER_OF_SYSTEM_CALLS 29
+#define NUMBER_OF_SYSTEM_CALLS 30
 
 #define SYS_NOT_PERMITTED           -1
 
@@ -110,6 +111,7 @@ extern "C"
     int sc_DriverTakeOver(void);
     int sc_DriverHandOver(void);
     int sc_DriverPassState(const void *state, uint64_t length);
+    int sc_DriverPassMoreState(const void *state, uint64_t length);
     int sc_DriverTakeState(void *state, uint64_t capacity, uint64_t *length);
 
 #ifdef __cplusplus

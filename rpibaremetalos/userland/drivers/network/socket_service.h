@@ -34,6 +34,7 @@ private:
         UDP,
         LOOKUP,
         PING,
+        LOST,           //  the service this one replaced had it, and it could not be opened again
     };
 
     //  The one 'kind_' names is there.
@@ -42,7 +43,7 @@ private:
     {
         Kind kind_ = Kind::NONE;
         uint32_t events_ = 0;           //  that the client hasn't been told of by NETWORK_EVENTS
-        minstd::byte_view unread_;      //  of a connection: received, in its own buffer, and more than the client had room for
+        NetworkRequest opened_by_ = {}; //  a UDP socket, lookup or ping; the port is the socket's own
 
         minstd::optional<minimaltcpip::tcp_connection> connection_;
         minstd::optional<minimaltcpip::tcp_listener> listener_;
@@ -55,7 +56,11 @@ private:
     {
         minstd::reference_wrapper<minimaltcpip::network_interface> device_;
         minimaltcpip::attached_interface attached_;
+        minstd::array<minstd::optional<NetworkConfiguration>, 2> told_ = {};    //  the last for IPv4 and for IPv6
+        minstd::array<bool, 2> resumed_ = {};                                   //  as the service this one replaced was told it
     };
+
+    class RestoredOwners;
 
     using SocketTable = HandleTable<Socket, MAX_HANDLES, MAX_HANDLES_PER_CLIENT>;
     using GroupResult = minstd::value_result<minstd::simple_success_or_failure, minimaltcpip::interface_group>;
@@ -75,6 +80,16 @@ public:
     //  'data_length' bytes came with the request.
 
     NetworkReply Serve(uint32_t client, const NetworkRequest &request, uint64_t data_length);
+
+    //  For the service that replaces this one in a swap: its clients' handles, then the stack.  TCP goes on as it was.  UDP sockets
+    //      lose what they hold, and lookups and pings start again.  The stack must then do nothing more, unless the swap is called off.
+
+    void Save(minimaltcpip::state_sink &sink);
+
+    //  Before the first Serve(), with the same interfaces added, their links resumed.  What was read isn't trusted: unless it makes
+    //      sense this is false, and the service as new.
+
+    bool Restore(minimaltcpip::state_source &source);
 
     void ClientExited(uint32_t client)
     {
@@ -111,6 +126,12 @@ public:
             notify(client);
         };
 
+        if (tell_everyone_)
+        {
+            tell_everyone_ = false;
+            sockets_.ForEach([&](uint32_t client, uint64_t, Socket &) { tell(client); });
+        }
+
         if (completions != seen_completions_)
         {
             seen_completions_ = completions;
@@ -145,12 +166,25 @@ private:
 
     SocketTable sockets_;
     uint32_t seen_completions_ = 0;
+    bool tell_everyone_ = false;
+
+    static bool IsTcp(Kind kind)
+    {
+        return (kind == Kind::CONNECTION) || (kind == Kind::LISTENER);
+    }
+
+    static bool StartsAgain(Kind kind)
+    {
+        return (kind == Kind::UDP) || (kind == Kind::LOOKUP) || (kind == Kind::PING);
+    }
 
     static uint32_t NewEvents(Socket &socket);
     void CollectInterfaceEvents();
 
     GroupResult Group(uint32_t interface);
     bool MayOpen(uint32_t client, Kind kind);
+    bool ReadHandles(minimaltcpip::state_reader &archive, RestoredOwners &owners);
+    void ForgetHandles();
     NetworkReply Added(uint32_t client, Socket &&socket);
 
     //  A report, after those already in the reply's data; one with no room left for all of it is left out.
@@ -172,13 +206,15 @@ private:
     NetworkReply Connect(uint32_t client, const NetworkRequest &request);
     NetworkReply Listen(uint32_t client, const NetworkRequest &request);
     NetworkReply Accept(uint32_t client, uint64_t handle);
-    NetworkReply OpenUdp(uint32_t client, const NetworkRequest &request);
+    NetworkReply Open(uint32_t client, Kind kind, const NetworkRequest &request);
+    int32_t Start(Socket &socket);
+    int32_t StartUdp(Socket &socket, minimaltcpip::interface_group &group);
+    int32_t StartLookup(Socket &socket, minimaltcpip::interface_group &group);
+    int32_t StartPing(Socket &socket, minimaltcpip::interface_group &group);
     NetworkReply Send(Socket &socket, const NetworkRequest &request, uint64_t data_length);
     NetworkReply Receive(Socket &socket, uint32_t length);
     NetworkReply ReceiveStream(Socket &socket, uint32_t length);
     NetworkReply ReceiveDatagram(Socket &socket, uint32_t length);
     NetworkReply State(const Socket &socket);
-    NetworkReply StartLookup(uint32_t client, const NetworkRequest &request);
-    NetworkReply StartPing(uint32_t client, const NetworkRequest &request);
     NetworkReply ListEvents(uint32_t client);
 };
