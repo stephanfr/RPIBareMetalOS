@@ -58,7 +58,7 @@ namespace task
 
         virtual void Posted(const uint8_t *message, size_t length) = 0;
 
-        //  The driver's process is gone and the channel unserved, on the reaper; or, on the driver manager, it has handed
+        //  The driver's process is gone and the channel unserved, on the reaper; or, on the program manager, it has handed
         //      over and its device is about to be reset.
 
         virtual void Released() {}

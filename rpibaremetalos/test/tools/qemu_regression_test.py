@@ -341,7 +341,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # test drivers -- a service process opens the test timer, has its interrupts forwarded, and gives it back on
         # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Other processes call that
         # channel, and one is killed in a call.  Second owners and
-        # processes without the capability are refused.  Then the driver manager runs the test-echo driver,
+        # processes without the capability are refused.  Then the program manager runs the test-echo driver,
         # restarts it after two crashes and a kill when it hangs, and kills it to stop it, then starts, crashes and
         # stops it again.  Starts and a swap from files the kernel must refuse, and a start from a missing one, come next.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
@@ -355,7 +355,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'driver manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 7 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 8 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK',
@@ -369,13 +369,23 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 if machine == 'raspi3b'
                 else ['hw-rng: no hardware RNG', 'usb: no USB controller here']))
 
-        # driver swap -- the SD card's driver again, from its file on the card it serves, and a name that isn't a driver's.
+        # driver swap -- the SD card's driver again, from its file on the card it serves; then names that are no driver's or
+        # service's, or belong to the other kind.
         output = send_command('driver swap sd-card', timeout=30)
-        check('driver swap', output, "Driver 'sd-card' swapped: version 6")
+        check('driver swap', output, "Driver 'sd-card' swapped: version 7")
         output = send_command('driver swap nothing')
         check('driver swap', output, "There is no driver 'nothing'")
-        output = send_command('list drivers')
-        check('list drivers', output, 'Rollbacks', 'sd-card')
+        output = send_command('driver swap network')
+        check('driver swap', output, "'network' is a service: use `service swap network`")
+        output = send_command('service swap wifi')
+        check('service swap', output, "'wifi' is a driver: use `driver swap wifi`")
+        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+
+        if listed == {'drivers': ['test-echo', 'hw-rng', 'console', 'sd-card', 'test-nic', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
+            print('\nPASS [list drivers, list services]')
+        else:
+            print(f'\nFAIL [list drivers, list services]: {listed}')
+            failures += 1
 
         # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
         # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
@@ -794,7 +804,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         else:
             print(f'\nPASS [list statistics]: tasks.user_faults is {expected_user_faults}')
 
-        # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
+        # The program manager started the test-echo driver once and restarted it after two crashes and a kill, and
         # killed it again to stop it; then started it once more, restarted it after a crash and killed it to stop it.
         # The swap test started the driver, 13 processes to replace it, one of them let down by a test flag and
         # restarted, and one more it was stopped in the middle of: 16 starts, 1 restart, 15 kills.  On raspi3b the
@@ -818,8 +828,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
-                                        (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
+        for stat_id, name, expected in ((48, 'programs.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
+                                        (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
                                         (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
@@ -1036,7 +1046,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'a listener and a UDP socket were kept, and so was the address')
 
         # The command line swapped by its own command.  `test cli` follows at once, before that swap may have been counted.
-        check('driver swap cli', send_command('driver swap cli', timeout=30), 'A new command line takes over', 'Command Line Interface')
+        check('service swap cli', send_command('service swap cli', timeout=30), 'A new command line takes over', 'Command Line Interface')
 
         # test cli -- the command line killed and swapped under a kernel command.  What is typed meanwhile waits for the new one,
         # which prompts only once the command has ended.  Also after the exact statistics.
@@ -1052,9 +1062,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         child.expect(PROMPT, timeout=TIMEOUT)
         check('test cli, typed ahead', child.before, 'list filesystems', 'Filesystem:')
 
-        # `driver swap` of what the command line's commands need
-        check('driver swap filesystem', send_command('driver swap filesystem', timeout=30), "Driver 'filesystem' swapped: version")
-        check('list directory after the swaps', send_command('list directory drivers'), 'Directory Listing for /drivers', 'cli.drv'.upper())
+        # `service swap` of what the command line's commands need
+        check('service swap filesystem', send_command('service swap filesystem', timeout=30), "Service 'filesystem' swapped: version")
+        check('list directory after the swaps', send_command('list directory services'), 'Directory Listing for /services', 'cli.svc'.upper())
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
@@ -1117,7 +1127,7 @@ def core_addresses(monitor: str) -> list:
 
 
 def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
-    """Where the hypervisor and then each driver lie in a boot bundle: (offset, signed length)."""
+    """Where the hypervisor and then each driver and service lie in a boot bundle: (offset, signed length)."""
     files = []
     offset, header = 0, 0x40
 
@@ -1129,8 +1139,8 @@ def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
     return files
 
 
-def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
-    """The kernel stops, and says why, if a driver in the boot bundle is missing or altered."""
+def bundle_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
+    """The kernel stops, and says why, if a driver or service in the boot bundle is missing or altered."""
     import tempfile
 
     with open(bundle, 'rb') as image:
@@ -1154,7 +1164,7 @@ def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
 
     failures = 0
 
-    for label, image, driver, reason in cases:
+    for label, image, program, reason in cases:
         with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
             path = os.path.join(directory, 'boot_bundle.bin')
 
@@ -1170,7 +1180,7 @@ def driver_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
                 encoding='utf-8', timeout=TIMEOUT)
 
             try:
-                stopped = child.expect([f"The system can't run without the '{driver}' driver", PROMPT, pexpect.EOF, pexpect.TIMEOUT])
+                stopped = child.expect([f"The system can't run without the '{program}' (?:driver|service): check", PROMPT, pexpect.EOF, pexpect.TIMEOUT])
                 output = child.before
                 went_on = child.expect([PROMPT, pexpect.EOF, pexpect.TIMEOUT], timeout=3) == 0 if stopped == 0 else True
             finally:
@@ -1263,7 +1273,7 @@ def main() -> int:
         return 1
 
     print(f'\n=== {args.machine}: drivers the kernel must stop without ===')
-    if driver_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory) != 0:
+    if bundle_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory) != 0:
         return 1
 
     print(f'\n=== {args.machine} Pass 1: default alignment ===')

@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 5,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 6,
     .name_ = "usb",
     .devices_ = {DEVICE_NAME_USB},
     .serves_ = {CHANNEL_NAME_USB},

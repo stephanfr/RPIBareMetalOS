@@ -30,7 +30,7 @@ namespace cli::commands
         using minstd::chrono::milliseconds;
 
         constexpr milliseconds POLL(10);
-        constexpr milliseconds SWAP_LIMIT(36000); //  the driver manager gives a new process 30 s to load
+        constexpr milliseconds SWAP_LIMIT(36000); //  the program manager gives a new process 30 s to load
         constexpr milliseconds CALL_TIMEOUT(2000);
         constexpr uint32_t SERVED_CALLS = 200;
 

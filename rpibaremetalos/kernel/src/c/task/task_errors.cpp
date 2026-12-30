@@ -44,7 +44,7 @@ namespace task
             return "Unable to map user binary into the task address space";
 
         case TaskResultCodes::PROGRAM_REFUSED:
-            return "The driver's file was refused";
+            return "The program's file was refused";
 
         default:
             return "Missing message";

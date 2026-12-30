@@ -13,7 +13,7 @@
 
 bool UsbPresent();
 
-//  Before each start of the USB driver, on the driver manager's task: clears the DMA window, power-cycles the
+//  Before each start of the USB driver, on the program manager's task: clears the DMA window, power-cycles the
 //      controller through the firmware, and declares the window again.  Logs an error if any step fails.
 
 void CycleUsbPower();

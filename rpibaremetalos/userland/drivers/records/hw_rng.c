@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 2,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 3,
     .name_ = "hw-rng",
     .devices_ = {DEVICE_NAME_BCM2835_RNG, DEVICE_NAME_IPROC_RNG200},
     .serves_ = {CHANNEL_NAME_HW_RNG},

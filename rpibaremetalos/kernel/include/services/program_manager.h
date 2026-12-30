@@ -21,12 +21,12 @@
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
 //  The console's and SD card's drivers, the filesystem service and the command line start from the boot bundle
-//      (services/boot_bundle.h), and the system halts if one is missing or refused.  The others start from files in
-//      /drivers on the boot partition, and one that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
+//      (services/boot_bundle.h), and the system halts if one is missing or refused.  The others start from their files on
+//      the boot partition, a driver's in /drivers and a service's in /services, and one that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
 //
-//  A swap reads the file in /drivers, for the bundle's programs too.  Restarts are then from that one until the program is
+//  A swap reads the file on the boot partition, for the bundle's programs too.  Restarts are then from that one until the program is
 //      stopped, or for the bundle's until the system is.  If it differs from the old one and exits three times within 30 s
-//      of each start, or fails to take over, the program goes back to the old one.  The file in /drivers stays as it is, so a
+//      of each start, or fails to take over, the program goes back to the old one.  The file on the partition stays as it is, so a
 //      start from there, at the next boot for one, runs the new one again.
 
 #include <stdint.h>
@@ -34,6 +34,7 @@
 #include <optional>
 #include <string_view>
 
+#include "services/program_file.h"
 #include "task/channel_registry.h"
 
 namespace task
@@ -68,6 +69,7 @@ typedef enum class ProgramState : uint32_t
 struct ProgramStatus
 {
     const char *name;
+    ProgramKind kind;
     ProgramState state;
     uint32_t process_id;            //  0 unless RUNNING
     uint32_t starts;

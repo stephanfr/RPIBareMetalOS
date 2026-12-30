@@ -67,6 +67,7 @@ namespace
         void setup() override
         {
             record.magic_ = PROGRAM_RECORD_MAGIC;
+            record.kind_ = PROGRAM_KIND_DRIVER;
             record.version_ = 1;
             record.abi_version_ = USER_ABI_VERSION;
             Set(record.name_, "net");
@@ -115,13 +116,19 @@ namespace
         CheckOpen(ProgramFileResultCodes::SUCCESS);
     }
 
-    TEST(ProgramFileTests, AGenuineFileIsRefusedForAnotherDriver)
+    TEST(ProgramFileTests, AGenuineFileIsRefusedForAnotherProgram)
     {
         expected.name_ = "console";
         CheckOpen(ProgramFileResultCodes::WRONG_PROGRAM);
 
         expected.name_ = "sd-car";
         CheckOpen(ProgramFileResultCodes::WRONG_PROGRAM);
+    }
+
+    TEST(ProgramFileTests, AGenuineDriversFileIsRefusedForAService)
+    {
+        expected.kind_ = ProgramKind::SERVICE;
+        CheckOpen(ProgramFileResultCodes::WRONG_KIND);
     }
 
     TEST(ProgramFileTests, AnUntrustedKeyAnOldVersionAndACutFileAreRefused)
@@ -132,6 +139,26 @@ namespace
 
         expected.minimum_version_ = OpenProgramFile(byte_view(file), expected, KEYS)->version_ + 1;
         CheckOpen(ProgramFileResultCodes::TOO_OLD);
+    }
+
+    TEST(ProgramRecordTests, ADriversFileIsRefusedForAServiceAndTheReverse)
+    {
+        for (const uint32_t kind : {PROGRAM_KIND_DRIVER, PROGRAM_KIND_SERVICE})
+        {
+            record.kind_ = kind;
+
+            for (const ProgramKind wanted : {ProgramKind::DRIVER, ProgramKind::SERVICE})
+            {
+                expected.kind_ = wanted;
+                CheckCode((static_cast<uint32_t>(wanted) == kind) ? ProgramFileResultCodes::SUCCESS : ProgramFileResultCodes::WRONG_KIND, CodeOf(Check()));
+            }
+        }
+
+        for (const uint32_t kind : {0, PROGRAM_KIND_SERVICE + 1})
+        {
+            record.kind_ = kind;
+            CheckRefused(ProgramFileResultCodes::WRONG_KIND);
+        }
     }
 
     TEST(ProgramRecordTests, NamesBecomeCapabilitiesInAnyPosition)
@@ -149,7 +176,7 @@ namespace
         CHECK_EQUAL(CapabilityFor(ChannelId::WIFI), grants->channels_.calls_);
     }
 
-    TEST(ProgramRecordTests, AGrantBeyondTheDriversMostIsRefused)
+    TEST(ProgramRecordTests, AGrantBeyondTheProgramsMostIsRefused)
     {
         Set(record.devices_[0], DEVICE_NAME_SD_CARD);
         CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
@@ -163,7 +190,7 @@ namespace
         CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
     }
 
-    TEST(ProgramRecordTests, AHeapUpToTheDriversMostInWholePagesIsGranted)
+    TEST(ProgramRecordTests, AHeapUpToTheProgramsMostInWholePagesIsGranted)
     {
         CHECK_EQUAL(0u, Check()->max_heap_);
 
@@ -183,7 +210,7 @@ namespace
         CheckRefused(ProgramFileResultCodes::MALFORMED);
     }
 
-    TEST(ProgramRecordTests, OnlyTheDriversOwnSystemRightsAreGranted)
+    TEST(ProgramRecordTests, OnlyTheProgramsOwnSystemRightsAreGranted)
     {
         CHECK_EQUAL(0u, Check()->system_);
 
@@ -233,10 +260,6 @@ namespace
         record.state_layout_ = 1;
         CHECK_TRUE(Check().has_value());
 
-        record.reserved_ = 1;
-        CheckRefused(ProgramFileResultCodes::MALFORMED);
-
-        record.reserved_ = 0;
         record.magic_ = 0;
         CheckRefused(ProgramFileResultCodes::MALFORMED);
     }

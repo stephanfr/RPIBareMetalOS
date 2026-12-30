@@ -11,6 +11,6 @@
 void PrepareSDCardPins();
 
 //  The driver's argument: its controller family and that controller's base clock, which only the kernel can ask the
-//      firmware for.  For the driver manager, at each start.
+//      firmware for.  For the program manager, at each start.
 
 unsigned long SDCardDriverArgument();

@@ -881,7 +881,7 @@ namespace
         return SwapAndWait("network", true);
     }
 
-    //  A network.drv of another build may describe an interface in another layout, or not have it at all.
+    //  A network.svc of another build may describe an interface in another layout, or not have it at all.
 
     bool CheckBuild(ServiceRun &run)
     {
@@ -893,7 +893,7 @@ namespace
         const NetworkAnswer answer = AskNetwork({.operation = NETWORK_INTERFACE, .interface = 1}, {}, run.Receive());
 
         return run.Gives(answer, NETWORK_SUCCESS, "describing an interface") &&
-               run.Check(answer.reply_.length == sizeof(NetworkInterface), "the command line and network.drv are of different builds: copy both from the same one");
+               run.Check(answer.reply_.length == sizeof(NetworkInterface), "the command line and network.svc are of different builds: copy both from the same one");
     }
 
     void CheckService(ServiceRun &run)

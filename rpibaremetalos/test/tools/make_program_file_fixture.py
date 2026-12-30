@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as directory:
     with open(unsigned_path, 'wb') as unsigned_file:
         unsigned_file.write(unsigned)
 
-    subprocess.run([sys.executable, tool, 'sign', '--key', key, '--key-id', '1', '--type', 'driver', '--image-version-at',
+    subprocess.run([sys.executable, tool, 'sign', '--key', key, '--key-id', '1', '--type', 'program', '--image-version-at',
                     hex(VERSION_OFFSET), '--header-offset', '0', unsigned_path, signed_path], check=True)
 
     with open(signed_path, 'rb') as signed_file:

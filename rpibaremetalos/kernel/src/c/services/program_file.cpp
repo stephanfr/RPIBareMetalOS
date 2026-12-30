@@ -156,9 +156,14 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
         return minstd::unexpected(Code::WRONG_ABI);
     }
 
-    if ((record.le32(offsetof(ProgramRecord, reserved_)) != 0) || !AllZero(record.subview(offsetof(ProgramRecord, reserved_fields_))))
+    if (!AllZero(record.subview(offsetof(ProgramRecord, reserved_fields_))))
     {
         return minstd::unexpected(Code::MALFORMED);
+    }
+
+    if (record.le32(offsetof(ProgramRecord, kind_)) != static_cast<uint32_t>(expected.kind_))
+    {
+        return minstd::unexpected(Code::WRONG_KIND);
     }
 
     const NameResult name = NameAt(record, offsetof(ProgramRecord, name_));
@@ -215,22 +220,29 @@ string_view ToString(ProgramFileResultCodes code)
     case Code::SUCCESS:
         return "accepted";
     case Code::NOT_SIGNED:
-        return "not a signed driver file";
+        return "not the signed file of a driver or service";
     case Code::TOO_OLD:
         return "older than this kernel accepts";
     case Code::BAD_SIGNATURE:
         return "not signed by a key this kernel trusts";
     case Code::MALFORMED:
         return "malformed";
+    case Code::WRONG_KIND:
+        return "a driver's where a service's belongs, or a service's where a driver's does";
     case Code::WRONG_PROGRAM:
-        return "another driver's file";
+        return "another program's file";
     case Code::WRONG_ABI:
         return "built for another version of the user ABI";
     case Code::UNKNOWN_GRANT:
         return "asks for a device, a channel or a right this kernel doesn't have";
     case Code::GRANT_NOT_ALLOWED:
-        return "asks for a device, a channel, a right or more heap than this driver may have";
+        return "asks for a device, a channel, a right or more heap than this program may have";
     }
 
     return "unknown result";
+}
+
+string_view ToString(ProgramKind kind)
+{
+    return (kind == ProgramKind::SERVICE) ? minstd::string_view("Service") : minstd::string_view("Driver");
 }

@@ -16,7 +16,7 @@
 
 //  The kernel's side of the WiFi driver.  When a driver posts that its chip is ready, the WiFi task reads the firmware
 //      from the boot partition and loads it through the wifi channel (uapi/wifi.h), then starts it.  Each driver the
-//      driver manager starts posts again, so a restarted driver gets the firmware again.  A missing image or NVRAM
+//      program manager starts posts again, so a restarted driver gets the firmware again.  A missing image or NVRAM
 //      stops the driver, logged once; a call that times out restarts it.
 //
 //  Once a join succeeds, or /wifi.txt names a network at boot, the network is wanted until `wifi leave`: the WiFi task

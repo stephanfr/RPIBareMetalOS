@@ -12,7 +12,7 @@
 #include "uapi/filesystem.h"
 
 //  The kernel's calls to the filesystem service (uapi/filesystem.h), for BootFile, which the rest of the kernel uses.
-//      They wait, so not from the driver manager's task, which restarts the service, nor where the caller can't block.
+//      They wait, so not from the program manager's task, which restarts the service, nor where the caller can't block.
 
 struct FilesystemAnswer
 {

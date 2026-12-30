@@ -9,7 +9,7 @@
 
 #include "inspection.h"
 
-//  The system's drivers and services by their names in `list drivers`.  What is asked for happens after the call, and InspectProgram() tells when.
+//  The system's drivers and services by their names in `list drivers` and `list services`.  What is asked for happens after the call, and InspectProgram() tells when.
 
 minstd::optional<ProgramInformation> InspectProgram(minstd::string_view name);
 

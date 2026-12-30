@@ -7,7 +7,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 7,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 8,
     .name_ = "test-echo",
     .serves_ = {CHANNEL_NAME_TEST_ECHO},
     .state_layout_ = 1,

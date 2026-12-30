@@ -46,7 +46,7 @@ written in C++20 / C17 / AArch64 assembly. It is cross-compiled from a Linux x86
     ├── Makefile.test.mk            ← unit-test build rules
     ├── kernel/                     ← the kernel: include/, src/ (asm/, c/ sub-trees), link.template.ld
     ├── hypervisor/                 ← EL2, its own build
-    ├── userland/                   ← EL0: runtime/, apps/ (hello.c), drivers/ (one directory per driver)
+    ├── userland/                   ← EL0: runtime/, apps/ (hello.c), drivers/ and services/ (one directory each)
     ├── include/                    ← headers shared between components (uapi/ is the user ABI)
     ├── supervisor/image/supervisor.bin  ← pre-built ARM stub
     ├── redistrib/                  ← pre-built Broadcom firmware blobs + DTBs
@@ -165,7 +165,7 @@ the RPi:
 | File | Description |
 |------|-------------|
 | `kernel8.img` | The OS kernel binary, signed (loaded by the GPU bootloader) |
-| `boot_bundle.bin` | What must be in memory before the SD card can be read: the EL2 hypervisor, the console's and SD card's drivers and the filesystem service, each signed. The firmware loads it (`initramfs` in `config.txt`), so copy the matching `config.txt` too |
+| `boot_bundle.bin` | What must be in memory before the SD card can be read: the EL2 hypervisor, the console's and SD card's drivers, the filesystem service and the command line, each signed. The firmware loads it (`initramfs` in `config.txt`), so copy the matching `config.txt` too |
 | `hypervisor.bin` | The EL2 hypervisor alone, signed: only for `hypervisor update`, not for booting |
 | `supervisor.bin` | ARM stub — runs first on all 4 cores, and starts the kernel only if both signatures are good |
 | `bcm2710-rpi-3-b-plus.dtb` | Device tree — RPi 3B+ |
@@ -174,7 +174,7 @@ the RPi:
 | `cmdline.txt` | Kernel command line |
 | `sd.img` | Virtual FAT32 disk image (used by QEMU; also on real hardware) |
 | `hello.bin` | The EL0 test program (`userland/apps/hello.c`) that user tasks load from the boot partition. On a real card it is a separate file: copy it every time `hello.c` changes, or `test usertask` runs an old program |
-| `drivers/*.drv` | The signed EL0 drivers, which the kernel reads from `/drivers` on the boot partition: at start for all but the console's, the SD card's and the filesystem service, which start from the boot bundle, and for `driver swap NAME`. Copy the folder with every kernel; a driver whose file is missing stays down |
+| `drivers/*.drv`, `services/*.svc` | The signed EL0 drivers and services, which the kernel reads from `/drivers` and `/services` on the boot partition: at start for all but those in the boot bundle, and for `driver swap NAME` and `service swap NAME`. Copy both folders with every kernel; a driver or service whose file is missing stays down |
 | `LICENCE.broadcom` | Required licence file for Broadcom firmware |
 
 ---
@@ -229,7 +229,7 @@ automatically via `postCreateCommand`.
 | `aarch64-none-elf-gcc: not found` | `TOOLS` points to wrong location | Set `TOOLS` or create `~/dev_tools` symlink (see Toolchain section) |
 | `cannot find -lminimalclib` | Dep libraries not built | Run dep build steps above |
 | Board shows no output; green LED blinks in groups of 2 or 3 | The ARM stub refused the hypervisor in `boot_bundle.bin` (2) or `kernel8.img` (3) | Copy `supervisor.bin`, `boot_bundle.bin`, `kernel8.img` and `config.txt` from the same build |
-| Boot halts with "The system can't run without the '...' driver" | The console's or SD card's driver is missing from `boot_bundle.bin`, or was refused | Copy `boot_bundle.bin` and `kernel8.img` from the same build |
+| Boot halts with "The system can't run without the '...' driver" or "service" | One of the programs in the boot bundle is missing from `boot_bundle.bin`, or was refused | Copy `boot_bundle.bin` and `kernel8.img` from the same build |
 | `supervisor.bin: No such file` | supervisor not present | File is pre-committed; run `git lfs pull` |
 | `sd.img: No such file` | LFS file missing | Run `git lfs pull` |
 | Linker errors about undefined refs | Stale dep `.a` files | Rebuild deps with `make aarch64` |

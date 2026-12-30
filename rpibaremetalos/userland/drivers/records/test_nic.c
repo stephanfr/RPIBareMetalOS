@@ -7,7 +7,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 9,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 10,
     .name_ = "test-nic",
     .serves_ = {CHANNEL_NAME_TEST_NIC},
 };

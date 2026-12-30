@@ -4,7 +4,7 @@
 
 #include "cpputest_support.h"
 
-#include "../../userland/drivers/cli/line_editor.h"
+#include "../../userland/services/cli/line_editor.h"
 
 namespace
 {

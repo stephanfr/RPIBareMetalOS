@@ -16,6 +16,7 @@
 #include "devices/user_device_registry.h"
 #include "signed_image.h"
 #include "task/channel_registry.h"
+#include "uapi/program_record.h"
 
 typedef enum class ProgramFileResultCodes : uint32_t
 {
@@ -25,11 +26,18 @@ typedef enum class ProgramFileResultCodes : uint32_t
     TOO_OLD,
     BAD_SIGNATURE,          //  or a key that isn't trusted
     MALFORMED,
+    WRONG_KIND,             //  a driver's for a service, or the reverse
     WRONG_PROGRAM,
     WRONG_ABI,
     UNKNOWN_GRANT,
     GRANT_NOT_ALLOWED,
 } ProgramFileResultCodes;
+
+typedef enum class ProgramKind : uint32_t
+{
+    DRIVER = PROGRAM_KIND_DRIVER,
+    SERVICE = PROGRAM_KIND_SERVICE,
+} ProgramKind;
 
 struct ProgramGrants
 {
@@ -44,6 +52,7 @@ struct ProgramGrants
 struct ExpectedProgram
 {
     minstd::string_view name_;
+    ProgramKind kind_ = ProgramKind::DRIVER;
     uint32_t minimum_version_ = 1;
     ProgramGrants most_;
 };
@@ -73,3 +82,7 @@ ProgramFileResult OpenProgramFile(minstd::byte_view file, const ExpectedProgram 
 ProgramGrantsResult CheckProgramRecord(minstd::byte_view record, const ExpectedProgram &expected);
 
 minstd::string_view ToString(ProgramFileResultCodes code);
+
+//  "Driver" or "Service", as a line of the log begins.
+
+minstd::string_view ToString(ProgramKind kind);

@@ -16,7 +16,7 @@
 //  Requests to the network service (uapi/network.h), and waits for what it tells of.  The kernel and each program that asks have their
 //      own AskNetwork(), NetworkChanges() and AwaitNetworkChange().  To the service all the kernel's tasks are one client.
 //
-//  They wait, so not from the driver manager's task, which restarts the service, nor where the caller can't block.
+//  They wait, so not from the program manager's task, which restarts the service, nor where the caller can't block.
 //
 //  A handle doesn't outlive the service's process: after an exit, or a swap that drops the state, it gives NETWORK_STALE_HANDLE.
 

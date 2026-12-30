@@ -29,7 +29,7 @@ HEADER_SIZE = 0x80
 SIGNATURE_OFFSET = 0x40
 SIGNATURE_SIZE = 64
 MESSAGE_TAG = b'RPIBMOS-image-v1'
-TYPES = {'hypervisor': 1, 'kernel': 2, 'driver': 3}
+TYPES = {'hypervisor': 1, 'kernel': 2, 'program': 3}
 
 # An Ed25519 public key's DER encoding is this and the key's 32 bytes.
 PUBLIC_KEY_DER_PREFIX = bytes.fromhex('302a300506032b6570032100')

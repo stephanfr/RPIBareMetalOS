@@ -186,7 +186,7 @@ all_clean: clean all
 
 #  ---- User space ------------------------------------------------------------
 #
-#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), and the runtime both link
+#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), services (services/), and the runtime they link
 #      (runtime/).  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a 40-byte
 #      UserImageHeader at offset 0 so the loader can tell text, statistics and data apart (a flat binary has no section
 #      table).  It is built with its own flags and its own linker script and shares NOTHING with the kernel link --
@@ -199,7 +199,7 @@ SIGNING_STAMP := $(BUILD_ROOT)/signing_key
 SIGNING_CHOICES := $(RELEASE) $(SIGNING_KEYS) $(SIGNING_KEY_ID) $(SIGNING_KEY)
 $(shell mkdir -p $(BUILD_ROOT); echo '$(SIGNING_CHOICES)' | cmp -s - $(SIGNING_STAMP) || echo '$(SIGNING_CHOICES)' > $(SIGNING_STAMP))
 
-#  The keys whose drivers this kernel runs.
+#  The keys whose drivers and services this kernel runs.
 
 SIGNING_KEYS_HEADER := $(BUILD_ROOT)/generated/signing_keys.h
 
@@ -214,6 +214,7 @@ USERLAND_DIR  := userland
 RUNTIME_DIR   := $(USERLAND_DIR)/runtime
 APPS_DIR      := $(USERLAND_DIR)/apps
 DRIVERS_DIR   := $(USERLAND_DIR)/drivers
+SERVICES_DIR  := $(USERLAND_DIR)/services
 USER_BUILD    := $(BUILD_ROOT)/user
 USER_BIN      := $(USER_BUILD)/hello.bin
 USER_ELF      := $(USER_BUILD)/hello.elf
@@ -227,13 +228,18 @@ USER_SRC      := $(USER_RUNTIME) $(RUNTIME_DIR)/user_string.c $(APPS_DIR)/hello.
 DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
-#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/.  Those needed to reach the SD card, and
-#      the command line, are in the boot bundle, and all go in /drivers on its boot partition, where `driver swap` finds the bundle's too.
+#  The EL0 drivers and services: user images like hello.bin, one per userland/drivers/<name>/ or userland/services/<name>/.  Those
+#      needed to reach the SD card's files, and the command line, are in the boot bundle.  All go in /drivers and /services on its boot
+#      partition, where `driver swap` and `service swap` find the bundle's too.
 
-BUNDLE_DRIVERS := console sd_card filesystem cli
-CARD_DRIVERS := hw_rng test_nic wifi usb network test_echo_failing
+BUNDLE_DRIVERS := console sd_card
+CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
-DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
+
+BUNDLE_SERVICES := filesystem cli
+CARD_SERVICES := network
+USER_SERVICES := $(BUNDLE_SERVICES) $(CARD_SERVICES)
+
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
                  -fno-tree-loop-distribute-patterns
@@ -301,38 +307,38 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
-#  A program that links the OS's libraries has objects of its own.  Only such a program sees kernel headers, for the interfaces a
-#      library shares with the kernel; EL0 can use no kernel state through them.
+#  A service is userland/services/<name>/*.cpp, and links the OS's libraries, so it has objects of its own.  Only a service sees kernel
+#      headers, for the interfaces a library shares with the kernel; EL0 can use no kernel state through them.
 #
-#      $(eval $(call LIBRARY_PROGRAM,name,the sources it takes from elsewhere,flags,libraries in link order))
+#      $(eval $(call SERVICE,name,the sources it takes from elsewhere,flags,libraries in link order))
 
-define LIBRARY_PROGRAM
-$(1)_SRC := $$(wildcard $$(DRIVERS_DIR)/$(1)/*.cpp) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
+define SERVICE
+$(1)_SRC := $$(wildcard $$(SERVICES_DIR)/$(1)/*.cpp) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
 $(1)_OBJ := $$(addprefix $$(USER_BUILD)/$(1)_objects/,$$(notdir $$($(1)_SRC:.cpp=.o)))
 
 vpath %.cpp $$(sort $$(dir $$($(1)_SRC)))
 
 $$($(1)_OBJ): $$(USER_BUILD)/$(1)_objects/%.o: %.cpp
 	@mkdir -p $$(@D)
-	$$(CC) $$(USER_FLAGS) $$(USER_CXX_FLAGS) $(3) -I$$(DRIVERS_DIR)/$(1) -I$$(USERLAND_DIR)/library $$(INCLUDE_DIRS) -MMD -MP -c $$< -o $$@
+	$$(CC) $$(USER_FLAGS) $$(USER_CXX_FLAGS) $(3) -I$$(SERVICES_DIR)/$(1) -I$$(USERLAND_DIR)/library $$(INCLUDE_DIRS) -MMD -MP -c $$< -o $$@
 
-$$(USER_BUILD)/$(1)_driver.bin: $$($(1)_OBJ) $$(USER_RUNTIME) $$(USER_LD) $$(DEP_LIBS)
-	$$(CC) $$(USER_FLAGS) -T $$(USER_LD) -o $$(USER_BUILD)/$(1)_driver.elf $$(USER_RUNTIME) $$($(1)_OBJ) \
+$$(USER_BUILD)/$(1)_service.bin: $$($(1)_OBJ) $$(USER_RUNTIME) $$(USER_LD) $$(DEP_LIBS)
+	$$(CC) $$(USER_FLAGS) -T $$(USER_LD) -o $$(USER_BUILD)/$(1)_service.elf $$(USER_RUNTIME) $$($(1)_OBJ) \
 		$$(foreach lib,$(4),$$(DEPS_ROOT)/$$(lib)/lib/aarch64/lib$$(lib).a)
-	$$(OBJCOPY) -O binary $$(USER_BUILD)/$(1)_driver.elf $$@
+	$$(OBJCOPY) -O binary $$(USER_BUILD)/$(1)_service.elf $$@
 
 -include $$($(1)_OBJ:.o=.d)
 endef
 
 #  fat32filesystem without its locks, which a program of one thread doesn't need, and the kernel's plain code that it calls.
 
-$(eval $(call LIBRARY_PROGRAM,filesystem,\
+$(eval $(call SERVICE,filesystem,\
 	$(wildcard ../deps/fat32filesystem/src/*.cpp) $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp,\
 	-DFILESYSTEM_LOCKING=0,minimalstdio minimalstdlib minimalclib))
 
-$(eval $(call LIBRARY_PROGRAM,network,,,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
+$(eval $(call SERVICE,network,,,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
 
-$(eval $(call LIBRARY_PROGRAM,cli,\
+$(eval $(call SERVICE,cli,\
 	$(addprefix kernel/src/c/,cli/command_parser.cpp platform/device_tree.cpp net/network_calls.cpp devices/usb_calls.cpp devices/wifi_scan.cpp devices/wifi_join.cpp),,\
 	minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
 
@@ -341,16 +347,26 @@ $(eval $(call LIBRARY_PROGRAM,cli,\
 $(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
 	/bin/cp $< $@
 
-#  A driver's file is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
+#  The file of a driver or service is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
 #      version that is signed, at offset 0x84 of the file.
 
 DRIVER_FILES := $(foreach driver,test_echo $(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
+SERVICE_FILES := $(foreach service,$(USER_SERVICES),$(USER_BUILD)/$(service).svc)
+
+#  From the image and the record, the first two prerequisites
+
+define MAKE_PROGRAM_FILE
+	$(CC) -ffreestanding $(USER_C_FLAGS) -Wall -Iinclude/uapi -c $(word 2,$^) -o $(USER_BUILD)/$*_record.o
+	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
+	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $@.unsigned
+	$(SIGN_IMAGE) --type program --image-version-at 0x84 --header-offset 0 $@.unsigned $@
+endef
 
 $(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
-	$(CC) -ffreestanding $(USER_C_FLAGS) -Wall -Iinclude/uapi -c $(DRIVERS_DIR)/records/$*.c -o $(USER_BUILD)/$*_record.o
-	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
-	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $(USER_BUILD)/$*_unsigned.drv
-	$(SIGN_IMAGE) --type driver --image-version-at 0x84 --header-offset 0 $(USER_BUILD)/$*_unsigned.drv $@
+	$(MAKE_PROGRAM_FILE)
+
+$(USER_BUILD)/%.svc: $(USER_BUILD)/%_service.bin $(SERVICES_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+	$(MAKE_PROGRAM_FILE)
 
 #  What `test drivers` shows is refused: a genuine file with a byte of its image changed.
 
@@ -359,9 +375,9 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
 	! cmp -s $< $@
 
-user: checkdirs $(USER_BIN) $(DRIVER_FILES)
+user: checkdirs $(USER_BIN) $(DRIVER_FILES) $(SERVICE_FILES)
 
-BUNDLE_DRIVER_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv)
+BUNDLE_PROGRAM_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv) $(foreach service,$(BUNDLE_SERVICES),$(USER_BUILD)/$(service).svc)
 CARD_DRIVER_FILES := $(foreach driver,$(USER_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
@@ -430,7 +446,7 @@ hypervisor-audit-test:
 $(HYPERVISOR_AUDIT_TEST_BIN): hypervisor-audit-test
 	@:
 
-#  The boot bundle (include/boot_bundle_config.h): the hypervisor and the drivers, each padded to a page, and a page of
+#  The boot bundle (include/boot_bundle_config.h): the hypervisor, the drivers and the services, each padded to a page, and a page of
 #      zeros, so that what was in memory before is never taken for another.
 
 BOOT_BUNDLE := $(BUILD_ROOT)/boot_bundle.bin
@@ -439,16 +455,16 @@ BOOT_BUNDLE_SIZE := $(shell sed -n 's/^#define BOOT_BUNDLE_SIZE \(0x[0-9A-Fa-f]*
 
 define MAKE_BOOT_BUNDLE
 	@rm -f $@ $@.partial
-	for image in $(filter %.bin %.drv,$^); do cat $$image >> $@.partial && truncate -s %4096 $@.partial || exit 1; done
+	for image in $(filter %.bin %.drv %.svc,$^); do cat $$image >> $@.partial && truncate -s %4096 $@.partial || exit 1; done
 	truncate -s +4096 $@.partial
 	@test $$(stat -c %s $@.partial) -le $$(($(BOOT_BUNDLE_SIZE))) || { echo "ERROR: the boot bundle is longer than BOOT_BUNDLE_SIZE"; exit 1; }
 	mv $@.partial $@
 endef
 
-$(BOOT_BUNDLE): $(HYPERVISOR_BIN) $(BUNDLE_DRIVER_FILES)
+$(BOOT_BUNDLE): $(HYPERVISOR_BIN) $(BUNDLE_PROGRAM_FILES)
 	$(MAKE_BOOT_BUNDLE)
 
-$(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_DRIVER_FILES)
+$(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_PROGRAM_FILES)
 	$(MAKE_BOOT_BUNDLE)
 
 #  The supervisor starts only a signed kernel.  Its header is include/kernel_image_config.h's.
@@ -457,7 +473,7 @@ UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 
-$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
+$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
 	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
@@ -477,10 +493,12 @@ $(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF)
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
-	mkdir -p image/drivers
+	mkdir -p image/drivers image/services
 	/bin/cp $(CARD_DRIVER_FILES) image/drivers/.
-	mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/drivers
+	/bin/cp $(SERVICE_FILES) image/services/.
+	mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/drivers ::/services
 	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(CARD_DRIVER_FILES) ::/drivers/
+	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(SERVICE_FILES) ::/services/
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
 		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
 		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
@@ -561,7 +579,7 @@ $(BUILD_DIRS):
 
 clean:
 	@rm -rf $(BUILD_ROOT)
-	@rm -f image/*.* image/drivers/*.drv
+	@rm -f image/*.* image/drivers/*.drv image/services/*.svc
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
 	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html

@@ -250,7 +250,7 @@ extern "C" void kernel_main()
 
     if (!StartProgramManager())
     {
-        printf("Failed to start the driver manager\n");
+        printf("Failed to start the program manager\n");
     }
 
     StartNetworkTask();
@@ -259,7 +259,7 @@ extern "C" void kernel_main()
 
     if (!AwaitBundlePrograms())
     {
-        printf("The console, SD card or filesystem driver is not serving\n");
+        printf("The console's or SD card's driver, or the filesystem service, is not serving\n");
     }
 
     NotifyBootFilesystemServed();

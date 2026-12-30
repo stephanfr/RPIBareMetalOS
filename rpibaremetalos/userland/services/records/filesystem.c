@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 5,
+    .kind_ = PROGRAM_KIND_SERVICE,
+    .version_ = 6,
     .name_ = "filesystem",
     .serves_ = {CHANNEL_NAME_FILESYSTEM},
     .calls_ = {CHANNEL_NAME_SD_CARD},

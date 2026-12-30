@@ -59,8 +59,8 @@ namespace system_stats
         RP1_MSIX_DELIVERIES             = 46,
         RP1_IACKS                       = 47,
 
-        DRIVER_STARTS                   = 48,
-        DRIVER_RESTARTS                 = 49,
+        PROGRAM_STARTS                  = 48,
+        PROGRAM_RESTARTS                = 49,
 
         TASK_KILLS                      = 50,
 

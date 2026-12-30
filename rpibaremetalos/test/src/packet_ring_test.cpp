@@ -4,7 +4,7 @@
 
 #include "cpputest_support.h"
 
-#include "../../userland/drivers/network/packet_ring_client.h"
+#include "../../userland/services/network/packet_ring_client.h"
 
 #include <string.h>
 

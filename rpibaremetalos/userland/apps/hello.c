@@ -29,7 +29,7 @@
 //                                                         -> killed by the abort EL2 injects (a service)
 //      18 -> the device calls on the test timer; payload holds CASE_18_* flags.  Reports 0x1800 + its failure count
 //                in the gauge, then waits for the kernel to set it to 2 (a service)
-//      19 -> serves the test-echo channel until asked to exit or crash (a service; the driver manager's test-echo
+//      19 -> serves the test-echo channel until asked to exit or crash (a service; the program manager's test-echo
 //                driver runs it from the copy embedded in the kernel).  With CASE_19_CHECKS it first reports 0x1900 +
 //                its start-up failures in the gauge.  With CASE_19_EXPECT_* it only checks that opening the channel
 //                is refused, and reports 0x1900 + its failure count as case 18 does

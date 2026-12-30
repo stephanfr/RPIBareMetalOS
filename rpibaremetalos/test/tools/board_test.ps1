@@ -191,7 +191,8 @@ function Test-Suite {
     $silent = @('Unable to', 'Incomplete', 'Unrecognized', 'not found')
 
     [void](Test-Command 'show diagnostics' -Expect 'Board Info:', 'Cores Available: 4')
-    [void](Test-Command 'list drivers' -Expect '(?m)^cli +running +[2-9]', '(?m)^filesystem +running', '(?m)^sd-card +running')
+    [void](Test-Command 'list drivers' -Expect '(?m)^console +running', '(?m)^sd-card +running' -Refuse '(?m)^cli ')
+    [void](Test-Command 'list services' -Expect '(?m)^cli +running', '(?m)^filesystem +running' -Refuse '(?m)^sd-card ')
     [void](Test-Command 'list' -Expect 'Incomplete Command')
     [void](Test-Command 'nothing' -Expect 'Unrecognized token: nothing')
     [void](Test-Command 'list tasks' -Expect 'Tasks:', 'Kernel Main Task', 'Kernel CLI')
@@ -228,9 +229,9 @@ function Test-Suite {
         }
     }
 
-    [void](Test-Command 'driver swap cli' -Expect 'A new command line takes over', 'Command Line Interface' -Seconds 60)
-    [void](Test-Command 'driver swap filesystem' -Expect "Driver 'filesystem' swapped: version" -Seconds 60)
-    [void](Test-Command 'list directory drivers' -Expect 'Directory Listing for /drivers', 'cli\.drv')
+    [void](Test-Command 'service swap cli' -Expect 'A new command line takes over', 'Command Line Interface' -Seconds 60)
+    [void](Test-Command 'service swap filesystem' -Expect "Service 'filesystem' swapped: version" -Seconds 60)
+    [void](Test-Command 'list directory services' -Expect 'Directory Listing for /services', 'cli\.svc')
 
     # What is typed while a kernel command runs waits for it to end
 
@@ -257,7 +258,7 @@ function Test-Suite {
 
     if ($WifiPeer) { [void](Test-Command "test wifi $WifiPeer" -Expect 'PASS: wifi test' -Seconds 600) }
 
-    [void](Test-Command 'list drivers' -Name 'list drivers, at the end' -Expect '(?m)^cli +running', '(?m)^filesystem +running')
+    [void](Test-Command 'list services' -Name 'list services, at the end' -Expect '(?m)^cli +running', '(?m)^filesystem +running', '(?m)^network +running')
 }
 
 function Test-Halt {

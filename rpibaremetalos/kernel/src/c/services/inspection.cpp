@@ -299,6 +299,7 @@ namespace
                 entry.failed_swaps_ = status.failed_swaps;
                 entry.rollbacks_ = status.rollbacks;
                 entry.last_restart_delay_ms_ = status.last_restart_delay_ms;
+                entry.kind_ = static_cast<uint32_t>(status.kind);
             });
         }
 

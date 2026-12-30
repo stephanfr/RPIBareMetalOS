@@ -6,10 +6,10 @@
 
 //  The network service's requests are pure; they compile here as they are.  What it passes on goes through the system calls below.
 
-#include "../../userland/drivers/network/frame_text.cpp"
-#include "../../userland/drivers/network/interface_report.cpp"
-#include "../../userland/drivers/network/passed_state.cpp"
-#include "../../userland/drivers/network/socket_service.cpp"
+#include "../../userland/services/network/frame_text.cpp"
+#include "../../userland/services/network/interface_report.cpp"
+#include "../../userland/services/network/passed_state.cpp"
+#include "../../userland/services/network/socket_service.cpp"
 
 #include <memory>
 

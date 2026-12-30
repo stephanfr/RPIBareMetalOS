@@ -26,7 +26,7 @@ const char *WiFiPinout();
 
 unsigned long WiFiDriverArgument();
 
-//  Before each start of the WiFi driver, on the driver manager's task: the Pi 5 turns the chip off and on through
+//  Before each start of the WiFi driver, on the program manager's task: the Pi 5 turns the chip off and on through
 //      WL_ON, so every driver meets a chip fresh from power-on.  The Pi 4's WL_ON is on the firmware's expander, out
 //      of the kernel's reach once stage-2 is on; there the driver's SDIO I/O reset has to do.
 

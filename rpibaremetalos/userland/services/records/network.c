@@ -10,7 +10,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 5,
+    .kind_ = PROGRAM_KIND_SERVICE,
+    .version_ = 6,
     .name_ = "network",
     .serves_ = {CHANNEL_NAME_NETWORK},
     .calls_ = {CHANNEL_NAME_TEST_NIC, CHANNEL_NAME_WIFI},

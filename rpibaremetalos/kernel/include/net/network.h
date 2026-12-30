@@ -16,7 +16,7 @@
 #include "uapi/network.h"
 
 //  What the network service does for the kernel alone: configure interfaces and trace their frames.  With net/network_calls.h these
-//      are the kernel's network.  They wait for the service, so they are for tasks that can block, and not for the driver manager's,
+//      are the kernel's network.  They wait for the service, so they are for tasks that can block, and not for the program manager's,
 //      which restarts it.
 //
 //  What an interface is told to do is kept here, and a service that starts anew is told it again.

@@ -25,7 +25,7 @@ minstd::string_view ToString(BootFileResultCode code);
 
 //  A file on the boot partition, open for reading through the filesystem service (uapi/filesystem.h) until it is destroyed.
 //      Every call may wait for the service, and for its successor when it restarts, which a reader doesn't notice.  So not
-//      for the driver manager's task, which restarts it, nor where the caller can't block.
+//      for the program manager's task, which restarts it, nor where the caller can't block.
 //
 //      auto file = BootFile::Open("drivers/usb.drv");
 //      if (file) { auto length = file->Read(0, minstd::byte_region(block)); ... }

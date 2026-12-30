@@ -375,7 +375,7 @@ namespace task
 
         if (!file)
         {
-            LogError("Driver '%s' refused: '%s' is %s\n", expected.name_.data(), path.c_str(), ToString(file.error()).data());
+            LogError("%s '%s' refused: '%s' is %s\n", ToString(expected.kind_).data(), expected.name_.data(), path.c_str(), ToString(file.error()).data());
             return Result::Failure(TaskResultCodes::PROGRAM_REFUSED);
         }
 

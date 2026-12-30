@@ -9,7 +9,7 @@
 //
 //  A request is a NetworkRequest, the reply a NetworkReply.  What a client opens is a handle, its own until it closes it or
 //      exits.  A handle from before the service restarted gives NETWORK_STALE_HANDLE, never another's socket.  Replacing the
-//      service with 'driver swap' keeps handles and what they stand for, unless it is told to drop the state.
+//      service with 'service swap' keeps handles and what they stand for, unless it is told to drop the state.
 //
 //  No request waits for the network.  Where there is nothing yet, the result is NETWORK_WOULD_BLOCK, and the client is
 //      notified (CHANNEL_EVENT_BIT, channels.h) once that may have changed.  So a client asks until NETWORK_WOULD_BLOCK, and

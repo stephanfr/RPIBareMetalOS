@@ -11,7 +11,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 5,
+    .kind_ = PROGRAM_KIND_SERVICE,
+    .version_ = 6,
     .name_ = "cli",
     .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK, CHANNEL_NAME_USB, CHANNEL_NAME_TEST_NIC},
     .max_heap_ = 0x400000,

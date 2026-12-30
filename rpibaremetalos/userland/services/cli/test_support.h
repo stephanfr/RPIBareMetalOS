@@ -115,7 +115,7 @@ inline ProgramInformation ProgramNow(minstd::string_view name)
     return InspectProgram(name).value_or(ProgramInformation{});
 }
 
-//  The driver manager gives a new process 30 s to load.
+//  The program manager gives a new process 30 s to load.
 
 constexpr minstd::chrono::milliseconds SWAP_LIMIT(36000);
 

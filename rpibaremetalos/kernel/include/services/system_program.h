@@ -50,6 +50,11 @@ public:
         return expected_;
     }
 
+    constexpr ProgramKind Kind() const
+    {
+        return expected_.kind_;
+    }
+
     constexpr const ChannelGrants &Channels() const
     {
         return expected_.most_.channels_;
@@ -105,9 +110,9 @@ public:
     virtual bool ReassignDevices(uint32_t from_process, uint32_t to_process) const = 0;
 
 protected:
-    constexpr SystemProgram(const ProgramDefinition &definition, const ProgramGrants &most)
+    constexpr SystemProgram(ProgramKind kind, const ProgramDefinition &definition, const ProgramGrants &most)
         : definition_(definition),
-          expected_{.name_ = definition.name_, .most_ = most}
+          expected_{.name_ = definition.name_, .kind_ = kind, .most_ = most}
     {
     }
 
@@ -122,7 +127,7 @@ class DeviceDriver final : public SystemProgram
 {
 public:
     constexpr DeviceDriver(const ProgramDefinition &definition, DeviceCapabilities devices, void (*reset)() = nullptr)
-        : SystemProgram(definition, {.devices_ = devices, .channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}}),
+        : SystemProgram(ProgramKind::DRIVER, definition, {.devices_ = devices, .channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}}),
           reset_(reset)
     {
     }
@@ -160,7 +165,7 @@ class Service final : public SystemProgram
 {
 public:
     constexpr Service(const ProgramDefinition &definition, uint64_t max_heap, uint32_t system_rights = 0)
-        : SystemProgram(definition, {.channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}, .max_heap_ = max_heap, .system_ = system_rights})
+        : SystemProgram(ProgramKind::SERVICE, definition, {.channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}, .max_heap_ = max_heap, .system_ = system_rights})
     {
     }
 

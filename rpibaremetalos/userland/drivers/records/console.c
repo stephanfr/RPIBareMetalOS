@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 4,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 5,
     .name_ = "console",
     .devices_ = {DEVICE_NAME_CONSOLE_UART},
     .serves_ = {CHANNEL_NAME_CONSOLE},

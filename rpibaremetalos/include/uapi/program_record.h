@@ -11,11 +11,13 @@
 //  One signature covers all of it, so a program's grants can't be altered, nor its image given another's.  The kernel
 //      refuses a grant beyond what it keeps for the program of that name.
 //
-//  A program's record is userland/drivers/records/<name>.c:
+//  A driver's file is <name>.drv, and its record is userland/drivers/records/<name>.c.  A service's are <name>.svc and
+//      userland/services/records/<name>.c.
 //
-//      PROGRAM_RECORD = {PROGRAM_RECORD_HEADER, .version_ = 1, .name_ = "hw-rng", .serves_ = {CHANNEL_NAME_HW_RNG}};
+//      PROGRAM_RECORD = {PROGRAM_RECORD_HEADER, .kind_ = PROGRAM_KIND_DRIVER, .version_ = 1, .name_ = "hw-rng", .serves_ = {CHANNEL_NAME_HW_RNG}};
 //
-//  A program that uses sc_Malloc() says how much in max_heap_: without it, it gets none.
+//  A service that uses sc_Malloc() says how much in max_heap_: without it, it gets none.  A driver may have no heap and no rights to
+//      the system, and a service no device.
 
 #include <stdint.h>
 
@@ -26,6 +28,9 @@
 
 #define PROGRAM_FILE_RECORD_OFFSET  0x80        /* SIGNED_IMAGE_HEADER_SIZE */
 #define PROGRAM_FILE_IMAGE_OFFSET   0x1000
+
+#define PROGRAM_KIND_DRIVER         1
+#define PROGRAM_KIND_SERVICE        2
 
 #define PROGRAM_RECORD_MAX_DEVICES  4
 #define PROGRAM_RECORD_MAX_SERVES   2
@@ -38,7 +43,7 @@ typedef struct ProgramRecord
     uint32_t magic_;
     uint32_t version_;      //  the program's own: the kernel refuses one below its minimum
     uint32_t abi_version_;
-    uint32_t reserved_;
+    uint32_t kind_;         //  PROGRAM_KIND_*
     char name_[PROGRAM_NAME_LENGTH];
 
     //  Names, the unused ones empty.  A device's name on another board than this one is ignored.

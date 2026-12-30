@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 6,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 7,
     .name_ = "sd-card",
     .devices_ = {DEVICE_NAME_SD_CARD},
     .serves_ = {CHANNEL_NAME_SD_CARD},

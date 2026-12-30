@@ -8,7 +8,8 @@
 
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
-    .version_ = 5,
+    .kind_ = PROGRAM_KIND_DRIVER,
+    .version_ = 6,
     .name_ = "wifi",
     .devices_ = {DEVICE_NAME_WIFI_SDIO},
     .serves_ = {CHANNEL_NAME_WIFI},

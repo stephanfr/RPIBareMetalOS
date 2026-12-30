@@ -137,15 +137,15 @@ namespace
                                 .start_at_boot_ = UsbPresent},
                                CapabilityFor(UserDeviceId::USB), CycleUsbPower);
 
-    constexpr Service FILESYSTEM({.name_ = "filesystem", .file_ = "drivers/filesystem.drv", .bundled_ = "bundle:filesystem",
+    constexpr Service FILESYSTEM({.name_ = "filesystem", .file_ = "services/filesystem.svc", .bundled_ = "bundle:filesystem",
                                   .serves_ = CapabilityFor(ChannelId::FILESYSTEM), .calls_ = CapabilityFor(ChannelId::SD_CARD), .start_at_boot_ = Always},
                                  FILESYSTEM_MAX_HEAP);
 
-    constexpr Service NETWORK({.name_ = "network", .file_ = "drivers/network.drv", .serves_ = CapabilityFor(ChannelId::NETWORK),
+    constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .serves_ = CapabilityFor(ChannelId::NETWORK),
                                .calls_ = CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::WIFI), .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
                               NETWORK_MAX_HEAP);
 
-    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "drivers/cli.drv", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, SYSTEM_RIGHTS);
+    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, SYSTEM_RIGHTS);
 
     //  In ProgramId's order
 
@@ -188,11 +188,11 @@ namespace
 
     static_assert(!ProgramsFormACycle(), "no program may call itself, through others or not");
 
-    system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::DRIVER_STARTS>
-        driver_starts("drivers", "starts", "EL0 driver processes started, restarts included", 0);
+    system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::PROGRAM_STARTS>
+        program_starts("programs", "starts", "driver and service processes started, restarts included", 0);
 
-    system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::DRIVER_RESTARTS>
-        driver_restarts("drivers", "restarts", "EL0 driver processes started again after exiting", 0);
+    system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::PROGRAM_RESTARTS>
+        program_restarts("programs", "restarts", "driver and service processes started again after exiting", 0);
 
     //  From STAGING on, the slot's other process is the new one; from ADOPTING, the old one.
 
@@ -646,7 +646,7 @@ namespace
                     {
                         if (swapping)
                         {
-                            FailSwap(id, "the driver was stopped");
+                            FailSwap(id, "it was stopped");
                         }
 
                         Kill(id, wanted);
@@ -663,7 +663,7 @@ namespace
                 {
                     const bool adopting = (slot.Phase() == SwapPhase::ADOPTING);
 
-                    FailSwap(id, adopting ? "the new process exited as it took over" : "the driver exited");
+                    FailSwap(id, adopting ? "the new process exited as it took over" : "the old process exited");
 
                     if (adopting && wanted)
                     {
@@ -675,7 +675,7 @@ namespace
 
                 if (!wanted)
                 {
-                    LogInfo("Driver '%s' (process %u) exited, and stays stopped\n", program.Name().data(), process.Id());
+                    LogInfo("%s '%s' (process %u) exited, and stays stopped\n", ToString(program.Kind()).data(), program.Name().data(), process.Id());
                     process.id_.store(0);
                     SetDown(id, ProgramState::STOPPED);
                     break;
@@ -690,7 +690,7 @@ namespace
                         StopForWantOf(program);
                     }
 
-                    LogError("Driver '%s' stays down\n", program.Name().data());
+                    LogError("%s '%s' stays down\n", ToString(program.Kind()).data(), program.Name().data());
                     slot.wanted_.store(false, minstd::memory_order_release);
                     process.id_.store(0);
                     SetDown(id, ProgramState::REFUSED);
@@ -702,7 +702,7 @@ namespace
                     NoteRollBack(id);
                 }
 
-                LogError("Driver '%s' (process %u) exited: restarting in %ld ms\n", program.Name().data(), process.Id(), slot.next_delay_.count());
+                LogError("%s '%s' (process %u) exited: restarting in %ld ms\n", ToString(program.Kind()).data(), program.Name().data(), process.Id(), slot.next_delay_.count());
 
                 process.id_.store(0);
                 ScheduleRestart(slot, now);
@@ -715,7 +715,7 @@ namespace
                 }
                 else if (now >= slot.restart_at_)
                 {
-                    driver_restarts.Increment();
+                    program_restarts.Increment();
                     Launch(id, now);
                 }
                 break;
@@ -773,7 +773,7 @@ namespace
             slot.rollbacks_.fetch_add(1);
             slot.next_delay_ = FIRST_RESTART_DELAY;
 
-            LogError("Driver '%s': version %u keeps failing, so version %u is back\n", ProgramOf(id).Name().data(), failed, slot.version_.load());
+            LogError("%s '%s': version %u keeps failing, so version %u is back\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), failed, slot.version_.load());
         }
 
         //  Without a console, an SD card or its files there is nothing to go on to.
@@ -781,7 +781,8 @@ namespace
         static void StopForWantOf(const SystemProgram &program)
         {
             UseEL2Console();
-            printf("The system can't run without the '%s' driver: check boot_bundle.bin.  Halting.\n", program.Name().data());
+            printf("The system can't run without the '%s' %s: check boot_bundle.bin.  Halting.\n", program.Name().data(),
+                   (program.Kind() == ProgramKind::SERVICE) ? "service" : "driver");
             PowerManager().Halt();
         }
 
@@ -865,7 +866,7 @@ namespace
                 if ((other.Released() || (now >= slot.swap_deadline_)) && slot.ChangePhase(SwapPhase::QUIESCING, SwapPhase::NONE))
                 {
                     OpenChannelAdmission(program.Channels().serves_);
-                    FailSwap(id, other.Released() ? "the new process exited" : "the driver did not hand over in time");
+                    FailSwap(id, other.Released() ? "the new process exited" : "the old process did not hand over in time");
                 }
                 break;
 
@@ -904,7 +905,7 @@ namespace
             case SwapPhase::ADOPTING:
                 if (!ChannelAdmissionClosed(program.Channels().serves_))
                 {
-                    LogInfo("Driver '%s' swapped: process %u took over from %u\n", program.Name().data(), slot.Serving().Id(), other.Id());
+                    LogInfo("%s '%s' swapped: process %u took over from %u\n", ToString(program.Kind()).data(), program.Name().data(), slot.Serving().Id(), other.Id());
                     slot.SetPhase(SwapPhase::NONE);
                     slot.handover_.Discard();
                     slot.swaps_.fetch_add(1);
@@ -969,7 +970,7 @@ namespace
         {
             ProgramSlot &slot = slots[id];
 
-            LogWarning("Driver '%s' not swapped: %s\n", ProgramOf(id).Name().data(), reason);
+            LogWarning("%s '%s' not swapped: %s\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), reason);
 
             //  Killed before the phase changes, or it might find there is no swap and open the program's channel.
 
@@ -1014,19 +1015,19 @@ namespace
             if (restarting)
             {
                 NotifyChannelServerExiting(process.Id());
-                LogWarning("Driver '%s' (process %u) killed to restart it\n", ProgramOf(id).Name().data(), process.Id());
+                LogWarning("%s '%s' (process %u) killed to restart it\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), process.Id());
             }
             else
             {
                 ParkCallersWhenServerExits(ProgramOf(id).Channels().serves_, milliseconds(0));
-                LogInfo("Driver '%s' (process %u) killed to stop it\n", ProgramOf(id).Name().data(), process.Id());
+                LogInfo("%s '%s' (process %u) killed to stop it\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), process.Id());
             }
 
             slot.kills_.fetch_add(1);
 
             if (!KillProcess(process))
             {
-                LogError("Driver '%s' (process %u) could not be killed\n", ProgramOf(id).Name().data(), process.Id());
+                LogError("%s '%s' (process %u) could not be killed\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), process.Id());
             }
         }
 
@@ -1049,7 +1050,7 @@ namespace
 
             if (!Fork(id, slot.Serving(), now, ProgramOf(id).StartFile(), slot.files_.Bytes()))
             {
-                LogError("Driver '%s' could not be started: retrying in %ld ms\n", ProgramOf(id).Name().data(), slot.next_delay_.count());
+                LogError("%s '%s' could not be started: retrying in %ld ms\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), slot.next_delay_.count());
                 ScheduleRestart(slot, now);
                 return;
             }
@@ -1088,7 +1089,7 @@ namespace
                 return false;
             }
 
-            driver_starts.Increment();
+            program_starts.Increment();
             slots[id].starts_.fetch_add(1);
 
             process.task_id_ = forked.Value();
@@ -1142,11 +1143,11 @@ namespace
 
 bool StartProgramManager()
 {
-    auto forked = task::GetTaskManager().ForkKernelTask(&manager_task, task::TaskDefinition{"driver manager"});
+    auto forked = task::GetTaskManager().ForkKernelTask(&manager_task, task::TaskDefinition{"program manager"});
 
     if (forked.Failed())
     {
-        LogError("The driver manager could not be started\n");
+        LogError("The program manager could not be started\n");
         return false;
     }
 
@@ -1236,12 +1237,14 @@ ProgramStatus GetProgramStatus(ProgramId id)
 {
     if (id >= ProgramId::COUNT)
     {
-        return ProgramStatus{"", ProgramState::STOPPED, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}};
+        return ProgramStatus{"", ProgramKind::DRIVER, ProgramState::STOPPED, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}};
     }
 
     const ProgramSlot &slot = slots[static_cast<uint32_t>(id)];
 
-    return ProgramStatus{ProgramOf(static_cast<uint32_t>(id)).Name().data(), slot.State(), slot.Serving().Id(), slot.starts_.load(),
+    const SystemProgram &program = ProgramOf(static_cast<uint32_t>(id));
+
+    return ProgramStatus{program.Name().data(), program.Kind(), slot.State(), slot.Serving().Id(), slot.starts_.load(),
                         slot.exits_.load(), slot.kills_.load(), slot.last_restart_delay_ms_.load(), slot.swaps_.load(), slot.failed_swaps_.load(),
                         slot.rollbacks_.load(), slot.version_.load(), slot.last_swap_failure_};
 }

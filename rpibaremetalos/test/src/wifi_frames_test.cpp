@@ -9,7 +9,7 @@
 
 #include "../../userland/drivers/wifi/frames.c"
 
-#include "../../userland/drivers/network/packet_ring_client.h"
+#include "../../userland/services/network/packet_ring_client.h"
 
 #include <string.h>
 

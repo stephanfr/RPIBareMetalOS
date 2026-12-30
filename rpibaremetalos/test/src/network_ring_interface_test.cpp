@@ -6,7 +6,7 @@
 
 //  The network service's interface to a NIC's driver, on the system calls below, which stand in for both.
 
-#include "../../userland/drivers/network/ring_interface.cpp"
+#include "../../userland/services/network/ring_interface.cpp"
 
 #include "heaps.h"
 

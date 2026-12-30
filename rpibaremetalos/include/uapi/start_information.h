@@ -9,9 +9,9 @@
 
 #include <stdint.h>
 
-//  Raised when a program built for the old value would no longer run.  A driver's record carries it.
+//  Raised when a program built for the old value would no longer run.  The record of each driver and service carries it.
 
-#define USER_ABI_VERSION            2
+#define USER_ABI_VERSION            3
 
 #define START_RANDOM_SIZE           32
 

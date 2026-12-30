@@ -165,21 +165,26 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
   committed test key.  It calls only `deps/minimalcrypto`, uses no FP/SIMD and is compiled by each component.  Cryptographic
   primitives come from that library: don't write one here.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),
-  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver or service, and `lib/` for what drivers
-  share), `library/` (heap, logging and random numbers for a program that links the libraries under `deps/`).
+  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share), `services/` (one
+  per service), `library/` (heap, logging and random numbers for a program that links the libraries under `deps/`).
 - **`include/`** -- only what components share: `uapi/` (the kernel/userland ABI), `hypervisor_config.h` and the
   low-level headers the supervisor and hypervisor also read.  A header only the kernel uses goes in `kernel/include/`.
 
-## EL0 Drivers
+## EL0 Drivers and Services
+
+A driver has a device, or stands in for one in tests.  A service has none: the filesystem, the network and the command line.  What this
+section says of drivers goes for services too, unless it is about devices.
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
 that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
 `<name>.drv` (`include/uapi/program_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
-The console's and SD card's drivers, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
-which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused.
-They are in `/drivers` as well, for `driver swap`.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
+A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.c`.  Its file is
+`<name>.svc`, in `/services` (`CARD_SERVICES`), and its commands are `list services` and `service swap NAME`.
+The console's and SD card's drivers, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
+`include/boot_bundle_config.h`), which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused.
+They are in `/drivers` and `/services` as well, for a swap.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.
 
@@ -193,18 +198,20 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   doesn't uses the standard class.
 
 - **The kernel runs drivers and services alike:** both are a `SystemProgram` (`services/system_program.h`), which the program manager
-  starts, restarts and swaps.  What differs is in `DeviceDriver` and `Service`, so the manager never asks which it has.
-- **A service has no device**, such as `userland/drivers/filesystem/`, and may link the libraries under
-  `deps/`.  Only such a program is compiled with kernel headers, for the interfaces a library shares with the kernel, and
-  its makefile rule, a call of `LIBRARY_PROGRAM`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
+  starts, restarts and swaps.  What differs is in `DeviceDriver` and `Service`: the manager
+  uses the kind only to check a file and to name it.
+- **The kind is signed,** as `kind_` in the record, and the kernel refuses a driver's file for a service and the reverse.  Only a service
+  may have a heap or rights to the system, and only a driver a device.
+- **A service may link the libraries under `deps/`.**  Only a service is compiled with kernel headers, for the interfaces a library shares with the kernel, and
+  its makefile rule, a call of `SERVICE`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
   `ProgramHeap`, as the OS's allocators mask interrupts.  Nothing constructed before `main()` may need the library's setup.
 
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
   - its channel in `channel_registry.h`;
-  - its record, naming the devices it opens, the channels it serves and calls, its rights to the system (`system_`, below), and
-    `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
+  - its record, naming its kind, the devices it opens and the channels it serves and calls, and for a service its rights to the system
+    (`system_`, below) and `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
   - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for.  The kernel refuses a file that asks
     for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
   - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
@@ -217,7 +224,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
 - **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and the command line works on volumes with `CardVolume`
-  (`userland/drivers/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
+  (`userland/services/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
   The program manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
   have been made.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
@@ -241,7 +248,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   service its sockets and the stack's state, so handles survive a swap, though not a crash or a kill.
 - **The state's layout has a number,** at the front of the state and in the record's `state_layout_`: raise both with any change to
   it.  A swap to a file with another number is refused, as the new version couldn't read the state;
-  `driver swap NAME drop-state` (`SwapState::DROP`) replaces the driver all the same, and its clients lose what they had open.
+  `driver swap NAME drop-state` or `service swap NAME drop-state` (`SwapState::DROP`) replaces it all the same, and its clients lose what they had open.
 - **A swapped driver's own connections to other channels end as it hands over,** so a NIC's driver takes the new service at once.
 - **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, for one client: the network
   service, or a test program.  `userland/drivers/test_nic/` is the reference.  Who has the rings, and what they are told, is
@@ -251,7 +258,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A client has the rings with `sc_ChannelMapRings()`,** which maps them, and only them, for one client at a time; it then attaches as
   `packet_ring.h` describes.  When a driver exits, the kernel clears the link and the token in the rings' status, so its client
   sees the link down until the next driver serves.  The rings are free again once the client is released and the driver has started afresh.
-- **The network service** (`userland/drivers/network/`) has the only TCP/IP stack, on the NICs' rings (`RingInterface`), and gives
+- **The network service** (`userland/services/network/`) has the only TCP/IP stack, on the NICs' rings (`RingInterface`), and gives
   programs and the kernel sockets (`include/uapi/network.h`).  It has one
   thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
   `SocketService` makes no system calls, so its tests run on the host.  What the stack knows of an interface goes out as the
@@ -271,7 +278,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
   It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
-- **The command line** (`userland/drivers/cli/`) has the console's input and runs all commands but some tests.  A new command goes
+- **The command line** (`userland/services/cli/`) has the console's input and runs all commands but some tests.  A new command goes
   in the program, as a function and a row of its table (`commands.cpp`).
 - **A test runs where the code it calls does.**  One that uses a service as any client can is in the program: `test_<name>.cpp`,
   over `TestRun` (`test_support.h`), with `program_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,

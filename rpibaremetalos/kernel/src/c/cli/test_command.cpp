@@ -5642,11 +5642,11 @@ namespace cli::commands
             return false;
         }
 
-        //  The driver manager runs hello.bin case 19 as the test-echo driver: started,
+        //  The program manager runs hello.bin case 19 as the test-echo driver: started,
         //      crashed twice and restarted after 100 then 200 ms, the calls made meanwhile waiting for it, hung at EL0 and killed, restarted after 400 ms, then
         //      stopped by a kill while it waits for a request.  Started again, its restart delay is back to 100 ms.
 
-        uint32_t CheckDriverManager(CLISessionContext &context)
+        uint32_t CheckProgramManager(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
@@ -5669,7 +5669,7 @@ namespace cli::commands
 
             if (process_id == 0)
             {
-                context << "  FAIL: the driver manager never started the test-echo driver\n";
+                context << "  FAIL: the program manager never started the test-echo driver\n";
                 StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
@@ -5688,7 +5688,7 @@ namespace cli::commands
 
                 if (restarted == 0)
                 {
-                    context << "  FAIL: the driver manager did not restart the crashed driver\n";
+                    context << "  FAIL: the program manager did not restart the crashed driver\n";
                     StopProgram(ProgramId::TEST_ECHO);
                     return failures + 1;
                 }
@@ -5732,7 +5732,7 @@ namespace cli::commands
 
             if (unhung == 0)
             {
-                context << "  FAIL: the driver manager did not kill and restart the hung driver\n";
+                context << "  FAIL: the program manager did not kill and restart the hung driver\n";
                 StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
@@ -5802,7 +5802,7 @@ namespace cli::commands
 
             if (failures == 0)
             {
-                context << "  driver manager OK\n";
+                context << "  program manager OK\n";
             }
 
             return failures;
@@ -6465,7 +6465,7 @@ namespace cli::commands
             constexpr uint32_t READS_AFTER = 10;
             constexpr size_t BLOCK_SIZE = 512;
 
-            //  Longer than the driver manager gives a swap.  The new driver's file is read from the same card, in turn with these
+            //  Longer than the program manager gives a swap.  The new driver's file is read from the same card, in turn with these
             //      reads: with sd.img's 512-byte clusters, some 90 calls that each wait for one of them.
 
             constexpr milliseconds SWAP_WAIT(35000);
@@ -6897,10 +6897,10 @@ namespace cli::commands
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console, sd-card and usb drivers\n";
+        context << "\ntest drivers: device access, channels, the program manager, and the hw-rng, console, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
-                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
+                                  drivers_test::CheckProgramManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
                                   drivers_test::CheckRollback(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +

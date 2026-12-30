@@ -116,7 +116,7 @@ typedef struct ProgramInformation
     uint32_t failed_swaps_;
     uint32_t rollbacks_;
     uint32_t last_restart_delay_ms_;
-    uint32_t reserved_;
+    uint32_t kind_;                     /* PROGRAM_KIND_* (program_record.h) */
 } ProgramInformation;
 
 #define STATISTIC_INFORMATION_VALUE     1       /* flags_: value_ is one */
