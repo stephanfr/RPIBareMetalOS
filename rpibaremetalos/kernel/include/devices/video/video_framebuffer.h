@@ -60,8 +60,8 @@ public:
     //      fb.Show(1 - fb.ShownBuffer());
     //
     //  TODO: NOT THREAD SAFE -- fix before a second user draws.  DrawTo, Show and the drawing calls read and write
-    //      draw_buffer_ and shown_buffer_ with no lock.  ConsoleVideoFrameBuffer's lock covers only its own putc, so a
-    //      DrawTo from another task while the console prints sends the console's text, or the other task's drawing,
+    //      draw_buffer_ and shown_buffer_ with no lock.  ConsoleVideoFrameBuffer draws from a task of its own, so a
+    //      DrawTo from another task meanwhile sends the console's text, or the other task's drawing,
     //      to the wrong buffer, and a Show can flip the screen away from the console.  Until a lock covers drawing
     //      and flipping together, only one owner may call DrawTo or Show.
 
@@ -135,8 +135,6 @@ public:
     }
 
 protected:
-
-    void ScrollUp(uint32_t rows, uint32_t fill_color);
 
     uint32_t NativePixel(uint32_t color) const
     {

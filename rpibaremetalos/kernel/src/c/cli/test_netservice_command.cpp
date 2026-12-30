@@ -929,7 +929,11 @@ namespace cli::commands
             const HelloProgram program(session.context, "socket client", CASE, UNTIL_STOPPED, {.calls_ = CapabilityFor(ChannelId::NETWORK)});
 
             session.Check(program.AwaitReport() == 0, "a program could not connect after swaps");
-            session.Check(Swap(SwapState::PASS_ON) && Swap(SwapState::PASS_ON), "a swap under a program failed");
+
+            const bool swapped = Swap(SwapState::PASS_ON) && Swap(SwapState::PASS_ON);
+
+            session.Check(swapped, minstd::format(buffer, "a swap under a program failed, or took too long; the last reason given: '{}'",
+                                                  GetDriverStatus(DriverId::NETWORK).last_swap_failure));
             session.Check(program.Read("gauge") != -1, "a program ended as the service was swapped");
             program.SetGauge(STOP);
 

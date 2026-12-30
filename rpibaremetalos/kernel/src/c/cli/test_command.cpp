@@ -4274,11 +4274,14 @@ namespace cli::commands
             return KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetMailboxRegisterBase()));
         }
 
-        //  IRQs masked: the probe flags are global, and the fault must be this load's.
+        //  EL2 writes its report of a fault straight to the UART, into the middle of anything still waiting there: hence the
+        //      flush here and in the like.  IRQs masked: the probe flags are global, and the fault must be this load's.
 
         bool ReadFaults(uint64_t physical_address)
         {
             uint32_t value;
+
+            FlushConsole();
 
             const uint64_t daif = SaveAndDisableIRQs();
             const bool read = ProbeDeviceRegister(reinterpret_cast<const volatile uint32_t *>(PhysicalToKernelVirtualAddress(physical_address)), value);
@@ -4567,6 +4570,8 @@ namespace cli::commands
 
         bool PairLoadFaults(uint64_t offset)
         {
+            FlushConsole();
+
             const uint64_t daif = SaveAndDisableIRQs();
 
             __device_probe_faulted = 0;
@@ -4839,6 +4844,8 @@ namespace cli::commands
         {
             volatile uint32_t *address = reinterpret_cast<volatile uint32_t *>(PhysicalToKernelVirtualAddress(physical_address));
 
+            FlushConsole();
+
             const uint64_t daif = SaveAndDisableIRQs();
             const uint32_t value = *address;
 
@@ -4868,10 +4875,6 @@ namespace cli::commands
             uint32_t failures = 0;
 
             const bool audit = Hypervisor::Stage2AuditOn();
-
-            //  EL2 writes its report straight to the UART, into the middle of anything still waiting there.
-
-            FlushConsole();
 
             if (ReadFaults(BlockedDmaPage()) == audit)
             {

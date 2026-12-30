@@ -25,6 +25,7 @@
 
 #include "devices/character_io.h"
 #include "devices/power_manager.h"
+#include "devices/video/console_video_framebuffer.h"
 #include "devices/video/video_framebuffer.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
@@ -238,6 +239,13 @@ extern "C" void kernel_main()
     GetSchedulerClock().Start(milliseconds{50});
 
     printf("Interrupts enabled\n");
+
+    auto screen = GetOSEntityRegistry().GetEntityByAlias<ConsoleVideoFrameBuffer>("HDMI");
+
+    if (screen.Successful() && !screen->StartPainting())
+    {
+        printf("Failed to start drawing the screen\n");
+    }
 
     if (!StartDriverManager())
     {

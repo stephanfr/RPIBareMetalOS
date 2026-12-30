@@ -2101,6 +2101,7 @@ int main(const StartInformation *start)
             }
 
             sc_Write("case 16: writing to a page stage-2 blocks\n");
+            sc_Sleep(20000);    //  for the line to go out, as EL2's report of the write doesn't wait for it
             *(volatile uint64_t *)payload = 0x16;
             sc_Write("case 16: NOT KILLED\n");
             break;
