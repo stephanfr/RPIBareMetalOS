@@ -14,7 +14,7 @@
 #include "devices/wifi_chip.h"
 #include "devices/wifi_join.h"
 #include "devices/wifi_proxy.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/mutex.h"
 #include "task/request_task.h"
 #include "task/tasks.h"
@@ -155,11 +155,11 @@ int RequestWiFi(const ManagementWiFi &request, const UUID &asker)
         }
 
         SetWiFiCountry(request.country_);
-        StartDriver(DriverId::WIFI);
+        StartProgram(ProgramId::WIFI);
         return MANAGEMENT_SUCCESS;
 
     case WIFI_ACTION_STOP:
-        StopDriver(DriverId::WIFI);
+        StopProgram(ProgramId::WIFI);
         return MANAGEMENT_SUCCESS;
 
     case WIFI_ACTION_PREFER_BAND:

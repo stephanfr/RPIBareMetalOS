@@ -18,7 +18,7 @@
 #include "heaps.h"
 #include "net/network.h"
 #include "platform/hypervisor.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/runnable.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
@@ -78,49 +78,49 @@ namespace
             return MANAGEMENT_BAD_REQUEST;
         }
 
-        const minstd::optional<DriverId> id = FindDriver(TextOf(swap.driver_));
+        const minstd::optional<ProgramId> id = FindProgram(TextOf(swap.program_));
 
         if (!id)
         {
             return MANAGEMENT_NOT_FOUND;
         }
 
-        return SwapDriver(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
+        return SwapProgram(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
     }
 
-    int ManageDriver(uint64_t request, uint64_t length)
+    int ManageProgram(uint64_t request, uint64_t length)
     {
-        ManagementDriver driver;
+        ManagementProgram program;
 
-        if (const int copied = CopyRequest(driver, request, length); copied != MANAGEMENT_SUCCESS)
+        if (const int copied = CopyRequest(program, request, length); copied != MANAGEMENT_SUCCESS)
         {
             return copied;
         }
 
-        const minstd::optional<DriverId> id = FindDriver(TextOf(driver.driver_));
+        const minstd::optional<ProgramId> id = FindProgram(TextOf(program.program_));
 
         if (!id)
         {
             return MANAGEMENT_NOT_FOUND;
         }
 
-        if (driver.reserved_ != 0)
+        if (program.reserved_ != 0)
         {
             return MANAGEMENT_BAD_REQUEST;
         }
 
-        switch (driver.action_)
+        switch (program.action_)
         {
-        case DRIVER_ACTION_START:
-            StartDriver(*id);
+        case PROGRAM_ACTION_START:
+            StartProgram(*id);
             return MANAGEMENT_SUCCESS;
 
-        case DRIVER_ACTION_STOP:
-            StopDriver(*id);
+        case PROGRAM_ACTION_STOP:
+            StopProgram(*id);
             return MANAGEMENT_SUCCESS;
 
-        case DRIVER_ACTION_RESTART:
-            RestartDriver(*id);
+        case PROGRAM_ACTION_RESTART:
+            RestartProgram(*id);
             return MANAGEMENT_SUCCESS;
 
         default:
@@ -269,7 +269,7 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
     case MANAGEMENT_COMMAND_RUNNING:
         return cli::KernelCommandRunning(task.ID()) ? 1 : 0;
 
-    case MANAGEMENT_SWAP_DRIVER:
+    case MANAGEMENT_SWAP_PROGRAM:
         return Swap(request, length);
 
     case MANAGEMENT_UPDATE_HYPERVISOR:
@@ -284,8 +284,8 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
     case MANAGEMENT_WIFI:
         return ManageWiFi(task, request, length);
 
-    case MANAGEMENT_DRIVER:
-        return ManageDriver(request, length);
+    case MANAGEMENT_PROGRAM:
+        return ManageProgram(request, length);
 
     default:
         return MANAGEMENT_BAD_REQUEST;

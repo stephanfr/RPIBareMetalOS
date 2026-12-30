@@ -476,8 +476,8 @@ static void HandOver(const TestNic *nic)
 {
     const PassedState state = {PASSED_LAYOUT, RingServerSave(&nic->server)};
 
-    sc_DriverPassState(&state, sizeof(state));
-    sc_DriverHandOver();
+    sc_ProgramPassState(&state, sizeof(state));
+    sc_ProgramHandOver();
 }
 
 //  Without what the old driver passed on, the client finds token 0 and attaches again, and the link is up.
@@ -487,7 +487,7 @@ static uint32_t TakeLinkState(TestNic *nic)
     PassedState state = {0};
     uint64_t length = 0;
 
-    if ((sc_DriverTakeState(&state, sizeof(state), &length) == DRIVER_SUCCESS) && (length == sizeof(state)) && (state.layout == PASSED_LAYOUT) &&
+    if ((sc_ProgramTakeState(&state, sizeof(state), &length) == PROGRAM_SUCCESS) && (length == sizeof(state)) && (state.layout == PASSED_LAYOUT) &&
         (RingServerRestore(&nic->server, &state.server) == 0))
     {
         return nic->server.link_up;
@@ -2624,7 +2624,7 @@ int main(const StartInformation *start)
     uint64_t page;
     uint64_t data_size;
 
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         return 1;
     }

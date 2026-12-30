@@ -134,15 +134,15 @@ sc_ChannelReceiveFrom:
     svc     #0
     ret
 
-    .globl sc_DriverTakeOver
-sc_DriverTakeOver:
-    mov     w8, #SYS_DRIVER_TAKE_OVER_NUMBER
+    .globl sc_ProgramTakeOver
+sc_ProgramTakeOver:
+    mov     w8, #SYS_PROGRAM_TAKE_OVER_NUMBER
     svc     #0
     ret
 
-    .globl sc_DriverHandOver
-sc_DriverHandOver:
-    mov     w8, #SYS_DRIVER_HAND_OVER_NUMBER
+    .globl sc_ProgramHandOver
+sc_ProgramHandOver:
+    mov     w8, #SYS_PROGRAM_HAND_OVER_NUMBER
     svc     #0
     ret
 
@@ -152,15 +152,15 @@ sc_ServerRestart:
     svc     #0
     ret
 
-    .globl sc_DriverPassState
-sc_DriverPassState:
-    mov     w8, #SYS_DRIVER_PASS_STATE_NUMBER
+    .globl sc_ProgramPassState
+sc_ProgramPassState:
+    mov     w8, #SYS_PROGRAM_PASS_STATE_NUMBER
     svc     #0
     ret
 
-    .globl sc_DriverTakeState
-sc_DriverTakeState:
-    mov     w8, #SYS_DRIVER_TAKE_STATE_NUMBER
+    .globl sc_ProgramTakeState
+sc_ProgramTakeState:
+    mov     w8, #SYS_PROGRAM_TAKE_STATE_NUMBER
     svc     #0
     ret
 
@@ -182,9 +182,9 @@ sc_EventWait:
     svc     #0
     ret
 
-    .globl sc_DriverPassMoreState
-sc_DriverPassMoreState:
-    mov     w8, #SYS_DRIVER_PASS_MORE_STATE_NUMBER
+    .globl sc_ProgramPassMoreState
+sc_ProgramPassMoreState:
+    mov     w8, #SYS_PROGRAM_PASS_MORE_STATE_NUMBER
     svc     #0
     ret
 

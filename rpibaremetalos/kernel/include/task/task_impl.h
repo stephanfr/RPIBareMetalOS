@@ -16,8 +16,8 @@
 #include "devices/user_devices.h"
 #include "task/kernel_trust.h"
 #include "task/channels.h"
-#include "services/driver_manager.h"
-#include "services/kept_driver_file.h"
+#include "services/program_manager.h"
+#include "services/kept_program_file.h"
 
 #include "platform/exception_manager.h"
 #include "platform/address_space.h"
@@ -289,9 +289,9 @@ namespace task
                 ReleaseChannels(*this);
             }
 
-            //  A driver whose file was refused has no grants to tell it by.
+            //  A program whose file was refused has no grants to tell it by.
 
-            if (expected_driver_.has_value())
+            if (expected_program_.has_value())
             {
                 NotifyProcessReleased(user_visible_id_);
             }
@@ -322,21 +322,21 @@ namespace task
         TaskResultCodes MoveToUserSpace(unsigned long arg);
 
     protected:
-        const minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> &DriverToRun() const { return expected_driver_; }
+        const minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> &ProgramToRun() const { return expected_program_; }
 
-        minstd::byte_view KeptDriverFileBytes() const { return kept_driver_file_; }
+        minstd::byte_view KeptProgramFileBytes() const { return kept_program_file_; }
 
-        //  Once: the file it read and runs, for the driver manager to take.
+        //  Once: the file it read and runs, for the program manager to take.
 
-        void OfferDriverFile(KeptDriverFilePointer file)
+        void OfferProgramFile(KeptProgramFilePointer file)
         {
-            read_driver_file_ = minstd::move(file);
-            driver_file_offered_.store(true, minstd::memory_order_release);
+            read_program_file_ = minstd::move(file);
+            program_file_offered_.store(true, minstd::memory_order_release);
         }
 
         //  Before the task reaches EL0.
 
-        void Grant(const DriverGrants &grants)
+        void Grant(const ProgramGrants &grants)
         {
             device_capabilities_ = grants.devices_;
             channel_grants_ = grants.channels_;
@@ -452,15 +452,15 @@ namespace task
         minstd::fixed_string<128> binary_path_;                 //  set by ForkUserTask, read by MoveToUserSpace
         unsigned long user_arg_ = 0;                            //  what a user task finds in its start information
         uint64_t user_heap_break_ = USER_HEAP_BASE;
-        uint64_t user_heap_limit_ = USER_HEAP_TOP;              //  a driver's is its record's
+        uint64_t user_heap_limit_ = USER_HEAP_TOP;              //  a system program's is its record's
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;
         uint32_t system_rights_ = 0;
-        minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver_;    //  empty: not a driver
-        minstd::byte_view kept_driver_file_;                    //  what a driver loads from; empty: binary_path_
-        KeptDriverFilePointer read_driver_file_;                //  the taker's once driver_file_offered_ is set
-        minstd::atomic<bool> driver_file_offered_{false};
+        minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program_;  //  empty: not a system program
+        minstd::byte_view kept_program_file_;                   //  what a program loads from; empty: binary_path_
+        KeptProgramFilePointer read_program_file_;              //  the taker's once program_file_offered_ is set
+        minstd::atomic<bool> program_file_offered_{false};
         ProcessEvents events_{user_visible_id_};
         ChannelConnections channel_connections_;
 
@@ -489,14 +489,14 @@ namespace task
 
         bool HasSystemRights(uint32_t rights) const { return (system_rights_ & rights) == rights; }
 
-        //  For the driver manager alone.  Empty if it has read none yet, or loaded from a kept one.
+        //  For the program manager alone.  Empty if it has read none yet, or loaded from a kept one.
 
-        KeptDriverFilePointer TakeDriverFile()
+        KeptProgramFilePointer TakeProgramFile()
         {
-            return driver_file_offered_.exchange(false, minstd::memory_order_acquire) ? minstd::move(read_driver_file_) : KeptDriverFilePointer();
+            return program_file_offered_.exchange(false, minstd::memory_order_acquire) ? minstd::move(read_program_file_) : KeptProgramFilePointer();
         }
 
-        bool Runs(const ExpectedDriver &driver) const { return expected_driver_.has_value() && (&expected_driver_->get() == &driver); }
+        bool Runs(const ExpectedProgram &program) const { return expected_program_.has_value() && (&expected_program_->get() == &program); }
 
         //  Used only by the task's own system calls, and by the reaper once it can make no more.
 

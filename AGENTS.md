@@ -174,7 +174,7 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
 that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
-`<name>.drv` (`include/uapi/driver_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
+`<name>.drv` (`include/uapi/program_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
 The console's and SD card's drivers, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `include/boot_bundle_config.h`),
@@ -192,7 +192,9 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   controller that behaves differently overrides a virtual of the standard one (`sdhci_controllers.cpp`); one that
   doesn't uses the standard class.
 
-- **A service is a driver without a device**, such as `userland/drivers/filesystem/`, and may link the libraries under
+- **The kernel runs drivers and services alike:** both are a `SystemProgram` (`services/system_program.h`), which the program manager
+  starts, restarts and swaps.  What differs is in `DeviceDriver` and `Service`, so the manager never asks which it has.
+- **A service has no device**, such as `userland/drivers/filesystem/`, and may link the libraries under
   `deps/`.  Only such a program is compiled with kernel headers, for the interfaces a library shares with the kernel, and
   its makefile rule, a call of `LIBRARY_PROGRAM`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
   `ProgramHeap`, as the OS's allocators mask interrupts.  Nothing constructed before `main()` may need the library's setup.
@@ -203,20 +205,20 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   - its channel in `channel_registry.h`;
   - its record, naming the devices it opens, the channels it serves and calls, its rights to the system (`system_`, below), and
     `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
-  - its entry in `DRIVERS` (`driver_manager.cpp`), with the most its record may ask for.  The kernel refuses a file that asks
-    for more, belongs to another driver or isn't signed by a key it trusts, and the driver stays down (`REFUSED`);
-  - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
+  - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for.  The kernel refuses a file that asks
+    for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
+  - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
     before every start, restarts and swaps included (the WiFi chip's power cycle).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
   single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.  A block through a mediated data
   port takes one `sc_DeviceTransfer`, falling back to single reads on `DEVICE_NOT_SUPPORTED`.
 - **The protocol** is a header in `include/uapi`.  The kernel's proxy treats whatever the driver writes as untrusted.
-- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  While a
+- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartProgram`.  While a
   driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
 - **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and the command line works on volumes with `CardVolume`
   (`userland/drivers/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
-  The driver manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
+  The program manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
   have been made.
 - **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
@@ -228,12 +230,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A bus master's DMA memory belongs to its device,** not to a channel: `dma_size` in its row of `user_device_registry.cpp`.  The
   driver has it non-cacheable at `registers + DEVICE_DMA_OFFSET`, and copies between it and its channel's data area, so no client
   shares memory with the device.
-- **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
-  `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
-  replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
+- **Every driver and service can be replaced while it runs:** it calls `sc_ProgramTakeOver()` before it opens anything, and
+  `sc_ProgramHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/program_swap.h`).  `SwapProgram()` then
+  replaces it without failing a call.  A driver with a reset function has its device reset between the two: its proxy's
   listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
-- **What clients would lose in a swap is passed on:** the old driver calls `sc_DriverPassState()` before it hands over, and
-  `sc_DriverPassMoreState()` for each further piece; the new one calls `sc_DriverTakeState()` for each, before its first receive.  A
+- **What clients would lose in a swap is passed on:** the old driver calls `sc_ProgramPassState()` before it hands over, and
+  `sc_ProgramPassMoreState()` for each further piece; the new one calls `sc_ProgramTakeState()` for each, before its first receive.  A
   piece is at most 64 KB, and a driver has 4, and one more for each 64 KB of its `max_heap_`.  The new one checks all of it and
   starts without it if it makes no sense.  The filesystem service passes its open files (`service_state.h`) and the network
   service its sockets and the stack's state, so handles survive a swap, though not a crash or a kill.
@@ -272,7 +274,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **The command line** (`userland/drivers/cli/`) has the console's input and runs all commands but some tests.  A new command goes
   in the program, as a function and a row of its table (`commands.cpp`).
 - **A test runs where the code it calls does.**  One that uses a service as any client can is in the program: `test_<name>.cpp`,
-  over `TestRun` (`test_support.h`), with `driver_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,
+  over `TestRun` (`test_support.h`), with `program_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,
   or `hello.bin` as a second program, is in the kernel (`kernel/src/c/cli/`): a `test` that the program doesn't have goes there as text
   (`cli/kernel_commands.h`).  The kernel runs one at a time on a task of its own, so it goes on if the command line is replaced meanwhile.
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
@@ -285,7 +287,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A big buffer that the kernel takes often is a `PageBuffer`** (`platform/page_buffer.h`), not a block of its heap: the heap never
   merges freed blocks, and holds back over a hundred on each core before it uses one again.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
-  it then calls `sc_DriverHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
+  it then calls `sc_ProgramHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
 - **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain

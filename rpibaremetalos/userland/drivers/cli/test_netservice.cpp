@@ -17,13 +17,13 @@
 #include <minimaltcpip.h>
 
 #include "channel_handle.h"
-#include "driver_control.h"
 #include "heaps.h"
 #include "inspect.h"
 #include "net/network_calls.h"
 #include "net/network_client.h"
 #include "network_settings.h"
 #include "packet_ring.h"
+#include "program_control.h"
 #include "system_calls.h"
 #include "test_nic_client.h"
 #include "test_support.h"
@@ -500,9 +500,9 @@ namespace
             return;
         }
 
-        const DriverInformation first = DriverNow("network");
+        const ProgramInformation first = ProgramNow("network");
         const uint64_t start = NowUs();
-        DriverInformation before = first;
+        ProgramInformation before = first;
         uint32_t asked = 0;
         size_t next_swap = 0;           //  once so much has come back
         bool all_sent = false;
@@ -540,13 +540,13 @@ namespace
                 continue;               //  nothing is read until the peer stops reading, too
             }
 
-            if ((asked > 0) && !SwapEnded(before, DriverNow("network")))
+            if ((asked > 0) && !SwapEnded(before, ProgramNow("network")))
             {
                 next_swap = received + BYTES_BETWEEN_SWAPS;
             }
             else if ((received >= next_swap) && (asked < swaps))
             {
-                before = DriverNow("network");
+                before = ProgramNow("network");
                 asked += RequestSwap("network") ? 1 : 0;
             }
             else if ((received >= next_swap) && !all_sent)
@@ -572,9 +572,9 @@ namespace
 
         const uint64_t elapsed = NowUs() - start;
 
-        run.Check(Await([&]() { return SwapEnded(before, DriverNow("network")); }, SWAP_LIMIT), "a swap did not end");
+        run.Check(Await([&]() { return SwapEnded(before, ProgramNow("network")); }, SWAP_LIMIT), "a swap did not end");
 
-        const DriverInformation after = DriverNow("network");
+        const ProgramInformation after = ProgramNow("network");
 
         if (ok && run.Check(all_sent && (received == sent), "a stream's echo stopped short as the service was swapped") &&
             run.Check((after.swaps_ == first.swaps_ + swaps) && (after.failed_swaps_ == first.failed_swaps_), "not every swap succeeded"))
@@ -744,19 +744,19 @@ namespace
     void CheckDriverRestarts(ServiceRun &run)
     {
         line_buffer line;
-        const uint32_t starts = DriverNow("test-nic").starts_;
-        const uint32_t driver = DriverNow("test-nic").process_id_;
-        const uint32_t service = DriverNow("network").process_id_;
+        const uint32_t starts = ProgramNow("test-nic").starts_;
+        const uint32_t driver = ProgramNow("test-nic").process_id_;
+        const uint32_t service = ProgramNow("network").process_id_;
         NetworkInterface interface = {};
         TestNicReply reply = {};
 
         const auto recovered = [&](uint32_t expected_starts)
         {
-            return Await([&]() { return DriverNow("test-nic").starts_ == expected_starts; }) && AwaitPing();
+            return Await([&]() { return ProgramNow("test-nic").starts_ == expected_starts; }) && AwaitPing();
         };
 
-        RestartDriver("test-nic");
-        run.Check(Await([&]() { return DriverNow("test-nic").process_id_ != driver; }), "the NIC driver wasn't killed");
+        RestartProgram("test-nic");
+        run.Check(Await([&]() { return ProgramNow("test-nic").process_id_ != driver; }), "the NIC driver wasn't killed");
 
         const NetworkAnswer stranded =
             AskNetwork({.operation = NETWORK_PING, .address = Ipv4(TEST_NIC_PEER_ADDRESS), .length = PING_BYTES, .timeout_ms = 3000, .sequence = 0});
@@ -779,9 +779,9 @@ namespace
         run.Check(AwaitInterface(interface, [&]() { return interface.link_up == 0; }), "the service didn't see the link go down");
         run.Check(TestNicCall(TEST_NIC_REQUEST_SET_LINK, 1, reply) == CHANNEL_SUCCESS, "the link-up request failed");
         run.Check(recovered(starts + 2), "the service didn't see the link come up");
-        run.Check(DriverNow("network").process_id_ == service, "the service was restarted");
+        run.Check(ProgramNow("network").process_id_ == service, "the service was restarted");
         run << minstd::format(line, "  the NIC driver restarted {} times, and its link went down and up, under one service\n",
-                              DriverNow("test-nic").starts_ - starts);
+                              ProgramNow("test-nic").starts_ - starts);
     }
 
     //  A new service has none of the old one's handles, and the kernel tells it to use DHCP again.
@@ -790,7 +790,7 @@ namespace
     {
         line_buffer line;
         const uint32_t failures = run.Failures();
-        const uint32_t before = DriverNow("network").process_id_;
+        const uint32_t before = ProgramNow("network").process_id_;
         const NetworkAnswer socket = AskNetwork({.operation = NETWORK_OPEN_UDP});
         const int64_t start = NetworkNow();
         NetworkInterface interface = {};
@@ -799,7 +799,7 @@ namespace
         run.Check(replace(), how);
         run.Check(Await([&]()
                         {
-                            const uint32_t now = DriverNow("network").process_id_;
+                            const uint32_t now = ProgramNow("network").process_id_;
                             return (now != 0) && (now != before);
                         }),
                   "no new service");
@@ -873,7 +873,7 @@ namespace
 
     bool Kill()
     {
-        return RestartDriver("network");
+        return RestartProgram("network");
     }
 
     bool SwapWithoutState()
@@ -885,7 +885,7 @@ namespace
 
     bool CheckBuild(ServiceRun &run)
     {
-        if (!run.Check(Await([]() { return DriverNow("network").process_id_ != 0; }), "the service didn't start"))
+        if (!run.Check(Await([]() { return ProgramNow("network").process_id_ != 0; }), "the service didn't start"))
         {
             return false;
         }
@@ -911,7 +911,7 @@ namespace
             return;
         }
 
-        const DriverInformation status = DriverNow("network");
+        const ProgramInformation status = ProgramNow("network");
 
         run.Check((interface.mtu == PACKET_RING_MAX_FRAME - 14) && (interface.mac[0] == 0x02) && (interface.mac[5] == 0x01), "the interface isn't the test NIC");
         run << minstd::format(line, "  service {} up, version {}, on {}\n", status.process_id_, status.version_,
@@ -958,12 +958,12 @@ void TestNetService(cli::CommandParser &, Session &session)
     ServiceRun run(session, *sent, *received);
 
     DeconfigureNetworkInterface(INTERFACE_NAME);
-    run.Check(StartDriver("test-nic"), "the test NIC driver could not be started");
+    run.Check(StartProgram("test-nic"), "the test NIC driver could not be started");
 
     CheckService(run);
 
     DeconfigureNetworkInterface(INTERFACE_NAME);
-    run.Check(StopDriver("test-nic") && Await([]() { return DriverNow("test-nic").process_id_ == 0; }), "the test NIC driver didn't stop");
+    run.Check(StopProgram("test-nic") && Await([]() { return ProgramNow("test-nic").process_id_ == 0; }), "the test NIC driver didn't stop");
 
     run.End("network service test");
 }

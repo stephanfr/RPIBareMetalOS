@@ -24,7 +24,7 @@
 
 #define INSPECT_SYSTEM                  1       /* one SystemInformation */
 #define INSPECT_TASKS                   2       /* TaskInformation */
-#define INSPECT_DRIVERS                 3       /* DriverInformation */
+#define INSPECT_PROGRAMS                3       /* ProgramInformation */
 #define INSPECT_STATISTICS              4       /* StatisticInformation */
 #define INSPECT_DEVICE_TREE             5       /* the firmware's, a flattened device tree: here an entry is a byte */
 #define INSPECT_TRACED_FRAMES           6       /* TracedFrameInformation, of every interface; MANAGEMENT_NOT_RUNNING without a network service */
@@ -102,7 +102,7 @@ typedef struct TaskInformation
     uint32_t flags_;
 } TaskInformation;
 
-typedef struct DriverInformation
+typedef struct ProgramInformation
 {
     char name_[32];
     char state_[24];
@@ -117,7 +117,7 @@ typedef struct DriverInformation
     uint32_t rollbacks_;
     uint32_t last_restart_delay_ms_;
     uint32_t reserved_;
-} DriverInformation;
+} ProgramInformation;
 
 #define STATISTIC_INFORMATION_VALUE     1       /* flags_: value_ is one */
 #define STATISTIC_INFORMATION_ELEMENT   2       /* one of an array's elements, which each have an entry */

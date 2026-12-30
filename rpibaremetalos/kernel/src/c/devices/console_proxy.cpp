@@ -16,7 +16,7 @@
 #include "heaps.h"
 #include "os_entity.h"
 #include "platform/hypervisor.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/system_stats.h"
 #include "synchronization.h"
@@ -449,7 +449,7 @@ namespace
                 {
                     if (may_block)
                     {
-                        RestartDriver(DriverId::CONSOLE);
+                        RestartProgram(ProgramId::CONSOLE);
                     }
 
                     break;

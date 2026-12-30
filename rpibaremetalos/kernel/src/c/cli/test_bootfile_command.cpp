@@ -15,7 +15,7 @@
 #include "devices/physical_timer.h"
 #include "filesystem/boot_file.h"
 #include "heaps.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/tasks.h"
 #include "uapi/filesystem.h"
 
@@ -32,17 +32,17 @@ namespace cli::commands
 
         bool RestartService()
         {
-            const uint32_t starts = GetDriverStatus(DriverId::FILESYSTEM).starts;
+            const uint32_t starts = GetProgramStatus(ProgramId::FILESYSTEM).starts;
             const auto deadline = PhysicalTimer::Now() + LIMIT;
 
-            RestartDriver(DriverId::FILESYSTEM);
+            RestartProgram(ProgramId::FILESYSTEM);
 
-            while ((GetDriverStatus(DriverId::FILESYSTEM).starts == starts) && (PhysicalTimer::Now() < deadline))
+            while ((GetProgramStatus(ProgramId::FILESYSTEM).starts == starts) && (PhysicalTimer::Now() < deadline))
             {
                 task::Task::GetTask().SleepFor(POLL);
             }
 
-            return GetDriverStatus(DriverId::FILESYSTEM).starts != starts;
+            return GetProgramStatus(ProgramId::FILESYSTEM).starts != starts;
         }
 
         bool CheckBootFile(CLISessionContext &context)

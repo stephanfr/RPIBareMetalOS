@@ -6,7 +6,7 @@
 
 #include <atomic>
 
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
 #include "task/wait_queue.h"
@@ -100,7 +100,7 @@ NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data, 
 
     if (answer.channel_ == CHANNEL_TIMED_OUT)
     {
-        RestartDriver(DriverId::NETWORK);
+        RestartProgram(ProgramId::NETWORK);
     }
     else if ((answer.channel_ == CHANNEL_SUCCESS) &&
              ((call.reply_length != sizeof(answer.reply_)) || (answer.reply_.length != call.data_in_length) || (call.data_in_length > received.length())))

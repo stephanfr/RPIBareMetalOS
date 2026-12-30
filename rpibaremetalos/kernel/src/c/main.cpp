@@ -32,7 +32,7 @@
 #include "devices/wifi_proxy.h"
 #include "devices/wifi_requests.h"
 #include "task/channels.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "devices/scheduler_clock.h"
 
 #include "devices/deadline_timer.h"
@@ -248,7 +248,7 @@ extern "C" void kernel_main()
         printf("Failed to start drawing the screen\n");
     }
 
-    if (!StartDriverManager())
+    if (!StartProgramManager())
     {
         printf("Failed to start the driver manager\n");
     }
@@ -257,7 +257,7 @@ extern "C" void kernel_main()
     StartWiFiTask();
     StartWiFiRequests();
 
-    if (!AwaitBundleDrivers())
+    if (!AwaitBundlePrograms())
     {
         printf("The console, SD card or filesystem driver is not serving\n");
     }
@@ -275,7 +275,7 @@ extern "C" void kernel_main()
         printf("Failed to start the kernel's commands\n");
     }
 
-    StartDriver(DriverId::CLI);
+    StartProgram(ProgramId::CLI);
 
     //  Nothing is left for this task to do.  Block for good rather than idle in WFI: a runnable task at priority 1
     //      competes with every task on core 0 and wins ties against tasks just woken there.

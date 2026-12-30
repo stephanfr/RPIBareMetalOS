@@ -2,11 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "driver_record.h"
+#include "program_record.h"
 #include "channels.h"
 
-DRIVER_RECORD = {
-    DRIVER_RECORD_HEADER,
+PROGRAM_RECORD = {
+    PROGRAM_RECORD_HEADER,
     .version_ = 1000,
     .name_ = "test-echo",
     .serves_ = {CHANNEL_NAME_TEST_ECHO},

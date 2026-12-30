@@ -2,22 +2,22 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "services/driver_file.h"
+#include "services/program_file.h"
 
 #include <stddef.h>
 
-#include "uapi/driver_record.h"
 #include "uapi/management.h"
+#include "uapi/program_record.h"
 #include "uapi/user_devices.h"
 
 namespace
 {
     using minstd::byte_view;
     using minstd::string_view;
-    using Code = DriverFileResultCodes;
+    using Code = ProgramFileResultCodes;
 
-    static_assert(DRIVER_FILE_RECORD_OFFSET == SIGNED_IMAGE_HEADER_SIZE, "the record follows the signed-image header");
-    static_assert((DRIVER_NAME_LENGTH == CHANNEL_NAME_LENGTH) && (DRIVER_NAME_LENGTH == DEVICE_NAME_LENGTH), "one length for every name");
+    static_assert(PROGRAM_FILE_RECORD_OFFSET == SIGNED_IMAGE_HEADER_SIZE, "the record follows the signed-image header");
+    static_assert((PROGRAM_NAME_LENGTH == CHANNEL_NAME_LENGTH) && (PROGRAM_NAME_LENGTH == DEVICE_NAME_LENGTH), "one length for every name");
 
     constexpr uint64_t HEAP_PAGE = 4096;
 
@@ -40,7 +40,7 @@ namespace
 
     NameResult NameAt(byte_view record, size_t offset)
     {
-        const byte_view field = record.subview(offset, DRIVER_NAME_LENGTH);
+        const byte_view field = record.subview(offset, PROGRAM_NAME_LENGTH);
         size_t length = 0;
 
         while ((length < field.length()) && (field[length] != 0))
@@ -48,7 +48,7 @@ namespace
             length++;
         }
 
-        if ((length >= DRIVER_NAME_LENGTH) || !AllZero(field.subview(length)))
+        if ((length >= PROGRAM_NAME_LENGTH) || !AllZero(field.subview(length)))
         {
             return minstd::unexpected(Code::MALFORMED);
         }
@@ -67,7 +67,7 @@ namespace
 
         for (uint32_t i = 0; i < count; i++)
         {
-            const NameResult name = NameAt(record, offset + i * DRIVER_NAME_LENGTH);
+            const NameResult name = NameAt(record, offset + i * PROGRAM_NAME_LENGTH);
 
             if (!name)
             {
@@ -114,9 +114,9 @@ namespace
     }
 } // namespace
 
-DriverFileResult OpenDriverFile(byte_view file, const ExpectedDriver &expected, const TrustedKeys &keys)
+ProgramFileResult OpenProgramFile(byte_view file, const ExpectedProgram &expected, const TrustedKeys &keys)
 {
-    const SignedImagePolicy policy = {.type = SIGNED_IMAGE_TYPE_DRIVER,
+    const SignedImagePolicy policy = {.type = SIGNED_IMAGE_TYPE_PROGRAM,
                                       .header_offset = 0,
                                       .minimum_version = expected.minimum_version_,
                                       .key_count = keys.count_,
@@ -129,39 +129,39 @@ DriverFileResult OpenDriverFile(byte_view file, const ExpectedDriver &expected, 
         return minstd::unexpected(FromSignedImageResult(verified));
     }
 
-    if (info.length <= DRIVER_FILE_IMAGE_OFFSET)
+    if (info.length <= PROGRAM_FILE_IMAGE_OFFSET)
     {
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    const DriverGrantsResult grants = CheckDriverRecord(file.subview(DRIVER_FILE_RECORD_OFFSET, sizeof(DriverRecord)), expected);
+    const ProgramGrantsResult grants = CheckProgramRecord(file.subview(PROGRAM_FILE_RECORD_OFFSET, sizeof(ProgramRecord)), expected);
 
     if (!grants)
     {
         return minstd::unexpected(grants.error());
     }
 
-    return DriverFile{.version_ = info.image_version, .grants_ = *grants, .image_ = file.first(info.length).subview(DRIVER_FILE_IMAGE_OFFSET)};
+    return ProgramFile{.version_ = info.image_version, .grants_ = *grants, .image_ = file.first(info.length).subview(PROGRAM_FILE_IMAGE_OFFSET)};
 }
 
-DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &expected)
+ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &expected)
 {
-    if ((record.length() != sizeof(DriverRecord)) || (record.le32(offsetof(DriverRecord, magic_)) != DRIVER_RECORD_MAGIC))
+    if ((record.length() != sizeof(ProgramRecord)) || (record.le32(offsetof(ProgramRecord, magic_)) != PROGRAM_RECORD_MAGIC))
     {
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    if (record.le32(offsetof(DriverRecord, abi_version_)) != USER_ABI_VERSION)
+    if (record.le32(offsetof(ProgramRecord, abi_version_)) != USER_ABI_VERSION)
     {
         return minstd::unexpected(Code::WRONG_ABI);
     }
 
-    if ((record.le32(offsetof(DriverRecord, reserved_)) != 0) || !AllZero(record.subview(offsetof(DriverRecord, reserved_fields_))))
+    if ((record.le32(offsetof(ProgramRecord, reserved_)) != 0) || !AllZero(record.subview(offsetof(ProgramRecord, reserved_fields_))))
     {
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    const NameResult name = NameAt(record, offsetof(DriverRecord, name_));
+    const NameResult name = NameAt(record, offsetof(ProgramRecord, name_));
 
     if (!name)
     {
@@ -170,12 +170,12 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
 
     if (*name != expected.name_)
     {
-        return minstd::unexpected(Code::WRONG_DRIVER);
+        return minstd::unexpected(Code::WRONG_PROGRAM);
     }
 
-    const CapabilitiesResult devices = Named(record, offsetof(DriverRecord, devices_), DRIVER_RECORD_MAX_DEVICES, FindUserDeviceId);
-    const CapabilitiesResult serves = Named(record, offsetof(DriverRecord, serves_), DRIVER_RECORD_MAX_SERVES, FindChannel);
-    const CapabilitiesResult calls = Named(record, offsetof(DriverRecord, calls_), DRIVER_RECORD_MAX_CALLS, FindChannel);
+    const CapabilitiesResult devices = Named(record, offsetof(ProgramRecord, devices_), PROGRAM_RECORD_MAX_DEVICES, FindUserDeviceId);
+    const CapabilitiesResult serves = Named(record, offsetof(ProgramRecord, serves_), PROGRAM_RECORD_MAX_SERVES, FindChannel);
+    const CapabilitiesResult calls = Named(record, offsetof(ProgramRecord, calls_), PROGRAM_RECORD_MAX_CALLS, FindChannel);
 
     for (const CapabilitiesResult *table : {&devices, &serves, &calls})
     {
@@ -185,7 +185,7 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
         }
     }
 
-    const byte_view heap = record.subview(offsetof(DriverRecord, max_heap_), sizeof(uint64_t));
+    const byte_view heap = record.subview(offsetof(ProgramRecord, max_heap_), sizeof(uint64_t));
     const uint64_t max_heap = heap.le32(0) | (static_cast<uint64_t>(heap.le32(4)) << 32);
 
     if ((max_heap % HEAP_PAGE) != 0)
@@ -193,7 +193,7 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    const uint32_t system = record.le32(offsetof(DriverRecord, system_));
+    const uint32_t system = record.le32(offsetof(ProgramRecord, system_));
 
     if (!Within(system, SYSTEM_RIGHTS))
     {
@@ -205,10 +205,10 @@ DriverGrantsResult CheckDriverRecord(byte_view record, const ExpectedDriver &exp
         return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
     }
 
-    return DriverGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap, .system_ = system};
+    return ProgramGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap, .system_ = system};
 }
 
-string_view ToString(DriverFileResultCodes code)
+string_view ToString(ProgramFileResultCodes code)
 {
     switch (code)
     {
@@ -222,7 +222,7 @@ string_view ToString(DriverFileResultCodes code)
         return "not signed by a key this kernel trusts";
     case Code::MALFORMED:
         return "malformed";
-    case Code::WRONG_DRIVER:
+    case Code::WRONG_PROGRAM:
         return "another driver's file";
     case Code::WRONG_ABI:
         return "built for another version of the user ABI";

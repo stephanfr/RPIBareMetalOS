@@ -6,7 +6,7 @@
 
 #include "devices/usb_calls.h"
 
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
 
@@ -36,7 +36,7 @@ UsbAnswer AskUsb(const UsbCall &call)
 
     if (result == CHANNEL_TIMED_OUT)
     {
-        RestartDriver(DriverId::USB);
+        RestartProgram(ProgramId::USB);
     }
 
     if ((result == CHANNEL_SUCCESS) && (request.reply_length != call.reply_.length()))

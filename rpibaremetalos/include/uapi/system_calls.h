@@ -31,16 +31,16 @@
 #define SYS_CHANNEL_CONNECT_NUMBER  18
 #define SYS_CHANNEL_CALL_NUMBER     19
 #define SYS_CHANNEL_RECEIVE_FROM_NUMBER 20
-#define SYS_DRIVER_TAKE_OVER_NUMBER 21
-#define SYS_DRIVER_HAND_OVER_NUMBER 22
+#define SYS_PROGRAM_TAKE_OVER_NUMBER 21
+#define SYS_PROGRAM_HAND_OVER_NUMBER 22
 #define SYS_SERVER_RESTART_NUMBER   23
-#define SYS_DRIVER_PASS_STATE_NUMBER 24
-#define SYS_DRIVER_TAKE_STATE_NUMBER 25
+#define SYS_PROGRAM_PASS_STATE_NUMBER 24
+#define SYS_PROGRAM_TAKE_STATE_NUMBER 25
 
 #define SYS_CHANNEL_NOTIFY_NUMBER   26
 #define SYS_CHANNEL_MAP_RINGS_NUMBER 27
 #define SYS_EVENT_WAIT_NUMBER       28
-#define SYS_DRIVER_PASS_MORE_STATE_NUMBER 29
+#define SYS_PROGRAM_PASS_MORE_STATE_NUMBER 29
 
 #define SYS_CONSOLE_READ_NUMBER     30
 #define SYS_MANAGE_NUMBER           31
@@ -56,9 +56,9 @@
 #include <stdint.h>
 
 #include "channels.h"
-#include "driver_swap.h"
 #include "inspection.h"
 #include "management.h"
+#include "program_swap.h"
 #include "user_devices.h"
 #include "user_statistics.h"
 
@@ -112,13 +112,13 @@ extern "C"
 
     int sc_ChannelNotify(uint32_t handle, uint32_t client);
 
-    //  Replacing a running driver: see driver_swap.h.
+    //  Replacing a running driver: see program_swap.h.
 
-    int sc_DriverTakeOver(void);
-    int sc_DriverHandOver(void);
-    int sc_DriverPassState(const void *state, uint64_t length);
-    int sc_DriverPassMoreState(const void *state, uint64_t length);
-    int sc_DriverTakeState(void *state, uint64_t capacity, uint64_t *length);
+    int sc_ProgramTakeOver(void);
+    int sc_ProgramHandOver(void);
+    int sc_ProgramPassState(const void *state, uint64_t length);
+    int sc_ProgramPassMoreState(const void *state, uint64_t length);
+    int sc_ProgramTakeState(void *state, uint64_t capacity, uint64_t *length);
 
     //  For the command line: see management.h and inspection.h.
 

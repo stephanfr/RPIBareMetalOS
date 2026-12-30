@@ -164,7 +164,7 @@ int main(const StartInformation *start)
     uint64_t page;
     uint64_t data_size;
 
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         return 1;
     }
@@ -209,7 +209,7 @@ int main(const StartInformation *start)
         else if (received == CHANNEL_QUIESCE)
         {
             FinishLineEnd(&console);
-            sc_DriverHandOver();
+            sc_ProgramHandOver();
         }
         else if (received != CHANNEL_EVENT)
         {

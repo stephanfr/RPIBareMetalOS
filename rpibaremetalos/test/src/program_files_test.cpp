@@ -4,7 +4,7 @@
 
 #include "cpputest_support.h"
 
-#include "services/driver_files.h"
+#include "services/program_files.h"
 
 #include "heaps.h"
 
@@ -35,7 +35,7 @@ namespace
         uint8_t content_[2];
     };
 
-    using DriverFiles = BasicDriverFiles<FakeFile>;
+    using ProgramFiles = BasicProgramFiles<FakeFile>;
 
     minstd::unique_ptr<FakeFile> Version(uint8_t version)
     {
@@ -44,7 +44,7 @@ namespace
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
-    TEST_GROUP(DriverFilesTests)
+    TEST_GROUP(ProgramFilesTests)
     {
         void setup()
         {
@@ -53,9 +53,9 @@ namespace
     };
 #pragma GCC diagnostic pop
 
-    TEST(DriverFilesTests, KeepsTheFileADriverStartedFromUntilForgotten)
+    TEST(ProgramFilesTests, KeepsTheFileADriverStartedFromUntilForgotten)
     {
-        DriverFiles files;
+        ProgramFiles files;
 
         CHECK_TRUE(files.Empty());
         CHECK_TRUE(files.Bytes().empty());
@@ -78,9 +78,9 @@ namespace
         CHECK_EQUAL(0U, files_alive);
     }
 
-    TEST(DriverFilesTests, ANewVersionThatKeepsExitingIsReplacedByTheOld)
+    TEST(ProgramFilesTests, ANewVersionThatKeepsExitingIsReplacedByTheOld)
     {
-        DriverFiles files;
+        ProgramFiles files;
 
         files.Started(Version(1));
         files.Adopt(Version(2));
@@ -97,9 +97,9 @@ namespace
         CHECK_EQUAL(1U, files_alive);
     }
 
-    TEST(DriverFilesTests, AVersionPastItsTrialStays)
+    TEST(ProgramFilesTests, AVersionPastItsTrialStays)
     {
-        DriverFiles files;
+        ProgramFiles files;
 
         files.Started(Version(1));
         files.Adopt(Version(2));
@@ -116,9 +116,9 @@ namespace
         CHECK_EQUAL(2, files.Bytes()[0]);
     }
 
-    TEST(DriverFilesTests, ASwapDuringATrialKeepsTheProvenVersion)
+    TEST(ProgramFilesTests, ASwapDuringATrialKeepsTheProvenVersion)
     {
-        DriverFiles files;
+        ProgramFiles files;
 
         files.Started(Version(1));
         files.Adopt(Version(2));
@@ -132,9 +132,9 @@ namespace
         CHECK_EQUAL(1, files.Bytes()[0]);
     }
 
-    TEST(DriverFilesTests, TheSameBytesNeedNoTrial)
+    TEST(ProgramFilesTests, TheSameBytesNeedNoTrial)
     {
-        DriverFiles files;
+        ProgramFiles files;
 
         files.Started(Version(1));
         files.Adopt(Version(1));

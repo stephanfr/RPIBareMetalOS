@@ -15,9 +15,9 @@
 #include <string_view>
 
 #include "channel_handle.h"
-#include "driver_control.h"
 #include "filesystem.h"
 #include "heaps.h"
+#include "program_control.h"
 #include "system_calls.h"
 #include "test_support.h"
 
@@ -327,11 +327,11 @@ namespace
         line_buffer line;
 
         const Answer before = client.Open("/hello.bin");
-        const uint32_t starts = DriverNow("filesystem").starts_;
+        const uint32_t starts = ProgramNow("filesystem").starts_;
 
-        RestartDriver("filesystem");
+        RestartProgram("filesystem");
 
-        const bool restarted = Await([starts]() { return DriverNow("filesystem").starts_ != starts; });
+        const bool restarted = Await([starts]() { return ProgramNow("filesystem").starts_ != starts; });
         const Answer stale = client.Read(before.reply_.handle, 0, 1);
         const Answer again = client.Open("/hello.bin");
         const Answer read = client.Read(again.reply_.handle, 0, 1);
@@ -601,7 +601,7 @@ namespace
 
         constexpr uint32_t PIECE = 50001;
 
-        const DriverInformation sd_card = DriverNow("sd-card");
+        const ProgramInformation sd_card = ProgramNow("sd-card");
         const auto start = PhysicalTimer::Now();
 
         for (uint64_t offset = 0; offset < TEST_FILE_SIZE; offset += PIECE)
@@ -611,15 +611,15 @@ namespace
 
         const microseconds took = duration_cast<microseconds>(PhysicalTimer::Now() - start);
 
-        RestartDriver("sd-card");
+        RestartProgram("sd-card");
         expect("a write over the middle, the SD card's driver killed", WritePattern(client, handle, CHANGED, CHANGED_END - CHANGED, 1));
-        check("the SD card's driver did not restart", Await([&sd_card]() { return DriverNow("sd-card").starts_ > sd_card.starts_; }));
+        check("the SD card's driver did not restart", Await([&sd_card]() { return ProgramNow("sd-card").starts_ > sd_card.starts_; }));
         check("the file read by its writer differs", HoldsPattern(client, handle, CHANGED, CHANGED_END));
 
-        const uint32_t starts = DriverNow("filesystem").starts_;
+        const uint32_t starts = ProgramNow("filesystem").starts_;
 
-        RestartDriver("filesystem");
-        check("the service did not restart", Await([starts]() { return DriverNow("filesystem").starts_ != starts; }));
+        RestartProgram("filesystem");
+        check("the service did not restart", Await([starts]() { return ProgramNow("filesystem").starts_ != starts; }));
         expect("a write with an old handle", client.Write(handle, 0, 1), FILESYSTEM_STALE_HANDLE);
 
         const Answer reader = client.Open(TEST_FILE);

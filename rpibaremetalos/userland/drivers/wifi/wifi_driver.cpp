@@ -1089,7 +1089,7 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         sc_Write("wifi driver: it could not take over\n");
         return 1;
@@ -1160,7 +1160,7 @@ extern "C" int main(const StartInformation *start)
                 RingServerSetLink(&wifi.server, wifi.mac, 0);
             }
 
-            sc_DriverHandOver();
+            sc_ProgramHandOver();
             continue;
         }
 

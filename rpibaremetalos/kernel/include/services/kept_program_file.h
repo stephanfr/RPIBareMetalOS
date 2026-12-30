@@ -11,26 +11,26 @@
 
 #include "platform/memory_model.h"
 
-//  A driver's file in memory: in a frame block this owns, or in the boot bundle, which stays for good.
+//  A program's file in memory: in a frame block this owns, or in the boot bundle, which stays for good.
 
-class KeptDriverFile
+class KeptProgramFile
 {
 public:
-    explicit KeptDriverFile(minstd::byte_view in_bundle)
+    explicit KeptProgramFile(minstd::byte_view in_bundle)
         : bytes_(in_bundle)
     {
     }
 
     //  'frame' is 'frame_size' bytes from MemoryModel::AllocateUserFrame(), and the file its first 'length'.
 
-    KeptDriverFile(MemoryPagePointer frame, uint64_t frame_size, size_t length)
+    KeptProgramFile(MemoryPagePointer frame, uint64_t frame_size, size_t length)
         : frame_(frame),
           frame_size_(frame_size),
           bytes_(static_cast<const uint8_t *>(static_cast<uint8_t *>(frame)), length)
     {
     }
 
-    ~KeptDriverFile()
+    ~KeptProgramFile()
     {
         if (frame_size_ != 0)
         {
@@ -38,8 +38,8 @@ public:
         }
     }
 
-    KeptDriverFile(const KeptDriverFile &) = delete;
-    KeptDriverFile &operator=(const KeptDriverFile &) = delete;
+    KeptProgramFile(const KeptProgramFile &) = delete;
+    KeptProgramFile &operator=(const KeptProgramFile &) = delete;
 
     minstd::byte_view bytes() const
     {
@@ -52,4 +52,4 @@ private:
     minstd::byte_view bytes_;
 };
 
-using KeptDriverFilePointer = minstd::unique_ptr<KeptDriverFile>;
+using KeptProgramFilePointer = minstd::unique_ptr<KeptProgramFile>;

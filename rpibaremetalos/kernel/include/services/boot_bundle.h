@@ -8,7 +8,7 @@
 #include <optional>
 #include <string_view>
 
-//  A loader path of "bundle:<driver>" is that driver's file in the boot bundle.
+//  A loader path of "bundle:<program>" is that program's file in the boot bundle.
 
 constexpr char BOOT_BUNDLE_PREFIX[] = "bundle:";
 
@@ -16,7 +16,7 @@ constexpr char BOOT_BUNDLE_PREFIX[] = "bundle:";
 
 minstd::byte_view BootBundle();
 
-//  The first file in 'bundle' whose record names 'driver', to the end of the file's signed length.  Nothing here checks a
-//      signature: OpenDriverFile() does.  Pure, so the host tests compile it.
+//  The first file in 'bundle' whose record names 'program', to the end of the file's signed length.  Nothing here checks a
+//      signature: OpenProgramFile() does.  Pure, so the host tests compile it.
 
-minstd::optional<minstd::byte_view> FindInBootBundle(minstd::byte_view bundle, minstd::string_view driver);
+minstd::optional<minstd::byte_view> FindInBootBundle(minstd::byte_view bundle, minstd::string_view program);

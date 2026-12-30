@@ -6,7 +6,7 @@
 
 #include <chrono>
 
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
 
@@ -42,7 +42,7 @@ namespace
 
         if (answer.channel_ == CHANNEL_TIMED_OUT)
         {
-            RestartDriver(DriverId::FILESYSTEM);
+            RestartProgram(ProgramId::FILESYSTEM);
         }
 
         return answer;

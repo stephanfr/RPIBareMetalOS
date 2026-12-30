@@ -4,7 +4,7 @@
 
 #pragma once
 
-//  A driver's file (uapi/driver_record.h), checked: signed by a key this kernel trusts, for the driver expected, asking for
+//  The file of a driver or service (uapi/program_record.h), checked: signed by a key this kernel trusts, for the program expected, asking for
 //      nothing beyond what the kernel keeps for it.  Pure, so the host tests compile it.
 
 #include <stdint.h>
@@ -17,7 +17,7 @@
 #include "signed_image.h"
 #include "task/channel_registry.h"
 
-typedef enum class DriverFileResultCodes : uint32_t
+typedef enum class ProgramFileResultCodes : uint32_t
 {
     SUCCESS = 0,
 
@@ -25,13 +25,13 @@ typedef enum class DriverFileResultCodes : uint32_t
     TOO_OLD,
     BAD_SIGNATURE,          //  or a key that isn't trusted
     MALFORMED,
-    WRONG_DRIVER,
+    WRONG_PROGRAM,
     WRONG_ABI,
     UNKNOWN_GRANT,
     GRANT_NOT_ALLOWED,
-} DriverFileResultCodes;
+} ProgramFileResultCodes;
 
-struct DriverGrants
+struct ProgramGrants
 {
     DeviceCapabilities devices_ = NO_DEVICE_CAPABILITIES;
     ChannelGrants channels_;
@@ -41,11 +41,11 @@ struct DriverGrants
 
 //  'most_' is the most its record may ask for.
 
-struct ExpectedDriver
+struct ExpectedProgram
 {
     minstd::string_view name_;
     uint32_t minimum_version_ = 1;
-    DriverGrants most_;
+    ProgramGrants most_;
 };
 
 struct TrustedKeys
@@ -54,22 +54,22 @@ struct TrustedKeys
     uint32_t count_;
 };
 
-struct DriverFile
+struct ProgramFile
 {
     uint32_t version_;
-    DriverGrants grants_;
+    ProgramGrants grants_;
     minstd::byte_view image_;
 };
 
-using DriverFileResult = minstd::value_result<DriverFileResultCodes, DriverFile>;
-using DriverGrantsResult = minstd::value_result<DriverFileResultCodes, DriverGrants>;
+using ProgramFileResult = minstd::value_result<ProgramFileResultCodes, ProgramFile>;
+using ProgramGrantsResult = minstd::value_result<ProgramFileResultCodes, ProgramGrants>;
 
 //  'file' is read more than once, so nothing untrusted may be able to write it.  The image lies in it.
 
-DriverFileResult OpenDriverFile(minstd::byte_view file, const ExpectedDriver &expected, const TrustedKeys &keys);
+ProgramFileResult OpenProgramFile(minstd::byte_view file, const ExpectedProgram &expected, const TrustedKeys &keys);
 
-//  OpenDriverFile()'s check of the record, without its signature.
+//  OpenProgramFile()'s check of the record, without its signature.
 
-DriverGrantsResult CheckDriverRecord(minstd::byte_view record, const ExpectedDriver &expected);
+ProgramGrantsResult CheckProgramRecord(minstd::byte_view record, const ExpectedProgram &expected);
 
-minstd::string_view ToString(DriverFileResultCodes code);
+minstd::string_view ToString(ProgramFileResultCodes code);

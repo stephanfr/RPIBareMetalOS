@@ -739,7 +739,7 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         sc_Write("sd-card driver: it could not take over\n");
         return 1;
@@ -799,7 +799,7 @@ extern "C" int main(const StartInformation *start)
 
         if (length == CHANNEL_QUIESCE)
         {
-            sc_DriverHandOver();
+            sc_ProgramHandOver();
             continue;
         }
 

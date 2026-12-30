@@ -15,12 +15,12 @@
 
 #include <minimaltcpip.h>
 
-#include "driver_control.h"
 #include "heaps.h"
 #include "net/address_conversion.h"
 #include "net/network_calls.h"
 #include "network_settings.h"
 #include "packet_ring.h"
+#include "program_control.h"
 #include "test_nic_client.h"
 #include "test_support.h"
 
@@ -93,7 +93,7 @@ namespace
 
         const bool runs = Await([&]()
                                 {
-                                    driver = DriverNow("test-nic").process_id_;
+                                    driver = ProgramNow("test-nic").process_id_;
 
                                     return (driver != 0) && (driver != previous); });
 
@@ -141,7 +141,7 @@ namespace
     {
         line_buffer line;
         TestNicReply reply = {};
-        const uint32_t before = DriverNow("test-nic").process_id_;
+        const uint32_t before = ProgramNow("test-nic").process_id_;
         const uint64_t received = Nic().frames_received;
 
         if (!run.Check(Request(TEST_NIC_REQUEST_GENERATE, 1000000, 200, reply) == CHANNEL_SUCCESS, "the long generate request failed"))
@@ -153,7 +153,7 @@ namespace
                         { return Nic().frames_received >= received + 500; }),
                   "the long burst didn't start");
 
-        RestartDriver("test-nic");
+        RestartProgram("test-nic");
 
         const uint32_t after = AwaitDriver(before);
 
@@ -177,7 +177,7 @@ namespace
     {
         line_buffer line;
         TestNicReply reply = {};
-        const uint32_t before = DriverNow("test-nic").process_id_;
+        const uint32_t before = ProgramNow("test-nic").process_id_;
 
         if (!run.Check(Request(TEST_NIC_REQUEST_BREAK_RING, how, 0, reply) == CHANNEL_SUCCESS, "the break request failed"))
         {
@@ -526,10 +526,10 @@ namespace
     void CheckSwap(TestRun &run)
     {
         line_buffer line;
-        const DriverInformation before = DriverNow("test-nic");
+        const ProgramInformation before = ProgramNow("test-nic");
         const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
         const int64_t deadline = NetworkNow() + SWAP_LIMIT.count();
-        DriverInformation after = before;
+        ProgramInformation after = before;
         uint32_t pings = 0;
         bool replied = run.Check(RequestSwap("test-nic"), "the swap was refused");
 
@@ -542,7 +542,7 @@ namespace
         while (replied && (after.swaps_ + after.failed_swaps_ == before.swaps_ + before.failed_swaps_) && (NetworkNow() < deadline))
         {
             ping();
-            after = DriverNow("test-nic");
+            after = ProgramNow("test-nic");
         }
 
         ping();
@@ -596,7 +596,7 @@ namespace
 
     void CheckRestartWhileConfigured(TestRun &run)
     {
-        const uint32_t before = DriverNow("test-nic").process_id_;
+        const uint32_t before = ProgramNow("test-nic").process_id_;
         const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
         const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
         const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
@@ -604,7 +604,7 @@ namespace
 
         run.Check(stream.has_value(), "no TCP connection to the discard service");
 
-        RestartDriver("test-nic");
+        RestartProgram("test-nic");
 
         if (!run.Check(AwaitDriver(before) != 0, "no new driver brought the link back up") ||
             !run.Check(Await([&]()
@@ -1168,13 +1168,13 @@ namespace
 
     void CheckReboot(TestRun &run)
     {
-        const uint32_t before = DriverNow("test-nic").process_id_;
+        const uint32_t before = ProgramNow("test-nic").process_id_;
         const NetworkDhcp leased = DhcpNow();
         const uint64_t rechecks = Count(Counter::ADDRESS_RECHECKS);
         const uint64_t probes = Count(Counter::ARP_PROBES_SENT);
         const uint64_t announcements = Count(Counter::ARP_ANNOUNCEMENTS_SENT);
 
-        RestartDriver("test-nic");
+        RestartProgram("test-nic");
 
         if (!run.Check(AwaitDriver(before) != 0, "no new driver brought the link back up") ||
             !run.Check(AwaitDhcp([&](const NetworkDhcp &status)
@@ -1694,7 +1694,7 @@ void TestNet(cli::CommandParser &, Session &session)
 
     run.Check(!AwaitLink(true, milliseconds(0)), "the link was up with no driver");
 
-    run.Check(StartDriver("test-nic"), "the test NIC driver could not be started");
+    run.Check(StartProgram("test-nic"), "the test NIC driver could not be started");
 
     const uint32_t first = AwaitDriver(0);
 
@@ -1716,7 +1716,7 @@ void TestNet(cli::CommandParser &, Session &session)
         CheckIpv6(run);
     }
 
-    run.Check(StopDriver("test-nic"), "the test NIC driver could not be stopped");
+    run.Check(StopProgram("test-nic"), "the test NIC driver could not be stopped");
 
     run.Check(AwaitLink(false), "the link stayed up after the driver stopped");
 

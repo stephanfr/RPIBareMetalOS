@@ -13,9 +13,9 @@
 #include "devices/user_devices.h"
 #include "task/channels.h"
 
-#include "services/driver_manager.h"
 #include "services/inspection.h"
 #include "services/management.h"
+#include "services/program_manager.h"
 #include "services/stats_db/user_statistics.h"
 
 
@@ -472,34 +472,34 @@ namespace syscall
         return TransferUserDevice(task::TaskImpl::GetTask(), handle, offset, reinterpret_cast<uint64_t>(buffer), words, direction);
     }
 
-    int DriverTakeOver()
+    int ProgramTakeOver()
     {
-        return TakeOverDriver(task::TaskImpl::GetTask());
+        return TakeOverProgram(task::TaskImpl::GetTask());
     }
 
-    int DriverHandOver()
+    int ProgramHandOver()
     {
-        return HandOverDriver(task::TaskImpl::GetTask());
+        return HandOverProgram(task::TaskImpl::GetTask());
     }
 
     //  state and length are USER pointers.
 
-    int DriverPassState(const void *state, uint64_t length)
+    int ProgramPassState(const void *state, uint64_t length)
     {
-        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, false);
+        return PassProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, false);
     }
 
-    int DriverPassMoreState(const void *state, uint64_t length)
+    int ProgramPassMoreState(const void *state, uint64_t length)
     {
-        return PassDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, true);
+        return PassProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, true);
     }
 
-    int DriverTakeState(void *state, uint64_t capacity, uint64_t *length)
+    int ProgramTakeState(void *state, uint64_t capacity, uint64_t *length)
     {
         uint64_t state_length = 0;
-        const int result = TakeDriverState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), capacity, state_length);
+        const int result = TakeProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), capacity, state_length);
 
-        return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(length), &state_length, sizeof(state_length)) ? result : DRIVER_BAD_ADDRESS;
+        return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(length), &state_length, sizeof(state_length)) ? result : PROGRAM_BAD_ADDRESS;
     }
 
     //  buffer is a USER pointer, written before anything is taken, so it can't fail once something is.
@@ -618,15 +618,15 @@ extern "C" const SystemCallEntry __system_call_table[] = {
     {(void *)syscall::ChannelConnect, SystemCallCallers::ANY},
     {(void *)syscall::ChannelCall, SystemCallCallers::ANY},
     {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
-    {(void *)syscall::DriverTakeOver, SystemCallCallers::ANY},
-    {(void *)syscall::DriverHandOver, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramTakeOver, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramHandOver, SystemCallCallers::ANY},
     {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
-    {(void *)syscall::DriverPassState, SystemCallCallers::ANY},
-    {(void *)syscall::DriverTakeState, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramPassState, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramTakeState, SystemCallCallers::ANY},
     {(void *)syscall::ChannelNotify, SystemCallCallers::ANY},
     {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
     {(void *)syscall::EventWait, SystemCallCallers::ANY},
-    {(void *)syscall::DriverPassMoreState, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramPassMoreState, SystemCallCallers::ANY},
     {(void *)syscall::ConsoleRead, SystemCallCallers::ANY},
     {(void *)syscall::Manage, SystemCallCallers::ANY},
     {(void *)syscall::Inspect, SystemCallCallers::ANY},

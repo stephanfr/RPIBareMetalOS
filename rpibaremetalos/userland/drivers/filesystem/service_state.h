@@ -10,7 +10,7 @@
 #include "filesystem.h"
 #include "handle_table.h"
 
-//  What the service passes to the one that replaces it (driver_swap.h): its handle table, each file named by where its directory
+//  What the service passes to the one that replaces it (program_swap.h): its handle table, each file named by where its directory
 //      entry is on the card.  The two may be different versions, so a change to any of this needs a new LAYOUT.
 
 struct FileSlotState

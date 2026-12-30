@@ -12,8 +12,8 @@
 #include "result.h"
 
 #include "platform/address_space.h"
-#include "services/driver_file.h"
-#include "services/kept_driver_file.h"
+#include "services/kept_program_file.h"
+#include "services/program_file.h"
 #include "services/stats_db/user_statistics.h"
 #include "task/task_errors.h"
 #include "uapi/user_image.h"
@@ -44,25 +44,25 @@ namespace task
                                                           uint32_t process_id,
                                                           system_stats::UserStatisticsRegion *&statistics);
 
-    struct LoadedDriver
+    struct LoadedProgram
     {
         uint64_t entry_;
-        DriverGrants grants_;
+        ProgramGrants grants_;
     };
 
-    using DriverFileReadResult = minstd::pointer_result<TaskResultCodes, KeptDriverFile>;
+    using ProgramFileReadResult = minstd::pointer_result<TaskResultCodes, KeptProgramFile>;
 
-    //  From the boot partition, or for a path of "bundle:<driver>" where it lies in the boot bundle.  Unchecked.
+    //  From the boot partition, or for a path of "bundle:<program>" where it lies in the boot bundle.  Unchecked.
 
-    DriverFileReadResult ReadDriverFile(const minstd::string &path);
+    ProgramFileReadResult ReadProgramFile(const minstd::string &path);
 
-    //  As for a service, from a driver's file that is in memory: DRIVER_REFUSED if the kernel won't run it.  'path' is only
+    //  As for a service, from a program's file that is in memory: PROGRAM_REFUSED if the kernel won't run it.  'path' is only
     //      for messages.
 
-    ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
-                                                          minstd::byte_view bytes,
-                                                          const ExpectedDriver &expected,
-                                                          AddressSpace &address_space,
-                                                          uint32_t process_id,
-                                                          system_stats::UserStatisticsRegion *&statistics);
+    ValueResult<TaskResultCodes, LoadedProgram> LoadProgram(const minstd::string &path,
+                                                            minstd::byte_view bytes,
+                                                            const ExpectedProgram &expected,
+                                                            AddressSpace &address_space,
+                                                            uint32_t process_id,
+                                                            system_stats::UserStatisticsRegion *&statistics);
 } // namespace task

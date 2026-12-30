@@ -10,7 +10,7 @@
 #include "heaps.h"
 #include "platform/address_space_layout.h"
 #include "platform/memory_model.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channel_graph.h"
 #include "task/task_impl.h"
 #include "task/user_access.h"
@@ -211,7 +211,7 @@ namespace
     {
         if (channel.BeginServing())
         {
-            NotifyDriverServing();
+            NotifyProgramServing();
         }
     }
 }

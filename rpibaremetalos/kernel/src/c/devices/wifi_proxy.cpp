@@ -17,7 +17,7 @@
 #include "filesystem/boot_file.h"
 #include "heaps.h"
 #include "net/network.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/io_doorbell.h"
 #include "task/mutex.h"
@@ -242,7 +242,7 @@ namespace
 
         if (result == CHANNEL_TIMED_OUT)
         {
-            RestartDriver(DriverId::WIFI);
+            RestartProgram(ProgramId::WIFI);
         }
     }
 
@@ -264,7 +264,7 @@ namespace
 
             LogError("WiFi: %s is missing: the WiFi driver stops (make wifi-firmware puts it on the image)\n", firmware.path);
             SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "missing");
-            StopDriver(DriverId::WIFI);
+            StopProgram(ProgramId::WIFI);
             return false;
         }
 
@@ -272,7 +272,7 @@ namespace
         {
             LogError("WiFi: %s is empty or too large: the WiFi driver stops\n", firmware.path);
             SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "empty or too large");
-            StopDriver(DriverId::WIFI);
+            StopProgram(ProgramId::WIFI);
             return false;
         }
 
@@ -286,7 +286,7 @@ namespace
             {
                 LogError("WiFi: %s could not be read past byte %u\n", firmware.path, offset);
                 SetState(WiFiLoadState::NO_FIRMWARE, firmware.path, "unreadable");
-                StopDriver(DriverId::WIFI);
+                StopProgram(ProgramId::WIFI);
                 return false;
             }
 
@@ -506,7 +506,7 @@ namespace
 
             if (result == CHANNEL_TIMED_OUT)
             {
-                RestartDriver(DriverId::WIFI);
+                RestartProgram(ProgramId::WIFI);
             }
 
             return report;
@@ -827,7 +827,7 @@ WiFiScanReport WiFiScan(const char *ssid, size_t ssid_length, WiFiScanEntry *ent
 
         if (result == CHANNEL_TIMED_OUT)
         {
-            RestartDriver(DriverId::WIFI);
+            RestartProgram(ProgramId::WIFI);
         }
 
         return report;
@@ -873,7 +873,7 @@ WiFiScanReport WiFiScan(const char *ssid, size_t ssid_length, WiFiScanEntry *ent
 
         if (result == CHANNEL_TIMED_OUT)
         {
-            RestartDriver(DriverId::WIFI);
+            RestartProgram(ProgramId::WIFI);
         }
 
         return report;
@@ -961,7 +961,7 @@ bool WiFiLeave()
 
     if (result == CHANNEL_TIMED_OUT)
     {
-        RestartDriver(DriverId::WIFI);
+        RestartProgram(ProgramId::WIFI);
     }
 
     return (result == CHANNEL_SUCCESS) && (reply_length == sizeof(reply)) && (reply.result == WIFI_SUCCESS);
@@ -1066,7 +1066,7 @@ void JoinWiFiAtBoot()
     }
 
     Wipe(&config, sizeof(config));
-    StartDriver(DriverId::WIFI);
+    StartProgram(ProgramId::WIFI);
 
     LogInfo("WiFi: starting, to join '%s' from %s\n", name, WIFI_CONFIG_PATH);
 }
@@ -1080,9 +1080,9 @@ WiFiLoadStatus GetWiFiLoadStatus()
 
 bool WiFiServed()
 {
-    const DriverStatus driver = GetDriverStatus(DriverId::WIFI);
+    const ProgramStatus driver = GetProgramStatus(ProgramId::WIFI);
 
-    return (driver.state == DriverState::RUNNING) && (driver.process_id != 0) && (GetChannel(ChannelId::WIFI).Server() == driver.process_id);
+    return (driver.state == ProgramState::RUNNING) && (driver.process_id != 0) && (GetChannel(ChannelId::WIFI).Server() == driver.process_id);
 }
 
 minstd::optional<WiFiStatusReply> AskWiFiStatus()

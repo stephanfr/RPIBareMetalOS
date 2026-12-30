@@ -17,7 +17,7 @@
 #include "devices/user_devices.h"
 #include "devices/video/console_video_framebuffer.h"
 #include "devices/rng_entity.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "signed_image.h"
 #include "task/channels.h"
 #include "task/embedded_images.h"
@@ -1454,7 +1454,7 @@ namespace cli::commands
 
         int64_t ReadSDCardFailures()
         {
-            return ReadStatistic(GetDriverStatus(DriverId::SD_CARD).process_id, SD_CARD_IO_FAILURES_STATISTIC);
+            return ReadStatistic(GetProgramStatus(ProgramId::SD_CARD).process_id, SD_CARD_IO_FAILURES_STATISTIC);
         }
 
         //  Forks runnable pinned to core, or reports the failure.  The id is valid only on success.
@@ -5583,10 +5583,10 @@ namespace cli::commands
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
                 const uint32_t server = GetChannel(ChannelId::TEST_ECHO).Server();
 
-                if ((status.state == DriverState::RUNNING) && (server != 0) && (server != previous) && (server == status.process_id))
+                if ((status.state == ProgramState::RUNNING) && (server != 0) && (server != previous) && (server == status.process_id))
                 {
                     return server;
                 }
@@ -5610,13 +5610,13 @@ namespace cli::commands
 
         //  Waits for 'id''s driver to be running again as a process other than 'previous'; 0 if it never is.
 
-        uint32_t AwaitRestart(DriverId id, uint32_t previous)
+        uint32_t AwaitRestart(ProgramId id, uint32_t previous)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const DriverStatus status = GetDriverStatus(id);
+                const ProgramStatus status = GetProgramStatus(id);
 
-                if ((status.state == DriverState::RUNNING) && (status.process_id != 0) && (status.process_id != previous))
+                if ((status.state == ProgramState::RUNNING) && (status.process_id != 0) && (status.process_id != previous))
                 {
                     return status.process_id;
                 }
@@ -5627,11 +5627,11 @@ namespace cli::commands
             return 0;
         }
 
-        bool AwaitStopped(DriverId id)
+        bool AwaitStopped(ProgramId id)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                if (GetDriverStatus(id).state == DriverState::STOPPED)
+                if (GetProgramStatus(id).state == ProgramState::STOPPED)
                 {
                     return true;
                 }
@@ -5651,15 +5651,15 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
 
-            if ((before.state != DriverState::STOPPED) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+            if ((before.state != ProgramState::STOPPED) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
             {
                 context << minstd::format(buffer, "  FAIL: the test-echo driver is {}, not stopped and unserved\n", ToString(before.state));
                 return 1;
             }
 
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
 
             //  Before the driver serves: the call waits for it.
 
@@ -5670,7 +5670,7 @@ namespace cli::commands
             if (process_id == 0)
             {
                 context << "  FAIL: the driver manager never started the test-echo driver\n";
-                StopDriver(DriverId::TEST_ECHO);
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
@@ -5689,13 +5689,13 @@ namespace cli::commands
                 if (restarted == 0)
                 {
                     context << "  FAIL: the driver manager did not restart the crashed driver\n";
-                    StopDriver(DriverId::TEST_ECHO);
+                    StopProgram(ProgramId::TEST_ECHO);
                     return failures + 1;
                 }
 
                 process_id = restarted;
 
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
 
                 if ((status.exits != before.exits + crash + 1) || (status.starts != before.starts + crash + 2) ||
                     (status.last_restart_delay_ms != expected_delays[crash]))
@@ -5724,7 +5724,7 @@ namespace cli::commands
                 else
                 {
                     failures++;
-                    RestartDriver(DriverId::TEST_ECHO);
+                    RestartProgram(ProgramId::TEST_ECHO);
                 }
             }
 
@@ -5733,12 +5733,12 @@ namespace cli::commands
             if (unhung == 0)
             {
                 context << "  FAIL: the driver manager did not kill and restart the hung driver\n";
-                StopDriver(DriverId::TEST_ECHO);
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
             {
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
 
                 if ((status.kills != before.kills + 1) || (status.exits != before.exits + 3) || (status.last_restart_delay_ms != 400))
                 {
@@ -5752,15 +5752,15 @@ namespace cli::commands
 
             //  Stopped: killed while it waits for a request, and stays down.
 
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
-            const bool stopped = AwaitStopped(DriverId::TEST_ECHO);
+            const bool stopped = AwaitStopped(ProgramId::TEST_ECHO);
 
             PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
 
-            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
 
-            if (!stopped || (after.state != DriverState::STOPPED) || (after.process_id != 0) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0) ||
+            if (!stopped || (after.state != ProgramState::STOPPED) || (after.process_id != 0) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0) ||
                 (after.kills != before.kills + 2))
             {
                 context << minstd::format(buffer, "  FAIL: the stopped driver is {}, process {}, after {} kill(s)\n", ToString(after.state), after.process_id,
@@ -5777,14 +5777,14 @@ namespace cli::commands
 
             //  Started again after a stop, the driver's first crash restarts it after the shortest delay.
 
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
 
             const uint32_t started_again = AwaitManagedEcho(0);
 
             failures += EndTheDriver(context, ECHO_OP_CRASH, "a crash after a stop and a start");
 
             const bool restarted_again = (started_again != 0) && (AwaitManagedEcho(started_again) != 0);
-            const uint32_t delay_ms = GetDriverStatus(DriverId::TEST_ECHO).last_restart_delay_ms;
+            const uint32_t delay_ms = GetProgramStatus(ProgramId::TEST_ECHO).last_restart_delay_ms;
 
             if (!restarted_again || (delay_ms != 100))
             {
@@ -5792,9 +5792,9 @@ namespace cli::commands
                 failures++;
             }
 
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
-            if (!AwaitStopped(DriverId::TEST_ECHO))
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
             {
                 context << "  FAIL: the driver did not stop a second time\n";
                 failures++;
@@ -5902,13 +5902,13 @@ namespace cli::commands
 
         //  Waits for the swap asked for to end, then for the driver to be running.  True if it succeeded.
 
-        bool AwaitSwap(DriverId id, const DriverStatus &before)
+        bool AwaitSwap(ProgramId id, const ProgramStatus &before)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const DriverStatus status = GetDriverStatus(id);
+                const ProgramStatus status = GetProgramStatus(id);
 
-                if ((status.swaps + status.failed_swaps != before.swaps + before.failed_swaps) && (status.state == DriverState::RUNNING))
+                if ((status.swaps + status.failed_swaps != before.swaps + before.failed_swaps) && (status.state == ProgramState::RUNNING))
                 {
                     return status.swaps == before.swaps + 1;
                 }
@@ -5926,13 +5926,13 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
 
             SetTestEchoFlags(flags);
 
-            const bool asked = SwapDriver(DriverId::TEST_ECHO, state);
-            const bool swapped = asked && AwaitSwap(DriverId::TEST_ECHO, before);
-            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+            const bool asked = SwapProgram(ProgramId::TEST_ECHO, state);
+            const bool swapped = asked && AwaitSwap(ProgramId::TEST_ECHO, before);
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
 
             if (!asked || (swapped != expected) || (after.failed_swaps != before.failed_swaps + (expected ? 0 : 1)) ||
                 ((after.process_id == before.process_id) != same_process))
@@ -5974,19 +5974,19 @@ namespace cli::commands
 
             constexpr uint32_t SWAPS = 5;
 
-            if (SwapDriver(DriverId::TEST_ECHO))
+            if (SwapProgram(ProgramId::TEST_ECHO))
             {
                 context << "  FAIL: a swap of a stopped driver was not refused\n";
                 failures++;
             }
 
             SetTestEchoFlags(CASE_19_SLOW_TO_QUIESCE);
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
 
             if (AwaitManagedEcho(0) == 0)
             {
                 context << "  FAIL: the driver to swap never started\n";
-                StopDriver(DriverId::TEST_ECHO);
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
@@ -5999,7 +5999,7 @@ namespace cli::commands
             if (task::GetTaskManager().ForkKernelTask(&stream, "echo stream").Failed())
             {
                 context << "  FAIL: the stream of echoes could not be forked\n";
-                StopDriver(DriverId::TEST_ECHO);
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
@@ -6032,7 +6032,7 @@ namespace cli::commands
             failures += CheckPassedState(context, 0, "a swap that dropped the state");
 
             const uint32_t called_off_ms = stream.TakeLongest();
-            const DriverStatus before_death = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus before_death = GetProgramStatus(ProgramId::TEST_ECHO);
 
             failures += CheckSwap(context, CASE_19_DIES_ADOPTING, false, false, "a new process that exits once it has taken over");
 
@@ -6080,16 +6080,16 @@ namespace cli::commands
 
             SetTestEchoFlags(CASE_19_NEVER_READY);
 
-            const bool asked = SwapDriver(DriverId::TEST_ECHO);
+            const bool asked = SwapProgram(ProgramId::TEST_ECHO);
 
             PhysicalTimer::Wait(minstd::chrono::milliseconds(200));
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
             const uint8_t request[1] = {ECHO_OP_ECHO};
             uint8_t reply[4] = {};
             size_t reply_length = 0;
 
-            if (!asked || !AwaitStopped(DriverId::TEST_ECHO))
+            if (!asked || !AwaitStopped(ProgramId::TEST_ECHO))
             {
                 context << "  FAIL: the driver did not stop during a swap\n";
                 failures++;
@@ -6118,22 +6118,22 @@ namespace cli::commands
 
             for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS, TestEchoFile::MISSING})
             {
-                const uint32_t starts = GetDriverStatus(DriverId::TEST_ECHO).starts;
+                const uint32_t starts = GetProgramStatus(ProgramId::TEST_ECHO).starts;
 
                 SetTestEchoFile(file);
-                StartDriver(DriverId::TEST_ECHO);
+                StartProgram(ProgramId::TEST_ECHO);
 
-                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetDriverStatus(DriverId::TEST_ECHO).starts == starts) ||
-                                                               (GetDriverStatus(DriverId::TEST_ECHO).state != DriverState::REFUSED)); poll++)
+                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetProgramStatus(ProgramId::TEST_ECHO).starts == starts) ||
+                                                               (GetProgramStatus(ProgramId::TEST_ECHO).state != ProgramState::REFUSED)); poll++)
                 {
                     PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
                 }
 
                 PhysicalTimer::Wait(minstd::chrono::milliseconds(300));
 
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
 
-                if ((status.state != DriverState::REFUSED) || (status.starts != starts + 1) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+                if ((status.state != ProgramState::REFUSED) || (status.starts != starts + 1) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
                 {
                     context << minstd::format(buffer, "  FAIL: a driver from bad file {} is {}, after {} start(s)\n", static_cast<uint32_t>(file),
                                               ToString(status.state), status.starts - starts);
@@ -6141,7 +6141,7 @@ namespace cli::commands
                 }
             }
 
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
 
             if (AwaitManagedEcho(0) == 0)
             {
@@ -6155,9 +6155,9 @@ namespace cli::commands
                 failures += CheckEcho(context, 16);
             }
 
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
-            if (!AwaitStopped(DriverId::TEST_ECHO))
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
             {
                 context << "  FAIL: the driver did not stop\n";
                 failures++;
@@ -6179,27 +6179,27 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
             failures += CheckEcho(context, 16);
 
             SetTestEchoFile(TestEchoFile::FAILING);
             failures += CheckSwap(context, 0, false, true, "a swap to a version that can't read the state");
 
-            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
 
             SetTestEchoFile(TestEchoFile::FAILING);
 
-            const bool swapped = SwapDriver(DriverId::TEST_ECHO, SwapState::DROP) && AwaitSwap(DriverId::TEST_ECHO, before);
-            const DriverStatus failing = GetDriverStatus(DriverId::TEST_ECHO);
+            const bool swapped = SwapProgram(ProgramId::TEST_ECHO, SwapState::DROP) && AwaitSwap(ProgramId::TEST_ECHO, before);
+            const ProgramStatus failing = GetProgramStatus(ProgramId::TEST_ECHO);
 
-            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetDriverStatus(DriverId::TEST_ECHO).rollbacks == before.rollbacks); poll++)
+            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetProgramStatus(ProgramId::TEST_ECHO).rollbacks == before.rollbacks); poll++)
             {
                 PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
             }
 
             failures += CheckEcho(context, 16);
 
-            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
 
             if (!swapped || (before.version == 0) || (failing.version == before.version) || (after.version != before.version) ||
                 (after.rollbacks != before.rollbacks + 1) || (after.exits != before.exits + 3) || (after.last_restart_delay_ms != 100))
@@ -6214,9 +6214,9 @@ namespace cli::commands
                                           after.exits - before.exits, after.version);
             }
 
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
-            if (!AwaitStopped(DriverId::TEST_ECHO))
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
             {
                 context << "  FAIL: the driver did not stop\n";
                 failures++;
@@ -6231,8 +6231,8 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
-            const bool asked = SwapDriver(DriverId::HW_RNG);
+            const ProgramStatus before = GetProgramStatus(ProgramId::HW_RNG);
+            const bool asked = SwapProgram(ProgramId::HW_RNG);
 
             uint32_t reads = 0;
             uint32_t failed_reads = 0;
@@ -6245,7 +6245,7 @@ namespace cli::commands
                 reads++;
                 failed_reads += rng.Read(words, 4) ? 0 : 1;
 
-                const DriverStatus status = GetDriverStatus(DriverId::HW_RNG);
+                const ProgramStatus status = GetProgramStatus(ProgramId::HW_RNG);
 
                 reads_after += (status.swaps == before.swaps + 1) ? 1 : 0;
 
@@ -6255,7 +6255,7 @@ namespace cli::commands
                 }
             }
 
-            const DriverStatus after = GetDriverStatus(DriverId::HW_RNG);
+            const ProgramStatus after = GetProgramStatus(ProgramId::HW_RNG);
 
             if (!asked || (failed_reads != 0) || (after.swaps != before.swaps + 1) || (after.process_id == before.process_id) ||
                 (UserDeviceOwner(UserDeviceId::HW_RNG) != after.process_id) || (after.kills != before.kills))
@@ -6320,9 +6320,9 @@ namespace cli::commands
                 return failures;
             }
 
-            DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
+            ProgramStatus before = GetProgramStatus(ProgramId::HW_RNG);
 
-            if (before.state != DriverState::RUNNING)
+            if (before.state != ProgramState::RUNNING)
             {
                 context << minstd::format(buffer, "  FAIL: the hw-rng driver is {}\n", ToString(before.state));
                 return failures + 1;
@@ -6330,9 +6330,9 @@ namespace cli::commands
 
             failures += CheckDeviceSwap(context, rng);
 
-            before = GetDriverStatus(DriverId::HW_RNG);
+            before = GetProgramStatus(ProgramId::HW_RNG);
 
-            RestartDriver(DriverId::HW_RNG);
+            RestartProgram(ProgramId::HW_RNG);
 
             uint32_t failed_reads = 0;
             bool recovered = false;
@@ -6341,7 +6341,7 @@ namespace cli::commands
             {
                 uint32_t words[4];
                 const bool read = rng.Read(words, 4);
-                const DriverStatus status = GetDriverStatus(DriverId::HW_RNG);
+                const ProgramStatus status = GetProgramStatus(ProgramId::HW_RNG);
 
                 failed_reads += read ? 0 : 1;
                 recovered = read && (status.process_id != 0) && (status.process_id != before.process_id);
@@ -6352,7 +6352,7 @@ namespace cli::commands
                 }
             }
 
-            const DriverStatus after = GetDriverStatus(DriverId::HW_RNG);
+            const ProgramStatus after = GetProgramStatus(ProgramId::HW_RNG);
 
             if (!recovered || (failed_reads > 1) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
             {
@@ -6378,20 +6378,20 @@ namespace cli::commands
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::CONSOLE);
+            const ProgramStatus before = GetProgramStatus(ProgramId::CONSOLE);
             bool asked = false;
 
             context << "  console: written through a swap ";
 
             for (uint32_t digit = 0; digit < DIGITS; digit++)
             {
-                asked = (digit == SWAP_AT) ? SwapDriver(DriverId::CONSOLE) : asked;
+                asked = (digit == SWAP_AT) ? SwapProgram(ProgramId::CONSOLE) : asked;
                 context << minstd::format(buffer, "{}", digit % 10);
                 PhysicalTimer::Wait(minstd::chrono::milliseconds(5));
             }
 
-            const bool swapped = asked && AwaitSwap(DriverId::CONSOLE, before);
-            const DriverStatus after = GetDriverStatus(DriverId::CONSOLE);
+            const bool swapped = asked && AwaitSwap(ProgramId::CONSOLE, before);
+            const ProgramStatus after = GetProgramStatus(ProgramId::CONSOLE);
 
             context << "\n";
 
@@ -6413,9 +6413,9 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::CONSOLE);
+            const ProgramStatus before = GetProgramStatus(ProgramId::CONSOLE);
 
-            if ((before.state != DriverState::RUNNING) || (GetChannel(ChannelId::CONSOLE).Server() != before.process_id))
+            if ((before.state != ProgramState::RUNNING) || (GetChannel(ChannelId::CONSOLE).Server() != before.process_id))
             {
                 context << minstd::format(buffer, "  FAIL: the console driver is {}, process {}\n", ToString(before.state), before.process_id);
                 return 1;
@@ -6423,7 +6423,7 @@ namespace cli::commands
 
             context << "  console: written before its driver is killed\n";
 
-            RestartDriver(DriverId::CONSOLE);
+            RestartProgram(ProgramId::CONSOLE);
 
             //  After the manager's line about the kill, and well before the reaper releases the driver.
 
@@ -6431,7 +6431,7 @@ namespace cli::commands
 
             context << "  console: written while its driver restarts\n";
 
-            uint32_t restarted = AwaitRestart(DriverId::CONSOLE, before.process_id);
+            uint32_t restarted = AwaitRestart(ProgramId::CONSOLE, before.process_id);
 
             for (uint32_t poll = 0; (restarted != 0) && (poll < MAX_POLLS) && (GetChannel(ChannelId::CONSOLE).Server() != restarted); poll++)
             {
@@ -6440,7 +6440,7 @@ namespace cli::commands
 
             context << "  console: written after its driver restarted\n";
 
-            const DriverStatus after = GetDriverStatus(DriverId::CONSOLE);
+            const ProgramStatus after = GetProgramStatus(ProgramId::CONSOLE);
 
             if ((restarted == 0) || (GetChannel(ChannelId::CONSOLE).Server() != restarted) || (after.kills != before.kills + 1) ||
                 (after.starts != before.starts + 1))
@@ -6473,11 +6473,11 @@ namespace cli::commands
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
-            const bool asked = SwapDriver(DriverId::SD_CARD);
+            const ProgramStatus before = GetProgramStatus(ProgramId::SD_CARD);
+            const bool asked = SwapProgram(ProgramId::SD_CARD);
             const auto started = PhysicalTimer::UptimeSinceBoot();
 
-            DriverStatus after = before;
+            ProgramStatus after = before;
             uint32_t reads = 0;
             uint32_t failed_reads = 0;
             uint32_t reads_after = 0;
@@ -6493,7 +6493,7 @@ namespace cli::commands
                 reads++;
                 failed_reads += read ? 0 : 1;
                 longest_ms = (took_ms > longest_ms) ? took_ms : longest_ms;
-                after = GetDriverStatus(DriverId::SD_CARD);
+                after = GetProgramStatus(ProgramId::SD_CARD);
                 reads_after += (after.swaps != before.swaps) ? 1 : 0;
             }
 
@@ -6515,7 +6515,7 @@ namespace cli::commands
         class DelayedDriverRestart : public Runnable
         {
         public:
-            DelayedDriverRestart(DriverId id, minstd::chrono::milliseconds delay)
+            DelayedDriverRestart(ProgramId id, minstd::chrono::milliseconds delay)
                 : id_(id),
                   delay_(delay)
             {
@@ -6524,11 +6524,11 @@ namespace cli::commands
             void Run() override
             {
                 task::TaskImpl::GetTask().SleepFor(minstd::chrono::duration_cast<minstd::chrono::microseconds>(delay_));
-                RestartDriver(id_);
+                RestartProgram(id_);
             }
 
         private:
-            DriverId id_;
+            ProgramId id_;
             minstd::chrono::milliseconds delay_;
         };
 
@@ -6545,9 +6545,9 @@ namespace cli::commands
             constexpr uint32_t CHECK_BLOCKS = 64;
             constexpr size_t BLOCK_SIZE = 512;
 
-            const DriverStatus at_first = GetDriverStatus(DriverId::SD_CARD);
+            const ProgramStatus at_first = GetProgramStatus(ProgramId::SD_CARD);
 
-            if ((at_first.state != DriverState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != at_first.process_id))
+            if ((at_first.state != ProgramState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != at_first.process_id))
             {
                 context << minstd::format(buffer, "  FAIL: the sd-card driver is {}, process {}\n", ToString(at_first.state), at_first.process_id);
                 return 1;
@@ -6577,9 +6577,9 @@ namespace cli::commands
                 failures += CheckSDCardSwap(context, reference, long_read, CHECK_BLOCKS);
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
+            const ProgramStatus before = GetProgramStatus(ProgramId::SD_CARD);
 
-            static DelayedDriverRestart restart(DriverId::SD_CARD, minstd::chrono::milliseconds(50));
+            static DelayedDriverRestart restart(ProgramId::SD_CARD, minstd::chrono::milliseconds(50));
 
             if (task::GetTaskManager().ForkKernelTask(&restart, "SD driver restart").Failed())
             {
@@ -6591,19 +6591,19 @@ namespace cli::commands
                 bool killed_read_failed = false;
                 bool intact = true;
 
-                for (uint32_t read = 0; intact && (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
+                for (uint32_t read = 0; intact && (read < MAX_LONG_READS) && !killed_read_failed && (GetProgramStatus(ProgramId::SD_CARD).kills == before.kills);
                      read++)
                 {
                     killed_read_failed = !ReadSDCard(long_read, 0, LONG_READ_BLOCKS);
                     intact = killed_read_failed || (memcmp(long_read, reference, LONG_READ_BLOCKS * BLOCK_SIZE) == 0);
                 }
 
-                const uint32_t restarted = AwaitRestart(DriverId::SD_CARD, before.process_id);
+                const uint32_t restarted = AwaitRestart(ProgramId::SD_CARD, before.process_id);
 
                 //  Read into the long read's buffer, which the failed read left part written.
 
                 const bool next_read = ReadSDCard(long_read, 0, CHECK_BLOCKS);
-                const DriverStatus after = GetDriverStatus(DriverId::SD_CARD);
+                const ProgramStatus after = GetProgramStatus(ProgramId::SD_CARD);
 
                 //  Reported after the manager's lines about the exit and the new driver's own, so they don't interleave.
 
@@ -6676,10 +6676,10 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::USB);
-            const bool swapped = SwapDriver(DriverId::USB) && AwaitSwap(DriverId::USB, before);
+            const ProgramStatus before = GetProgramStatus(ProgramId::USB);
+            const bool swapped = SwapProgram(ProgramId::USB) && AwaitSwap(ProgramId::USB, before);
             const int listed = Listed(AwaitUsbDevices(expected));
-            const DriverStatus after = GetDriverStatus(DriverId::USB);
+            const ProgramStatus after = GetProgramStatus(ProgramId::USB);
 
             if (!swapped || (listed != expected) || (after.process_id == before.process_id) || (after.kills != before.kills))
             {
@@ -6705,23 +6705,23 @@ namespace cli::commands
         {
             struct Service
             {
-                DriverId driver_;
+                ProgramId driver_;
                 ChannelId channel_;
             };
 
-            constexpr Service SERVICES[] = {{DriverId::SD_CARD, ChannelId::SD_CARD},
-                                            {DriverId::FILESYSTEM, ChannelId::FILESYSTEM},
-                                            {DriverId::NETWORK, ChannelId::NETWORK},
-                                            {DriverId::USB, ChannelId::USB}};
+            constexpr Service SERVICES[] = {{ProgramId::SD_CARD, ChannelId::SD_CARD},
+                                            {ProgramId::FILESYSTEM, ChannelId::FILESYSTEM},
+                                            {ProgramId::NETWORK, ChannelId::NETWORK},
+                                            {ProgramId::USB, ChannelId::USB}};
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
             for (const Service &service : SERVICES)
             {
-                const DriverStatus before = GetDriverStatus(service.driver_);
+                const ProgramStatus before = GetProgramStatus(service.driver_);
 
-                if (before.state != DriverState::RUNNING)
+                if (before.state != ProgramState::RUNNING)
                 {
                     continue;
                 }
@@ -6735,7 +6735,7 @@ namespace cli::commands
                 const int next = channel.Call(request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT);
 
                 if ((refused != CHANNEL_TOO_LONG) || (next != CHANNEL_SUCCESS) || (reply_length <= 1) ||
-                    (GetDriverStatus(service.driver_).process_id != before.process_id))
+                    (GetProgramStatus(service.driver_).process_id != before.process_id))
                 {
                     context << minstd::format(buffer, "  FAIL: {}: a call without room for its reply gave {}, and the next {}\n",
                                               before.name, refused, next);
@@ -6765,9 +6765,9 @@ namespace cli::commands
                 return 0;
             }
 
-            const DriverState state = GetDriverStatus(DriverId::USB).state;
+            const ProgramState state = GetProgramStatus(ProgramId::USB).state;
 
-            if (state != DriverState::RUNNING)
+            if (state != ProgramState::RUNNING)
             {
                 context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(state));
                 return 1;
@@ -6802,7 +6802,7 @@ namespace cli::commands
                 return 1;
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::USB);
+            const ProgramStatus before = GetProgramStatus(ProgramId::USB);
             const minstd::optional<uint32_t> storage = FindUsbStorage(UsbList().reply_);
             auto reference = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             auto data = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
@@ -6811,7 +6811,7 @@ namespace cli::commands
 
             if (!storage)
             {
-                RestartDriver(DriverId::USB);
+                RestartProgram(ProgramId::USB);
             }
             else
             {
@@ -6823,7 +6823,7 @@ namespace cli::commands
                     failures++;
                 }
 
-                static DelayedDriverRestart restart(DriverId::USB, minstd::chrono::milliseconds(50));
+                static DelayedDriverRestart restart(ProgramId::USB, minstd::chrono::milliseconds(50));
 
                 if (task::GetTaskManager().ForkKernelTask(&restart, "USB driver restart").Failed())
                 {
@@ -6837,7 +6837,7 @@ namespace cli::commands
                 }
             }
 
-            const uint32_t restarted = AwaitRestart(DriverId::USB, before.process_id);
+            const uint32_t restarted = AwaitRestart(ProgramId::USB, before.process_id);
             const UsbListCall devices = (restarted != 0) ? AwaitUsbDevices(listed) : UsbListCall{};
             const int relisted = Listed(devices);
 
@@ -6873,7 +6873,7 @@ namespace cli::commands
                 }
             }
 
-            const DriverStatus after = GetDriverStatus(DriverId::USB);
+            const ProgramStatus after = GetProgramStatus(ProgramId::USB);
 
             if ((restarted == 0) || (relisted != listed) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
             {

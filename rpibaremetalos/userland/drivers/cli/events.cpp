@@ -16,7 +16,7 @@ void AwaitEvent(uint64_t timeout_us)
 
     if ((events & EVENT_HAND_OVER) != 0)
     {
-        sc_DriverHandOver();
+        sc_ProgramHandOver();
     }
 }
 

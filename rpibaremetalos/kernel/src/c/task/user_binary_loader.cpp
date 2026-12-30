@@ -317,7 +317,7 @@ namespace task
                                       { return MapImage(path, image.data(), image.length(), address_space, process_id, &statistics); });
     }
 
-    DriverFileReadResult ReadDriverFile(const minstd::string &path)
+    ProgramFileReadResult ReadProgramFile(const minstd::string &path)
     {
         if (strncmp(path.c_str(), BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) == 0)
         {
@@ -329,7 +329,7 @@ namespace task
                 return minstd::unexpected(TaskResultCodes::USER_BINARY_NOT_FOUND);
             }
 
-            KeptDriverFilePointer file = dynamic_new<KeptDriverFile>(*in_bundle);
+            KeptProgramFilePointer file = dynamic_new<KeptProgramFile>(*in_bundle);
 
             if (!file)
             {
@@ -349,7 +349,7 @@ namespace task
             return minstd::unexpected(read);
         }
 
-        KeptDriverFilePointer file = dynamic_new<KeptDriverFile>(file_block, RoundUpToPage(length), length);
+        KeptProgramFilePointer file = dynamic_new<KeptProgramFile>(file_block, RoundUpToPage(length), length);
 
         if (!file)
         {
@@ -360,23 +360,23 @@ namespace task
         return minstd::move(file);
     }
 
-    ValueResult<TaskResultCodes, LoadedDriver> LoadDriver(const minstd::string &path,
-                                                          minstd::byte_view bytes,
-                                                          const ExpectedDriver &expected,
-                                                          AddressSpace &address_space,
-                                                          uint32_t process_id,
-                                                          system_stats::UserStatisticsRegion *&statistics)
+    ValueResult<TaskResultCodes, LoadedProgram> LoadProgram(const minstd::string &path,
+                                                            minstd::byte_view bytes,
+                                                            const ExpectedProgram &expected,
+                                                            AddressSpace &address_space,
+                                                            uint32_t process_id,
+                                                            system_stats::UserStatisticsRegion *&statistics)
     {
-        using Result = ValueResult<TaskResultCodes, LoadedDriver>;
+        using Result = ValueResult<TaskResultCodes, LoadedProgram>;
 
         statistics = nullptr;
 
-        const DriverFileResult file = OpenDriverFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
+        const ProgramFileResult file = OpenProgramFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
 
         if (!file)
         {
             LogError("Driver '%s' refused: '%s' is %s\n", expected.name_.data(), path.c_str(), ToString(file.error()).data());
-            return Result::Failure(TaskResultCodes::DRIVER_REFUSED);
+            return Result::Failure(TaskResultCodes::PROGRAM_REFUSED);
         }
 
         const auto entry = MapImage(path, file->image_.data(), file->image_.length(), address_space, process_id, &statistics);
@@ -386,6 +386,6 @@ namespace task
             return Result::Failure(entry.ResultCode());
         }
 
-        return Result::Success(LoadedDriver{.entry_ = entry.Value(), .grants_ = file->grants_});
+        return Result::Success(LoadedProgram{.entry_ = entry.Value(), .grants_ = file->grants_});
     }
 } // namespace task

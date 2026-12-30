@@ -11,8 +11,8 @@
 #include <string_view>
 
 #include "devices/physical_timer.h"
-#include "driver_control.h"
 #include "events.h"
+#include "program_control.h"
 #include "session.h"
 
 //  One run of a test: its output, and how many of its checks failed.
@@ -108,18 +108,18 @@ bool Await(Done &&done, minstd::chrono::milliseconds timeout = minstd::chrono::m
     return done();
 }
 
-//  All zeros if there is no such driver.
+//  All zeros if there is no such program.
 
-inline DriverInformation DriverNow(minstd::string_view name)
+inline ProgramInformation ProgramNow(minstd::string_view name)
 {
-    return InspectDriver(name).value_or(DriverInformation{});
+    return InspectProgram(name).value_or(ProgramInformation{});
 }
 
 //  The driver manager gives a new process 30 s to load.
 
 constexpr minstd::chrono::milliseconds SWAP_LIMIT(36000);
 
-inline bool SwapEnded(const DriverInformation &before, const DriverInformation &now)
+inline bool SwapEnded(const ProgramInformation &before, const ProgramInformation &now)
 {
     return now.swaps_ + now.failed_swaps_ != before.swaps_ + before.failed_swaps_;
 }
@@ -129,15 +129,15 @@ inline bool SwapEnded(const DriverInformation &before, const DriverInformation &
 template <typename Meanwhile>
 bool SwapAndWait(minstd::string_view name, Meanwhile &&meanwhile, bool drop_state = false)
 {
-    const DriverInformation before = DriverNow(name);
+    const ProgramInformation before = ProgramNow(name);
     const auto ended = [&]()
     {
         meanwhile();
-        return SwapEnded(before, DriverNow(name));
+        return SwapEnded(before, ProgramNow(name));
     };
 
     return RequestSwap(name, drop_state) && Await(ended, SWAP_LIMIT, minstd::chrono::milliseconds(1)) &&
-           (DriverNow(name).swaps_ == before.swaps_ + 1);
+           (ProgramNow(name).swaps_ == before.swaps_ + 1);
 }
 
 inline bool SwapAndWait(minstd::string_view name, bool drop_state = false)

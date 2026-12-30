@@ -12,10 +12,10 @@
 #include "commands.h"
 #include "devices/wifi_join.h"
 #include "devices/wifi_scan.h"
-#include "driver_control.h"
 #include "events.h"
 #include "inspect.h"
 #include "management.h"
+#include "program_control.h"
 #include "wifi.h"
 
 //  The kernel's WiFi task loads the firmware, joins and rejoins, and keeps the passphrase.  These ask it to, and show how it went.
@@ -118,7 +118,7 @@ namespace
 
         session << minstd::format(line, "wifi: pins {}\n", TextOf(wifi.pins_));
 
-        if (const minstd::optional<DriverInformation> driver = InspectDriver("wifi"))
+        if (const minstd::optional<ProgramInformation> driver = InspectProgram("wifi"))
         {
             session << minstd::format(line, "wifi: driver {}, process {}, {} start(s), {} exit(s)\n", TextOf(driver->state_), driver->process_id_, driver->starts_,
                                       driver->exits_);

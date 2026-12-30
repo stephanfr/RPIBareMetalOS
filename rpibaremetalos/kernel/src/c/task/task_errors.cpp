@@ -43,7 +43,7 @@ namespace task
         case TaskResultCodes::UNABLE_TO_MAP_USER_BINARY:
             return "Unable to map user binary into the task address space";
 
-        case TaskResultCodes::DRIVER_REFUSED:
+        case TaskResultCodes::PROGRAM_REFUSED:
             return "The driver's file was refused";
 
         default:

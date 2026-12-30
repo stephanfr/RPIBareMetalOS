@@ -5,9 +5,9 @@
 #include <format>
 
 #include "commands.h"
-#include "driver_control.h"
 #include "events.h"
 #include "inspect.h"
+#include "program_control.h"
 
 namespace
 {
@@ -24,7 +24,7 @@ void ListDrivers(CommandParser &, Session &session)
 
     session << "Driver           State             Version  Process  Starts  Exits  Kills  Swaps  Rollbacks  Last restart delay (ms)\n";
 
-    const bool listed = InspectEach<DriverInformation>(INSPECT_DRIVERS, [&](const DriverInformation &driver)
+    const bool listed = InspectEach<ProgramInformation>(INSPECT_PROGRAMS, [&](const ProgramInformation &driver)
     {
         session << minstd::format(line, "{:<16} {:<17} {:>7}  {:>7}  {:>6}  {:>5}  {:>5}  {:>5}  {:>9}  {:>7}\n", TextOf(driver.name_), TextOf(driver.state_),
                                   driver.version_, driver.process_id_, driver.starts_, driver.exits_, driver.kills_, driver.swaps_,
@@ -39,7 +39,7 @@ void ListDrivers(CommandParser &, Session &session)
 
 //  A swap of this program ends it in one of the waits below.  Its successor prompts.
 
-void SwapDriver(CommandParser &parser, Session &session)
+void SwapProgram(CommandParser &parser, Session &session)
 {
     line_buffer line;
 
@@ -53,7 +53,7 @@ void SwapDriver(CommandParser &parser, Session &session)
         return;
     }
 
-    const minstd::optional<DriverInformation> before = InspectDriver(string_view(name));
+    const minstd::optional<ProgramInformation> before = InspectProgram(string_view(name));
 
     if (!before)
     {
@@ -72,12 +72,12 @@ void SwapDriver(CommandParser &parser, Session &session)
         session << "A new command line takes over\n";
     }
 
-    minstd::optional<DriverInformation> after = before;
+    minstd::optional<ProgramInformation> after = before;
 
     for (uint64_t waited = 0; (waited < SWAP_LIMIT_US) && after && (after->swaps_ == before->swaps_) && (after->failed_swaps_ == before->failed_swaps_); waited += SWAP_POLL_US)
     {
         AwaitEvent(SWAP_POLL_US);
-        after = InspectDriver(string_view(name));
+        after = InspectProgram(string_view(name));
     }
 
     if (after && (after->swaps_ != before->swaps_))

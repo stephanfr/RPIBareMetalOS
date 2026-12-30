@@ -31,7 +31,7 @@ void ShowDiagnostics(cli::CommandParser &parser, Session &session);
 void ShowDeviceTree(cli::CommandParser &parser, Session &session);
 
 void ListDrivers(cli::CommandParser &parser, Session &session);
-void SwapDriver(cli::CommandParser &parser, Session &session);
+void SwapProgram(cli::CommandParser &parser, Session &session);
 
 void HypervisorVersion(cli::CommandParser &parser, Session &session);
 void UpdateHypervisor(cli::CommandParser &parser, Session &session);

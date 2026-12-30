@@ -366,14 +366,14 @@ static uint32_t GetWord(const volatile uint8_t *bytes)
 #define STATE_PIECES        4
 #define LAST_PIECE_LENGTH   100
 
-static uint8_t driver_state[DRIVER_STATE_MAX];
+static uint8_t driver_state[PROGRAM_STATE_MAX];
 
 static uint8_t DriverStateByte(uint32_t index, uint32_t swaps)
 {
     return (uint8_t)((index * 7) + (index >> 8) + swaps);
 }
 
-static int PassDriverState(uint32_t swaps, uint32_t failures)
+static int PassProgramState(uint32_t swaps, uint32_t failures)
 {
     PutWord(driver_state, swaps);
     PutWord(driver_state + 4, failures);
@@ -383,16 +383,16 @@ static int PassDriverState(uint32_t swaps, uint32_t failures)
         driver_state[i] = DriverStateByte(i, swaps);
     }
 
-    int result = sc_DriverPassState(driver_state, sizeof(driver_state));
+    int result = sc_ProgramPassState(driver_state, sizeof(driver_state));
 
-    for (uint32_t piece = 1; (piece < STATE_PIECES) && (result == DRIVER_SUCCESS); piece++)
+    for (uint32_t piece = 1; (piece < STATE_PIECES) && (result == PROGRAM_SUCCESS); piece++)
     {
         for (uint32_t i = 0; i < sizeof(driver_state); i++)
         {
             driver_state[i] = DriverStateByte(i, swaps + piece);
         }
 
-        result = sc_DriverPassMoreState(driver_state, (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH);
+        result = sc_ProgramPassMoreState(driver_state, (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH);
     }
 
     return result;
@@ -407,7 +407,7 @@ static int TakeMorePieces(uint32_t swaps)
         const uint64_t expected = (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH;
         uint64_t length = 0;
 
-        same = same && (sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == expected);
+        same = same && (sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == expected);
 
         for (uint32_t i = 0; i < expected; i++)
         {
@@ -418,21 +418,21 @@ static int TakeMorePieces(uint32_t swaps)
     return same;
 }
 
-static uint32_t TakeDriverState(uint32_t *swaps)
+static uint32_t TakeProgramState(uint32_t *swaps)
 {
     uint32_t failures = 0;
     uint64_t length = 1;
 
     *swaps = 0;
 
-    const int too_small = sc_DriverTakeState(driver_state, sizeof(driver_state) - 1, &length);
+    const int too_small = sc_ProgramTakeState(driver_state, sizeof(driver_state) - 1, &length);
 
     if (length != 0)
     {
         int same = 1;
 
-        failures += Check((too_small == DRIVER_STATE_TOO_LONG) && (length == sizeof(driver_state)), "case 19: FAIL state over the capacity was not refused\n");
-        failures += Check((sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == sizeof(driver_state)),
+        failures += Check((too_small == PROGRAM_STATE_TOO_LONG) && (length == sizeof(driver_state)), "case 19: FAIL state over the capacity was not refused\n");
+        failures += Check((sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == sizeof(driver_state)),
                           "case 19: FAIL the passed state was not given\n");
 
         *swaps = GetWord(driver_state) + 1;
@@ -447,8 +447,8 @@ static uint32_t TakeDriverState(uint32_t *swaps)
         failures += Check(TakeMorePieces(*swaps - 1), "case 19: FAIL a further piece of state differs\n");
     }
 
-    failures += Check((sc_DriverTakeState(driver_state, sizeof(driver_state), &length) == DRIVER_SUCCESS) && (length == 0), "case 19: FAIL state was given twice\n");
-    failures += Check(sc_DriverTakeState(driver_state, sizeof(driver_state), (uint64_t *)KERNEL_VA_BASE) == DRIVER_BAD_ADDRESS,
+    failures += Check((sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == 0), "case 19: FAIL state was given twice\n");
+    failures += Check(sc_ProgramTakeState(driver_state, sizeof(driver_state), (uint64_t *)KERNEL_VA_BASE) == PROGRAM_BAD_ADDRESS,
                       "case 19: FAIL a kernel address for the state's length was not refused\n");
 
     return failures;
@@ -483,7 +483,7 @@ static void ServeEchoChannel(unsigned long flags)
     failures += Check(sc_ChannelReceive(0, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a receive on an unopened channel was not refused\n");
     failures += Check(sc_ChannelReply(0x100, 0, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a bad handle was not refused\n");
 
-    failures += Check(sc_DriverTakeOver() == DRIVER_SUCCESS, "case 19: FAIL it could not take over\n");
+    failures += Check(sc_ProgramTakeOver() == PROGRAM_SUCCESS, "case 19: FAIL it could not take over\n");
 
     if (flags & CASE_19_DIES_ADOPTING)
     {
@@ -496,7 +496,7 @@ static void ServeEchoChannel(unsigned long flags)
         return;
     }
 
-    failures += TakeDriverState(&swaps);
+    failures += TakeProgramState(&swaps);
 
     uint32_t reopened = 0xFFFFFFFF;
     uint64_t page_again = 0;
@@ -508,7 +508,7 @@ static void ServeEchoChannel(unsigned long flags)
     failures += Check(data_size == ECHO_DATA_SIZE, "case 19: FAIL the data area is the wrong size\n");
     failures += Check((page >= S_USER_CHANNEL_BASE) && (page + CHANNEL_DATA_OFFSET + data_size <= S_USER_CHANNEL_TOP),
                       "case 19: FAIL mapped outside the channel memory\n");
-    failures += Check(sc_DriverTakeOver() == DRIVER_SUCCESS, "case 19: FAIL taking over again was refused\n");
+    failures += Check(sc_ProgramTakeOver() == PROGRAM_SUCCESS, "case 19: FAIL taking over again was refused\n");
     failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a reply with no request was not refused\n");
     failures += Check(sc_ChannelReceive(channel, 20000, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
                       "case 19: FAIL a kernel address for the data length was not refused\n");
@@ -521,9 +521,9 @@ static void ServeEchoChannel(unsigned long flags)
     {
         failures += Check(sc_ChannelNotify(channel, 0xFFFFFFFE) == CHANNEL_NO_CLIENT, "case 19: FAIL notified a process that isn't a client\n");
         failures += Check(sc_ChannelNotify(channel, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 19: FAIL signalled itself\n");
-        failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over with no swap\n");
-        failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
-        failures += Check(sc_DriverPassMoreState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed more state on with no swap\n");
+        failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handed over with no swap\n");
+        failures += Check(sc_ProgramPassState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
+        failures += Check(sc_ProgramPassMoreState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed more state on with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
         UserGaugeSet(&hello_gauge, CASE_19_REPORT + failures);
     }
@@ -549,7 +549,7 @@ static void ServeEchoChannel(unsigned long flags)
         {
             if (flags & CASE_19_KEEPS_SERVING)
             {
-                failures += (kept_serving == 0) ? Check(PassDriverState(1000, 1000) == DRIVER_SUCCESS, "case 19: FAIL passing state on was refused\n") : 0;
+                failures += (kept_serving == 0) ? Check(PassProgramState(1000, 1000) == PROGRAM_SUCCESS, "case 19: FAIL passing state on was refused\n") : 0;
                 kept_serving = 1;
                 sc_Sleep(10000);
                 continue;
@@ -564,21 +564,21 @@ static void ServeEchoChannel(unsigned long flags)
 
             if (!passes_nothing)
             {
-                failures += Check(sc_DriverPassState(driver_state, DRIVER_STATE_MAX + 1) == DRIVER_STATE_TOO_LONG, "case 19: FAIL too much state was not refused\n");
-                failures += Check(sc_DriverPassState((const void *)KERNEL_VA_BASE, 8) == DRIVER_BAD_ADDRESS, "case 19: FAIL state from the kernel was not refused\n");
-                failures += Check(PassDriverState(swaps + 1, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on was refused\n");
-                failures += Check(PassDriverState(swaps, failures) == DRIVER_SUCCESS, "case 19: FAIL passing state on again was refused\n");
-                failures += Check(sc_DriverPassMoreState(driver_state, 1) == DRIVER_STATE_TOO_LONG, "case 19: FAIL too many pieces of state were not refused\n");
+                failures += Check(sc_ProgramPassState(driver_state, PROGRAM_STATE_MAX + 1) == PROGRAM_STATE_TOO_LONG, "case 19: FAIL too much state was not refused\n");
+                failures += Check(sc_ProgramPassState((const void *)KERNEL_VA_BASE, 8) == PROGRAM_BAD_ADDRESS, "case 19: FAIL state from the kernel was not refused\n");
+                failures += Check(PassProgramState(swaps + 1, failures) == PROGRAM_SUCCESS, "case 19: FAIL passing state on was refused\n");
+                failures += Check(PassProgramState(swaps, failures) == PROGRAM_SUCCESS, "case 19: FAIL passing state on again was refused\n");
+                failures += Check(sc_ProgramPassMoreState(driver_state, 1) == PROGRAM_STATE_TOO_LONG, "case 19: FAIL too many pieces of state were not refused\n");
             }
 
-            failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handing over returned\n");
+            failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handing over returned\n");
             continue;
         }
 
         if (kept_serving)
         {
-            failures += Check(sc_DriverHandOver() == DRIVER_NO_SWAP, "case 19: FAIL handed over to a swap called off\n");
-            failures += Check(sc_DriverPassState(driver_state, 8) == DRIVER_NO_SWAP, "case 19: FAIL passed state to a swap called off\n");
+            failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handed over to a swap called off\n");
+            failures += Check(sc_ProgramPassState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed state to a swap called off\n");
             passes_nothing = 1;
             flags &= ~(unsigned long)CASE_19_KEEPS_SERVING;
             kept_serving = 0;
@@ -2237,11 +2237,11 @@ int main(const StartInformation *start)
         {
             static const char command[] = "list tasks";
             char typed[8];
-            DriverInformation driver;
+            ProgramInformation driver;
 
             const int refused = (sc_ConsoleRead(typed, sizeof(typed)) == SYS_NOT_PERMITTED) &&
                                 (sc_Manage(MANAGEMENT_HALT, 0, 0) == SYS_NOT_PERMITTED) &&
-                                (sc_Inspect(INSPECT_DRIVERS, 0, &driver, sizeof(driver)) == SYS_NOT_PERMITTED) &&
+                                (sc_Inspect(INSPECT_PROGRAMS, 0, &driver, sizeof(driver)) == SYS_NOT_PERMITTED) &&
                                 (sc_Manage(MANAGEMENT_START_COMMAND, command, sizeof(command) - 1) == SYS_NOT_PERMITTED);
 
             sc_Write(refused ? "case 28: management refused OK\n" : "case 28: FAIL management was not refused\n");

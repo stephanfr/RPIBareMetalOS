@@ -12,7 +12,7 @@
 #include "boot_bundle_config.h"
 #include "hypervisor_config.h"
 #include "signed_image.h"
-#include "uapi/driver_record.h"
+#include "uapi/program_record.h"
 
 namespace
 {
@@ -53,8 +53,8 @@ namespace
 
         void PutDriver(size_t at, string_view name, uint64_t length)
         {
-            PutHeader(at, SIGNED_IMAGE_TYPE_DRIVER, length);
-            memcpy(bundle + at + DRIVER_FILE_RECORD_OFFSET + offsetof(DriverRecord, name_), name.data(), name.length());
+            PutHeader(at, SIGNED_IMAGE_TYPE_PROGRAM, length);
+            memcpy(bundle + at + PROGRAM_FILE_RECORD_OFFSET + offsetof(ProgramRecord, name_), name.data(), name.length());
         }
 
         void CheckFound(string_view name, size_t at, size_t length)
@@ -98,7 +98,7 @@ namespace
 
     TEST(BootBundleTests, NothingIsFoundWithoutAHypervisorFirst)
     {
-        PutHeader(HYPERVISOR_HDR_SIGNED, SIGNED_IMAGE_TYPE_DRIVER, HYPERVISOR_LENGTH);
+        PutHeader(HYPERVISOR_HDR_SIGNED, SIGNED_IMAGE_TYPE_PROGRAM, HYPERVISOR_LENGTH);
         CHECK_FALSE(Finds("console"));
 
         memset(bundle, 0, PAGE);
@@ -119,7 +119,7 @@ namespace
 
         for (const uint64_t length : lengths)
         {
-            PutHeader(CONSOLE_AT, SIGNED_IMAGE_TYPE_DRIVER, length);
+            PutHeader(CONSOLE_AT, SIGNED_IMAGE_TYPE_PROGRAM, length);
             CHECK_FALSE(Finds("console"));
             CHECK_FALSE(Finds("sd-card"));
 

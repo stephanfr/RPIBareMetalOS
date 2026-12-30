@@ -9,9 +9,9 @@
 
 #include <minimaltcpip.h>
 
-#include "driver_swap.h"
+#include "program_swap.h"
 
-//  A stack's state through the kernel's calls (driver_swap.h), piece by piece.
+//  A stack's state through the kernel's calls (program_swap.h), piece by piece.
 
 class StatePasser final : public minimaltcpip::state_sink
 {
@@ -23,7 +23,7 @@ public:
     bool Finish();
 
 private:
-    minstd::array<uint8_t, DRIVER_STATE_MAX> piece_;
+    minstd::array<uint8_t, PROGRAM_STATE_MAX> piece_;
     size_t used_ = 0;
     bool first_ = true;
     bool taken_ = true;
@@ -41,6 +41,6 @@ public:
     minstd::simple_result read(minstd::byte_region bytes) override;
 
 private:
-    minstd::array<uint8_t, DRIVER_STATE_MAX> piece_;
+    minstd::array<uint8_t, PROGRAM_STATE_MAX> piece_;
     minstd::byte_view unread_;
 };

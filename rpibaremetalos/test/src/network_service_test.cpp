@@ -46,13 +46,13 @@ namespace
     minstd::single_block_memory_heap stack_memory_heap(stack_memory_buffer, sizeof(stack_memory_buffer), 64);
     minstd::pmr::memory_heap_resource_adapter stack_memory(stack_memory_heap);
 
-    //  The kernel's side of driver_swap.h.
+    //  The kernel's side of program_swap.h.
 
     struct KeptState
     {
         static constexpr size_t PIECES = 64;
 
-        minstd::array<minstd::array<uint8_t, DRIVER_STATE_MAX>, PIECES> pieces_;
+        minstd::array<minstd::array<uint8_t, PROGRAM_STATE_MAX>, PIECES> pieces_;
         minstd::array<uint64_t, PIECES> lengths_;
         size_t count_ = 0;
         size_t next_ = 0;
@@ -60,9 +60,9 @@ namespace
 
         int Keep(const void *state, uint64_t length)
         {
-            if ((count_ == most_) || (length > DRIVER_STATE_MAX))
+            if ((count_ == most_) || (length > PROGRAM_STATE_MAX))
             {
-                return DRIVER_STATE_TOO_LONG;
+                return PROGRAM_STATE_TOO_LONG;
             }
 
             if (length > 0)
@@ -71,7 +71,7 @@ namespace
                 lengths_[count_++] = length;
             }
 
-            return DRIVER_SUCCESS;
+            return PROGRAM_SUCCESS;
         }
 
         uint64_t Length() const
@@ -516,25 +516,25 @@ namespace
 
 extern "C"
 {
-    int sc_DriverPassState(const void *state, uint64_t length)
+    int sc_ProgramPassState(const void *state, uint64_t length)
     {
         kept_state.count_ = 0;
         kept_state.next_ = 0;
         return kept_state.Keep(state, length);
     }
 
-    int sc_DriverPassMoreState(const void *state, uint64_t length)
+    int sc_ProgramPassMoreState(const void *state, uint64_t length)
     {
         return kept_state.Keep(state, length);
     }
 
-    int sc_DriverTakeState(void *state, uint64_t capacity, uint64_t *length)
+    int sc_ProgramTakeState(void *state, uint64_t capacity, uint64_t *length)
     {
         *length = (kept_state.next_ < kept_state.count_) ? kept_state.lengths_[kept_state.next_] : 0;
 
         if (*length > capacity)
         {
-            return DRIVER_STATE_TOO_LONG;
+            return PROGRAM_STATE_TOO_LONG;
         }
 
         if (*length > 0)
@@ -542,7 +542,7 @@ extern "C"
             memcpy(state, kept_state.pieces_[kept_state.next_++].data(), *length);
         }
 
-        return DRIVER_SUCCESS;
+        return PROGRAM_SUCCESS;
     }
 }
 
@@ -1462,7 +1462,7 @@ namespace
 
             kept_state.most_ = most;
 
-            for (size_t written = 0; written < DRIVER_STATE_MAX + 1; written += bytes.size())
+            for (size_t written = 0; written < PROGRAM_STATE_MAX + 1; written += bytes.size())
             {
                 passer.write(byte_view(bytes));
             }

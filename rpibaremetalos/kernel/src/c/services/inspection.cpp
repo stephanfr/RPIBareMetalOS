@@ -29,7 +29,7 @@
 #include "platform/platform_info.h"
 #include "processor_cores.h"
 #include "psci.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "services/stats_db/stats_db.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
@@ -277,15 +277,15 @@ namespace
         return page.Send();
     }
 
-    int InspectDrivers(const Destination &destination)
+    int InspectPrograms(const Destination &destination)
     {
-        EntryPage<DriverInformation> page(destination);
+        EntryPage<ProgramInformation> page(destination);
 
-        for (uint32_t id = 0; id < static_cast<uint32_t>(DriverId::COUNT); id++)
+        for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
         {
-            page.Add([id](DriverInformation &entry)
+            page.Add([id](ProgramInformation &entry)
             {
-                const DriverStatus status = GetDriverStatus(static_cast<DriverId>(id));
+                const ProgramStatus status = GetProgramStatus(static_cast<ProgramId>(id));
 
                 SetText(entry.name_, string_view(status.name));
                 SetText(entry.state_, string_view(ToString(status.state)));
@@ -495,8 +495,8 @@ int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64
     case INSPECT_TASKS:
         return InspectTasks(destination);
 
-    case INSPECT_DRIVERS:
-        return InspectDrivers(destination);
+    case INSPECT_PROGRAMS:
+        return InspectPrograms(destination);
 
     case INSPECT_STATISTICS:
         return InspectStatistics(destination);

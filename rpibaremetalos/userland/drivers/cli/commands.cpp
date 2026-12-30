@@ -22,7 +22,7 @@ namespace
         {"create", "file", CreateFile},
         {"delete", "directory", DeleteDirectory},
         {"delete", "file", DeleteFile},
-        {"driver", "swap", SwapDriver},
+        {"driver", "swap", SwapProgram},
         {"hypervisor", "update", UpdateHypervisor},
         {"hypervisor", "version", HypervisorVersion},
         {"list", "directory", ListDirectory},

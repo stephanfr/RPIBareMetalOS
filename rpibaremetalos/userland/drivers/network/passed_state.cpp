@@ -31,9 +31,9 @@ bool StatePasser::Finish()
 
 void StatePasser::PassPiece()
 {
-    const int result = first_ ? sc_DriverPassState(piece_.data(), used_) : sc_DriverPassMoreState(piece_.data(), used_);
+    const int result = first_ ? sc_ProgramPassState(piece_.data(), used_) : sc_ProgramPassMoreState(piece_.data(), used_);
 
-    taken_ = taken_ && (result == DRIVER_SUCCESS);
+    taken_ = taken_ && (result == PROGRAM_SUCCESS);
     first_ = false;
     used_ = 0;
 }
@@ -42,7 +42,7 @@ bool StateTaker::HasMore()
 {
     uint64_t length = 0;
 
-    if (unread_.empty() && (sc_DriverTakeState(piece_.data(), piece_.size(), &length) == DRIVER_SUCCESS))
+    if (unread_.empty() && (sc_ProgramTakeState(piece_.data(), piece_.size(), &length) == PROGRAM_SUCCESS))
     {
         unread_ = minstd::byte_view(piece_).first(length);
     }

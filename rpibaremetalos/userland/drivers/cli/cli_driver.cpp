@@ -194,7 +194,7 @@ namespace
 
 extern "C" int main(const StartInformation *)
 {
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         Fail("it could not take over");
     }

@@ -12,11 +12,11 @@
 #include <minimaltcpip.h>
 
 #include "cli/command_parser.h"
-#include "driver_control.h"
 #include "heaps.h"
 #include "inspect.h"
 #include "net/address_conversion.h"
 #include "net/network_calls.h"
+#include "program_control.h"
 #include "test_support.h"
 
 namespace
@@ -166,8 +166,8 @@ namespace
     {
         line_buffer line;
         const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
-        const uint32_t swaps = DriverNow("wifi").swaps_;
-        const uint32_t killed = DriverNow("wifi").process_id_;
+        const uint32_t swaps = ProgramNow("wifi").swaps_;
+        const uint32_t killed = ProgramNow("wifi").process_id_;
         const uint64_t start = NowUs();
         uint64_t replaced_us = 0;
         uint32_t lost = 0;
@@ -183,7 +183,7 @@ namespace
                 }
                 else
                 {
-                    run.Check(RestartDriver("wifi"), "the driver couldn't be killed");
+                    run.Check(RestartProgram("wifi"), "the driver couldn't be killed");
                 }
 
                 replaced_us = NowUs();
@@ -196,7 +196,7 @@ namespace
 
             if (!peer_answers)
             {
-                if ((replaced_us != 0) && (DriverNow("wifi").process_id_ != killed) && LinkUp() && Leased(DhcpNow()))
+                if ((replaced_us != 0) && (ProgramNow("wifi").process_id_ != killed) && LinkUp() && Leased(DhcpNow()))
                 {
                     recovered = true;
                     break;
@@ -219,7 +219,7 @@ namespace
             PauseFor((replaced_us != 0) ? milliseconds(500) : PING_INTERVAL);
         }
 
-        const DriverInformation driver = DriverNow("wifi");
+        const ProgramInformation driver = ProgramNow("wifi");
         const NetworkDhcp after = DhcpNow();
 
         //  The driver, link and lease are checked even when pings never came back, so a restart is judged apart
@@ -260,8 +260,8 @@ namespace
     {
         line_buffer line;
         const minstd::string_view replaced((how == Replacement::SWAP) ? "swapped" : "killed");
-        const DriverInformation before = DriverNow("network");
-        const uint32_t driver = DriverNow("wifi").process_id_;
+        const ProgramInformation before = ProgramNow("network");
+        const uint32_t driver = ProgramNow("wifi").process_id_;
         const int64_t acquired = DhcpNow().acquired;
 
         if (how == Replacement::SWAP)
@@ -270,12 +270,12 @@ namespace
         }
         else
         {
-            run.Check(RestartDriver("network"), "the service couldn't be killed");
+            run.Check(RestartProgram("network"), "the service couldn't be killed");
         }
 
         const int64_t lease_ms = TimeUntil([&]()
                                            {
-                                                    const DriverInformation now = DriverNow("network");
+                                                    const ProgramInformation now = ProgramNow("network");
 
                                                     return (now.process_id_ != before.process_id_) && ((how == Replacement::KILL) || (now.swaps_ != before.swaps_)) &&
                                                            LinkUp() && Leased(DhcpNow()); },
@@ -288,8 +288,8 @@ namespace
         }
 
         run.Check((how == Replacement::KILL) || (DhcpNow().acquired == acquired), "the swapped service didn't keep its lease");
-        run.Check(DriverNow("network").swaps_ == before.swaps_ + ((how == Replacement::SWAP) ? 1 : 0), "the service wasn't swapped, or was when killed");
-        run.Check(DriverNow("wifi").process_id_ == driver, "the WiFi driver was restarted with the service");
+        run.Check(ProgramNow("network").swaps_ == before.swaps_ + ((how == Replacement::SWAP) ? 1 : 0), "the service wasn't swapped, or was when killed");
+        run.Check(ProgramNow("wifi").process_id_ == driver, "the WiFi driver was restarted with the service");
 
         if (peer_answers)
         {

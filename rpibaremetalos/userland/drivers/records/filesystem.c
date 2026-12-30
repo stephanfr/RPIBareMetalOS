@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "driver_record.h"
 #include "filesystem.h"
+#include "program_record.h"
 #include "sd_card.h"
 
-DRIVER_RECORD = {
-    DRIVER_RECORD_HEADER,
+PROGRAM_RECORD = {
+    PROGRAM_RECORD_HEADER,
     .version_ = 5,
     .name_ = "filesystem",
     .serves_ = {CHANNEL_NAME_FILESYSTEM},

@@ -4,7 +4,7 @@
 # license that can be found in the LICENSE file.
 
 """Makes a driver's file from a compiled record, signs it with the test key, and writes it as the C++ header that
-driver_file_test.cpp checks."""
+program_file_test.cpp checks."""
 
 import os
 import subprocess
@@ -34,4 +34,4 @@ with tempfile.TemporaryDirectory() as directory:
 
 with open(output, 'w') as header:
     header.write('#pragma once\n\n#include <stdint.h>\n\n')
-    header.write(f"inline constexpr uint8_t DRIVER_FILE_FIXTURE[] = {{{', '.join(map(str, signed))}}};\n")
+    header.write(f"inline constexpr uint8_t PROGRAM_FILE_FIXTURE[] = {{{', '.join(map(str, signed))}}};\n")

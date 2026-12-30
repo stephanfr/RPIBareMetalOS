@@ -306,7 +306,7 @@ namespace
 
             if (passer.Finish())
             {
-                sc_DriverHandOver();
+                sc_ProgramHandOver();
             }
             else
             {
@@ -435,7 +435,7 @@ namespace
 
 extern "C" int main(const StartInformation *start)
 {
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         Fail("it could not take over");
     }

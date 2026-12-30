@@ -14,7 +14,7 @@
 
 #include "os_entity.h"
 #include "devices/user_device_registry.h"
-#include "services/driver_file.h"
+#include "services/program_file.h"
 #include "task/channel_registry.h"
 
 #include "platform/memory_manager.h"
@@ -120,7 +120,7 @@ namespace task
         LOCK,
         JOIN,
         EVENT,
-        CHANNEL,        //  a driver waiting for a request
+        CHANNEL,        //  a program waiting for a request
         INTERRUPT,      //  a driver waiting for its device's interrupt
     } WaitReason;
 
@@ -378,11 +378,11 @@ namespace task
                                                                    DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
                                                                    const ChannelGrants &channels = {}) = 0;
 
-        //  A service task from a driver's file, with the devices and channels its record asks for.  'expected' must outlive
+        //  A service task from a program's file, with the devices and channels its record asks for.  'expected' must outlive
         //      the task.  The file is 'kept', which must stay until it has loaded, or if that is empty read from 'path'.
 
-        virtual ValueResult<TaskResultCodes, UUID> ForkDriverTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
-                                                                  const ExpectedDriver &expected, minstd::byte_view kept = {}) = 0;
+        virtual ValueResult<TaskResultCodes, UUID> ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
+                                                                   const ExpectedProgram &expected, minstd::byte_view kept = {}) = 0;
 
         //  Kills a user or service task: it exits on its next way back to EL0, which an interrupt forces if it is
         //      running there.  An interruptible wait (IsInterruptible()) ends at once; any other runs to its end

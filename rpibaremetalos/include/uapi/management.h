@@ -6,7 +6,7 @@
 
 //  What the command line asks of the kernel itself, but for its state, which inspection.h describes.  Part of the user ABI (include/uapi): plain C, also included by the kernel.
 //
-//  A program has the rights its driver record names in system_ (driver_record.h), as far as the kernel allows them.  Without the
+//  A program has the rights its record names in system_ (program_record.h), as far as the kernel allows them.  Without the
 //      right a call returns SYS_NOT_PERMITTED.
 //
 //  No call here waits, but for MANAGEMENT_UPDATE_HYPERVISOR and for a driver or service to answer.  The kernel sets a bit in the program's event word instead (channels.h), and the program looks again:
@@ -25,7 +25,7 @@
 #define SYSTEM_INSPECT                  4       /* sc_Inspect */
 #define SYSTEM_RIGHTS                   (SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT)
 
-#define EVENT_HAND_OVER                 (1ULL << 63)    /* call sc_DriverHandOver (driver_swap.h) */
+#define EVENT_HAND_OVER                 (1ULL << 63)    /* call sc_ProgramHandOver (program_swap.h) */
 #define EVENT_CONSOLE_INPUT             (1ULL << 62)
 #define EVENT_COMMAND_FINISHED          (1ULL << 61)
 
@@ -58,13 +58,13 @@
 
 #define MANAGEMENT_COMMAND_MAX          1024
 
-//  Asks for a driver's swap (driver_swap.h).  Its DriverInformation (inspection.h) counts how it ends.
+//  Asks for the swap of a driver or service (program_swap.h).  Its ProgramInformation (inspection.h) counts how it ends.
 
-#define MANAGEMENT_SWAP_DRIVER          5       /* a ManagementSwap */
+#define MANAGEMENT_SWAP_PROGRAM         5       /* a ManagementSwap */
 
 typedef struct ManagementSwap
 {
-    char driver_[32];
+    char program_[32];
     uint32_t drop_state_;               /* 1: its clients lose what it keeps for them */
     uint32_t reserved_;
 } ManagementSwap;
@@ -128,18 +128,18 @@ typedef struct ManagementWiFi
     char passphrase_[WIFI_PASSPHRASE_LENGTH];
 } ManagementWiFi;
 
-//  Has a driver started, stopped or killed (services/driver_manager.h), for the tests.  One that is killed starts again.  Its
-//      DriverInformation (inspection.h) tells when that has happened, as the call doesn't wait for it.
+//  Has a driver or service started, stopped or killed (services/program_manager.h), for the tests.  One that is killed starts again.  Its
+//      ProgramInformation (inspection.h) tells when that has happened, as the call doesn't wait for it.
 
-#define MANAGEMENT_DRIVER               10      /* a ManagementDriver */
+#define MANAGEMENT_PROGRAM              10      /* a ManagementProgram */
 
-#define DRIVER_ACTION_START             1
-#define DRIVER_ACTION_STOP              2
-#define DRIVER_ACTION_RESTART           3
+#define PROGRAM_ACTION_START            1
+#define PROGRAM_ACTION_STOP             2
+#define PROGRAM_ACTION_RESTART          3
 
-typedef struct ManagementDriver
+typedef struct ManagementProgram
 {
-    char driver_[32];
+    char program_[32];
     uint32_t action_;
     uint32_t reserved_;
-} ManagementDriver;
+} ManagementProgram;

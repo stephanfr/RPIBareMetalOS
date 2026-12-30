@@ -464,18 +464,18 @@ namespace task
         return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, devices, channels);
     }
 
-    ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkDriverTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
-                                                                       const ExpectedDriver &expected, minstd::byte_view kept)
+    ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
+                                                                        const ExpectedProgram &expected, minstd::byte_view kept)
     {
-        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, NO_DEVICE_CAPABILITIES, {}, minstd::reference_wrapper<const ExpectedDriver>(expected), kept);
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, NO_DEVICE_CAPABILITIES, {}, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
                                                                               bool service, DeviceCapabilities devices,
                                                                               const ChannelGrants &channels,
-                                                                              minstd::optional<minstd::reference_wrapper<const ExpectedDriver>> expected_driver,
-                                                                              minstd::byte_view kept_driver_file)
+                                                                              minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program,
+                                                                              minstd::byte_view kept_program_file)
     {
         using Result = ValueResult<TaskResultCodes, UUID>;
 
@@ -536,8 +536,8 @@ namespace task
         {
             new_task->device_capabilities_ = devices;
             new_task->channel_grants_ = channels;
-            new_task->expected_driver_ = expected_driver;
-            new_task->kept_driver_file_ = kept_driver_file;
+            new_task->expected_program_ = expected_program;
+            new_task->kept_program_file_ = kept_program_file;
         }
 
         //  Add the task to our task map

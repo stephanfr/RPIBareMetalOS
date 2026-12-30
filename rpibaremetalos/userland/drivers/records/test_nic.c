@@ -2,11 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "driver_record.h"
 #include "packet_ring.h"
+#include "program_record.h"
 
-DRIVER_RECORD = {
-    DRIVER_RECORD_HEADER,
+PROGRAM_RECORD = {
+    PROGRAM_RECORD_HEADER,
     .version_ = 9,
     .name_ = "test-nic",
     .serves_ = {CHANNEL_NAME_TEST_NIC},

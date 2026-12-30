@@ -341,14 +341,14 @@ $(eval $(call LIBRARY_PROGRAM,cli,\
 $(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
 	/bin/cp $< $@
 
-#  A driver's file is a signed header, its record and its image (include/uapi/driver_record.h).  The record gives the
+#  A driver's file is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
 #      version that is signed, at offset 0x84 of the file.
 
 DRIVER_FILES := $(foreach driver,test_echo $(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
 
 $(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 	$(CC) -ffreestanding $(USER_C_FLAGS) -Wall -Iinclude/uapi -c $(DRIVERS_DIR)/records/$*.c -o $(USER_BUILD)/$*_record.o
-	$(OBJCOPY) -O binary -j .driver_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
+	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
 	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $(USER_BUILD)/$*_unsigned.drv
 	$(SIGN_IMAGE) --type driver --image-version-at 0x84 --header-offset 0 $(USER_BUILD)/$*_unsigned.drv $@
 

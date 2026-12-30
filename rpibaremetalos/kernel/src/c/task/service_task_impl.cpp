@@ -20,18 +20,18 @@ namespace task
 
     ValueResult<TaskResultCodes, uint64_t> ServiceTaskImpl::LoadBinary(const minstd::string &path, AddressSpace &address_space)
     {
-        if (!DriverToRun().has_value())
+        if (!ProgramToRun().has_value())
         {
             return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
         }
 
-        KeptDriverFilePointer file;
-        minstd::byte_view bytes = KeptDriverFileBytes();
+        KeptProgramFilePointer file;
+        minstd::byte_view bytes = KeptProgramFileBytes();
         TaskResultCodes result = TaskResultCodes::SUCCESS;
 
         if (bytes.empty())
         {
-            DriverFileReadResult read = ReadDriverFile(path);
+            ProgramFileReadResult read = ReadProgramFile(path);
 
             result = read.result_code();
 
@@ -42,17 +42,17 @@ namespace task
             }
         }
 
-        const auto loaded = (result == TaskResultCodes::SUCCESS) ? LoadDriver(path, bytes, DriverToRun()->get(), address_space, ProcessId(), user_statistics_)
-                                                                 : ValueResult<TaskResultCodes, LoadedDriver>::Failure(result);
+        const auto loaded = (result == TaskResultCodes::SUCCESS) ? LoadProgram(path, bytes, ProgramToRun()->get(), address_space, ProcessId(), user_statistics_)
+                                                                 : ValueResult<TaskResultCodes, LoadedProgram>::Failure(result);
 
         if (loaded.Failed())
         {
             switch (loaded.ResultCode())
             {
-            case TaskResultCodes::DRIVER_REFUSED:
+            case TaskResultCodes::PROGRAM_REFUSED:
             case TaskResultCodes::USER_BINARY_NOT_FOUND:
             case TaskResultCodes::USER_BINARY_MALFORMED:
-                NotifyDriverRefused(*this);
+                NotifyProgramRefused(*this);
                 break;
 
             default:
@@ -66,8 +66,8 @@ namespace task
 
         if (file)
         {
-            OfferDriverFile(minstd::move(file));
-            NotifyDriverLoaded();
+            OfferProgramFile(minstd::move(file));
+            NotifyProgramLoaded();
         }
 
         return ValueResult<TaskResultCodes, uint64_t>::Success(loaded.Value().entry_);

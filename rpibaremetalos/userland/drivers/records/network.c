@@ -2,14 +2,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-#include "driver_record.h"
+#include "program_record.h"
 #include "network.h"
 #include "../network/network_state_layout.h"
 #include "packet_ring.h"
 #include "wifi.h"
 
-DRIVER_RECORD = {
-    DRIVER_RECORD_HEADER,
+PROGRAM_RECORD = {
+    PROGRAM_RECORD_HEADER,
     .version_ = 5,
     .name_ = "network",
     .serves_ = {CHANNEL_NAME_NETWORK},

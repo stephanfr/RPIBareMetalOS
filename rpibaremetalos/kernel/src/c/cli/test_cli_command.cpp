@@ -11,7 +11,7 @@
 #include <format>
 
 #include "devices/physical_timer.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/tasks.h"
 
 namespace cli::commands
@@ -35,7 +35,7 @@ namespace cli::commands
             {
                 const milliseconds waited = duration_cast<milliseconds>(PhysicalTimer::Now() - start);
 
-                if (condition(GetDriverStatus(DriverId::CLI)))
+                if (condition(GetProgramStatus(ProgramId::CLI)))
                 {
                     return waited;
                 }
@@ -52,12 +52,12 @@ namespace cli::commands
         uint32_t CheckKill(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            const DriverStatus before = GetDriverStatus(DriverId::CLI);
+            const ProgramStatus before = GetProgramStatus(ProgramId::CLI);
 
-            RestartDriver(DriverId::CLI);
+            RestartProgram(ProgramId::CLI);
 
-            const milliseconds took = Await([&](const DriverStatus &now)
-                                            { return (now.state == DriverState::RUNNING) && (now.process_id != 0) && (now.process_id != before.process_id); });
+            const milliseconds took = Await([&](const ProgramStatus &now)
+                                            { return (now.state == ProgramState::RUNNING) && (now.process_id != 0) && (now.process_id != before.process_id); });
 
             if (took.count() < 0)
             {
@@ -65,26 +65,26 @@ namespace cli::commands
                 return 1;
             }
 
-            context << minstd::format(buffer, "  killed: process {} gave way to {}\n", before.process_id, GetDriverStatus(DriverId::CLI).process_id);
+            context << minstd::format(buffer, "  killed: process {} gave way to {}\n", before.process_id, GetProgramStatus(ProgramId::CLI).process_id);
             return 0;
         }
 
         uint32_t CheckSwap(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            DriverStatus before = GetDriverStatus(DriverId::CLI);
+            ProgramStatus before = GetProgramStatus(ProgramId::CLI);
 
-            if (!SwapDriver(DriverId::CLI))
+            if (!SwapProgram(ProgramId::CLI))
             {
                 context << "  FAIL: the swap was refused\n";
                 return 1;
             }
 
-            const auto ended = [&](const DriverStatus &now)
+            const auto ended = [&](const ProgramStatus &now)
             { return (now.swaps != before.swaps) || (now.failed_swaps != before.failed_swaps); };
 
             milliseconds took = Await(ended);
-            DriverStatus after = GetDriverStatus(DriverId::CLI);
+            ProgramStatus after = GetProgramStatus(ProgramId::CLI);
 
             //  The command line that runs this may have taken over so recently that its own swap was counted only now.
 
@@ -92,7 +92,7 @@ namespace cli::commands
             {
                 before = after;
                 took = Await(ended);
-                after = GetDriverStatus(DriverId::CLI);
+                after = GetProgramStatus(ProgramId::CLI);
             }
 
             if ((took.count() < 0) || (after.swaps != before.swaps + 1) || (after.process_id == before.process_id) || (after.exits != before.exits))

@@ -5,7 +5,7 @@
 //  A new version of the test-echo driver that takes over well, then exits: `test drivers` checks that the old one comes back.
 
 #include "channels.h"
-#include "driver_swap.h"
+#include "program_swap.h"
 #include "start_information.h"
 #include "system_calls.h"
 
@@ -21,7 +21,7 @@ int main(const StartInformation *start)
     uint64_t page;
     uint64_t data_size;
 
-    if ((sc_DriverTakeOver() == DRIVER_SUCCESS) && (sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &channel, &page, &data_size) == CHANNEL_SUCCESS))
+    if ((sc_ProgramTakeOver() == PROGRAM_SUCCESS) && (sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &channel, &page, &data_size) == CHANNEL_SUCCESS))
     {
         sc_ChannelReceive(channel, SERVES_FOR_US, 0);
     }

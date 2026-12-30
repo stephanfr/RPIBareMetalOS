@@ -11,7 +11,7 @@
 #include "hypervisor_config.h"
 #include "platform/address_space_layout.h"
 #include "signed_image.h"
-#include "uapi/driver_record.h"
+#include "uapi/program_record.h"
 
 namespace
 {
@@ -41,16 +41,16 @@ namespace
         return bytes.subview((image.length() + BOOT_BUNDLE_ALIGNMENT - 1) & ~static_cast<size_t>(BOOT_BUNDLE_ALIGNMENT - 1));
     }
 
-    bool Names(byte_view file, string_view driver)
+    bool Names(byte_view file, string_view program)
     {
-        const byte_view name = file.subview(DRIVER_FILE_RECORD_OFFSET + offsetof(DriverRecord, name_), DRIVER_NAME_LENGTH);
+        const byte_view name = file.subview(PROGRAM_FILE_RECORD_OFFSET + offsetof(ProgramRecord, name_), PROGRAM_NAME_LENGTH);
 
-        if ((driver.length() >= name.length()) || (name[driver.length()] != 0))
+        if ((program.length() >= name.length()) || (name[program.length()] != 0))
         {
             return false;
         }
 
-        return string_view(reinterpret_cast<const char *>(name.data()), driver.length()) == driver;
+        return string_view(reinterpret_cast<const char *>(name.data()), program.length()) == program;
     }
 } // namespace
 
@@ -59,7 +59,7 @@ byte_view BootBundle()
     return byte_view(reinterpret_cast<const uint8_t *>(PhysicalToKernelVirtualAddress(BOOT_BUNDLE_ADDRESS)), BOOT_BUNDLE_SIZE);
 }
 
-minstd::optional<byte_view> FindInBootBundle(byte_view bundle, string_view driver)
+minstd::optional<byte_view> FindInBootBundle(byte_view bundle, string_view program)
 {
     const byte_view hypervisor = LeadingImage(bundle, SIGNED_IMAGE_TYPE_HYPERVISOR, HYPERVISOR_HDR_SIGNED);
 
@@ -70,9 +70,9 @@ minstd::optional<byte_view> FindInBootBundle(byte_view bundle, string_view drive
 
     byte_view rest = After(bundle, hypervisor);
 
-    for (byte_view file = LeadingImage(rest, SIGNED_IMAGE_TYPE_DRIVER, 0); !file.empty(); file = LeadingImage(rest, SIGNED_IMAGE_TYPE_DRIVER, 0))
+    for (byte_view file = LeadingImage(rest, SIGNED_IMAGE_TYPE_PROGRAM, 0); !file.empty(); file = LeadingImage(rest, SIGNED_IMAGE_TYPE_PROGRAM, 0))
     {
-        if (Names(file, driver))
+        if (Names(file, program))
         {
             return file;
         }

@@ -9,16 +9,16 @@
 #include <bytes>
 #include <memory>
 
-//  The files, kept in memory, that a driver is restarted from.  One that a swap brought in is on trial while its bytes differ
+//  The files, kept in memory, that a program is restarted from.  One that a swap brought in is on trial while its bytes differ
 //      from its predecessor's, which is kept meanwhile: Exited() puts that back once the new one has exited too often.
 //
 //  A process may be loading from Bytes(), so a file is dropped only once no process that started from it can be: the
-//      driver manager calls Adopt() with the old driver loaded long since, and Exited() and Forget() with it released.
+//      program manager calls Adopt() with the old program loaded long since, and Exited() and Forget() with it released.
 //
 //  File needs only bytes().  Not thread safe.
 
 template <typename File>
-class BasicDriverFiles
+class BasicProgramFiles
 {
 public:
     using FilePointer = minstd::unique_ptr<File>;
@@ -42,7 +42,7 @@ public:
         return static_cast<bool>(proven_);
     }
 
-    //  The driver started from 'file', in no swap.
+    //  The program started from 'file', in no swap.
 
     void Started(FilePointer file)
     {
@@ -50,7 +50,7 @@ public:
         EndTrial();
     }
 
-    //  A swap's new driver has taken over.  A trial it cuts short leaves the file that was proven before it.
+    //  A swap's new program has taken over.  A trial it cuts short leaves the file that was proven before it.
 
     void Adopt(FilePointer file)
     {

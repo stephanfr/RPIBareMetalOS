@@ -13,7 +13,7 @@
 #include "devices/physical_timer.h"
 #include "net/network.h"
 #include "platform/address_space_layout.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
 #include "task/task_manager_impl.h"
@@ -92,17 +92,17 @@ namespace cli::commands
             }
         }
 
-        bool Swap(DriverId id)
+        bool Swap(ProgramId id)
         {
-            const DriverStatus before = GetDriverStatus(id);
+            const ProgramStatus before = GetProgramStatus(id);
             const auto ended = [&]()
             {
-                const DriverStatus now = GetDriverStatus(id);
+                const ProgramStatus now = GetProgramStatus(id);
 
                 return now.swaps + now.failed_swaps != before.swaps + before.failed_swaps;
             };
 
-            return SwapDriver(id) && Await(ended, SWAP_LIMIT) && (GetDriverStatus(id).swaps == before.swaps + 1);
+            return SwapProgram(id) && Await(ended, SWAP_LIMIT) && (GetProgramStatus(id).swaps == before.swaps + 1);
         }
 
         //  It streams on one of its connections, while the others are idle.
@@ -118,10 +118,10 @@ namespace cli::commands
 
             session.Check(program.AwaitReport() == 0, "a program could not connect");
 
-            const DriverStatus before = GetDriverStatus(DriverId::NETWORK);
+            const ProgramStatus before = GetProgramStatus(ProgramId::NETWORK);
             const auto start = PhysicalTimer::Now();
-            const bool swapped = Swap(DriverId::NETWORK) && Swap(DriverId::NETWORK);
-            const DriverStatus after = GetDriverStatus(DriverId::NETWORK);
+            const bool swapped = Swap(ProgramId::NETWORK) && Swap(ProgramId::NETWORK);
+            const ProgramStatus after = GetProgramStatus(ProgramId::NETWORK);
 
             session.Check(swapped, minstd::format(buffer, "of two swaps under a program {} succeeded and {} failed, in {} ms; the last reason given: '{}'",
                                                   after.swaps - before.swaps, after.failed_swaps - before.failed_swaps,
@@ -302,12 +302,12 @@ namespace cli::commands
 
             RingClient(session, RingClient::EXPECT_BUSY, calls).Stop("a second client was not kept from the rings");
 
-            const bool swapped = Swap(DriverId::TEST_NIC);
-            const uint32_t starts = GetDriverStatus(DriverId::TEST_NIC).starts;
+            const bool swapped = Swap(ProgramId::TEST_NIC);
+            const uint32_t starts = GetProgramStatus(ProgramId::TEST_NIC).starts;
 
             session.Check(swapped && client.Echoes() && (client.Read("public") == 1), "the ring client lost its driver in a swap");
 
-            RestartDriver(DriverId::TEST_NIC);
+            RestartProgram(ProgramId::TEST_NIC);
 
             (void)Await([&]() { return client.Read("public") != 1; });
 
@@ -317,7 +317,7 @@ namespace cli::commands
 
             client.Stop("the ring client failed");
             session.Check(AwaitFreeRings(), "the ring client kept the rings after it exited");
-            session.Check(GetDriverStatus(DriverId::TEST_NIC).starts == starts + 1, "the driver was restarted for more than the kill");
+            session.Check(GetProgramStatus(ProgramId::TEST_NIC).starts == starts + 1, "the driver was restarted for more than the kill");
 
             if (session.failures == failures)
             {
@@ -339,14 +339,14 @@ namespace cli::commands
         Session session{context, 0};
 
         DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME); //  in case an earlier run stopped part way
-        StartDriver(DriverId::TEST_NIC);
+        StartProgram(ProgramId::TEST_NIC);
         CheckSocketClient(session);
 
-        StopDriver(DriverId::NETWORK);
+        StopProgram(ProgramId::NETWORK);
         session.Check(AwaitFreeRings(), "the network service kept the rings after it was stopped");
         CheckRingClient(session);
-        StartDriver(DriverId::NETWORK);
-        StopDriver(DriverId::TEST_NIC);
+        StartProgram(ProgramId::NETWORK);
+        StopProgram(ProgramId::TEST_NIC);
         session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the test NIC driver didn't stop");
 
         if (session.failures == 0)

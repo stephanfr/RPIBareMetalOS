@@ -25,9 +25,9 @@ namespace
     {
         uint64_t length = 0;
 
-        const int taken = sc_DriverTakeState(&state, sizeof(state), &length);
+        const int taken = sc_ProgramTakeState(&state, sizeof(state), &length);
 
-        if ((length > 0) && ((taken != DRIVER_SUCCESS) || !service.Restore(state, length, deadline)))
+        if ((length > 0) && ((taken != PROGRAM_SUCCESS) || !service.Restore(state, length, deadline)))
         {
             sc_Write("filesystem service: the old service's open files were not understood\n");
         }
@@ -39,9 +39,9 @@ namespace
     {
         service.Save(state);
 
-        if (sc_DriverPassState(&state, sizeof(state)) == DRIVER_SUCCESS)
+        if (sc_ProgramPassState(&state, sizeof(state)) == PROGRAM_SUCCESS)
         {
-            sc_DriverHandOver();
+            sc_ProgramHandOver();
         }
         else
         {
@@ -52,7 +52,7 @@ namespace
 
 extern "C" int main(const StartInformation *start)
 {
-    if (sc_DriverTakeOver() != DRIVER_SUCCESS)
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
     {
         sc_Write("filesystem service: it could not take over\n");
         return 1;
