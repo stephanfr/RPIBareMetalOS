@@ -4,22 +4,19 @@
 
 #pragma once
 
-//  The usb channel: the kernel's calls to the USB host driver (userland/drivers/usb/).  Part of the user ABI
+//  The usb channel: calls to the USB host driver (userland/drivers/usb/).  Part of the user ABI
 //      (include/uapi): plain C, also included by the kernel.
 //
 //  The driver serves the channel once its controller is up.  USB_OP_LIST returns the devices it has enumerated, one
 //      record each: the address, the port path from the root port, the speed, and the device descriptor's identity.
 //
 //  A USB mass-storage device (BOT, SCSI) is reached by its address: USB_OP_CAPACITY, USB_OP_READ_BLOCKS,
-//      USB_OP_WRITE_BLOCKS and USB_OP_SENSE.  The blocks move through the data area at USB_DATA_BLOCKS_OFFSET, at most
-//      USB_DATA_BLOCKS_SIZE bytes a call: the kernel puts a write's blocks there before the call and finds a read's
-//      there after the reply.  The kernel's side is the CLI (`usb capacity`, `usb read`, `usb write`); a block device
-//      over it is later work.
+//      USB_OP_WRITE_BLOCKS and USB_OP_SENSE.  The blocks are the call's data, at most USB_DATA_SIZE bytes.
 //
-//  The driver's argument is USB_ARGUMENT(bus_address): the bus address of the channel's data area, which is the one
-//      window EL2 lets the controller DMA into.  The driver keeps 0x0000-0x0FFF and 0x5000-0x5FFF for its own
-//      transfers (SETUP packets, descriptors, CBWs and CSWs); every buffer must start below
-//      USB_DATA_SIZE - 2 * USB_MAX_TRANSFER and be 4-byte aligned, or EL2 refuses it.
+//  The driver's argument is USB_ARGUMENT(bus_address): the bus address of the controller's DMA memory (user_devices.h),
+//      USB_DMA_SIZE bytes, which is the one window EL2 lets it use.  Every buffer in it must start below
+//      USB_DMA_SIZE - 2 * USB_MAX_TRANSFER and be 4-byte aligned, or EL2 refuses it.  No client has that memory: the driver
+//      copies blocks between it and the channel's data area.
 
 #include <stdint.h>
 
@@ -27,20 +24,18 @@
 
 #define CHANNEL_NAME_USB                "usb"
 
-#define USB_DATA_SIZE                   0x10000
+#define USB_DATA_SIZE                   0x4000
+#define USB_DMA_SIZE                    0x10000
 #define USB_MAX_TRANSFER                0x4000
 #define USB_MAX_PACKET                  512
 
 #define USB_ARGUMENT(bus_address)       ((uint32_t)(bus_address))
 #define USB_ARGUMENT_BUS(argument)      ((uint32_t)(argument))
 
-#define USB_DATA_BLOCKS_OFFSET          0x1000
-#define USB_DATA_BLOCKS_SIZE            0x4000
-
 #define USB_OP_LIST                     1       /* a UsbRequest; a UsbListReply */
 #define USB_OP_CAPACITY                 2       /* a UsbBlockRequest naming the device; a UsbBlockReply */
-#define USB_OP_READ_BLOCKS              3       /* a UsbBlockRequest; a UsbBlockReply, the blocks in the data area */
-#define USB_OP_WRITE_BLOCKS             4       /* a UsbBlockRequest, the blocks in the data area; a UsbBlockReply */
+#define USB_OP_READ_BLOCKS              3       /* a UsbBlockRequest; a UsbBlockReply, with the blocks as its data */
+#define USB_OP_WRITE_BLOCKS             4       /* a UsbBlockRequest, with the blocks as its data; a UsbBlockReply */
 #define USB_OP_SENSE                    5       /* a UsbBlockRequest naming the device; a UsbBlockReply's sense */
 
 #define USB_SUCCESS                     0
@@ -79,7 +74,7 @@ typedef struct UsbBlockRequest
     uint32_t operation;
     uint32_t device_address;                /* a mass-storage device's address, from USB_OP_LIST */
     uint32_t lba;
-    uint32_t blocks;                        /* blocks * the block size: at most USB_DATA_BLOCKS_SIZE */
+    uint32_t blocks;                        /* blocks * the block size: at most USB_DATA_SIZE */
 } UsbBlockRequest;
 
 typedef struct UsbBlockReply

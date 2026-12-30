@@ -4,20 +4,23 @@
 
 #include "devices/usb_chip.h"
 
-#include "asm_utility.h"
 #include "devices/log.h"
-#include "devices/user_device_registry.h"
+#include "devices/user_devices.h"
 #include "platform/address_space_layout.h"
 #include "platform/gpu_mailbox_messages.h"
 #include "platform/hypervisor.h"
 #include "platform/mmu_manager.h"
 #include "platform/platform_info.h"
-#include "task/channels.h"
 #include "task/tasks.h"
 #include "uapi/usb.h"
 
 namespace
 {
+    //  The USB driver's limits are EL2's: the window check and the filter refuse anything larger.
+
+    static_assert(USB_MAX_TRANSFER == HYPERVISOR_USB_MAX_TRANSFER, "the USB driver's transfer limit is EL2's");
+    static_assert(USB_MAX_PACKET == HYPERVISOR_USB_MAX_PACKET, "the USB driver's packet limit is EL2's");
+
     constexpr uint32_t USB_POWER_OFF_MS = 10;
     constexpr uint32_t USB_POWER_ON_MS = 10;
 
@@ -46,18 +49,13 @@ void CycleUsbPower()
 {
     using minstd::chrono::milliseconds;
 
-    const uint64_t data_physical = ChannelDataPhysical(ChannelId::USB);
+    const uint64_t dma_memory = UserDeviceDmaPhysical(UserDeviceId::USB);
 
-    if (data_physical == 0)
+    if (dma_memory == 0)
     {
-        LogError("USB: the usb channel has no data area\n");
+        LogError("USB: the controller has no DMA memory\n");
         return;
     }
-
-    //  The kernel zeroed the data area through its cacheable view; a dirty line written back later would overwrite
-    //      what the controller has put there.
-
-    CleanAndInvalidateToPointOfCoherency(PhysicalToKernelVirtualAddress(data_physical), USB_DATA_SIZE);
 
     if (Hypervisor::UsbWindow(0, 0) != HVC_SUCCESS)
     {
@@ -78,7 +76,7 @@ void CycleUsbPower()
 
     task::Task::GetTask().SleepFor(milliseconds(USB_POWER_ON_MS));
 
-    if (Hypervisor::UsbWindow(data_physical, USB_DATA_SIZE) != HVC_SUCCESS)
+    if (Hypervisor::UsbWindow(dma_memory, USB_DMA_SIZE) != HVC_SUCCESS)
     {
         LogError("USB: the DMA window could not be set\n");
     }
@@ -86,14 +84,14 @@ void CycleUsbPower()
 
 unsigned long UsbDriverArgument()
 {
-    const uint64_t data_physical = ChannelDataPhysical(ChannelId::USB);
+    const uint64_t dma_memory = UserDeviceDmaPhysical(UserDeviceId::USB);
 
-    if (data_physical == 0)
+    if (dma_memory == 0)
     {
         return 0;
     }
 
-    const void *bus_address = MMUManager::Instance().ARMToGPUAddress(reinterpret_cast<void *>(PhysicalToKernelVirtualAddress(data_physical)));
+    const void *bus_address = MMUManager::Instance().ARMToGPUAddress(reinterpret_cast<void *>(PhysicalToKernelVirtualAddress(dma_memory)));
 
     return USB_ARGUMENT(reinterpret_cast<uint64_t>(bus_address));
 }

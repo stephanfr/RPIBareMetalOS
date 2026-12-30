@@ -222,8 +222,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
-  driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.  The USB channel takes
-  only the kernel's calls.
+  driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.
+- **A server answers every request, whatever the client asked with.**  A reply or data longer than the client has room for
+  gives `CHANNEL_TOO_LONG` and answers nothing: reply again with less, or the next receive fails.
+- **A bus master's DMA memory belongs to its device,** not to a channel: `dma_size` in its row of `user_device_registry.cpp`.  The
+  driver has it non-cacheable at `registers + DEVICE_DMA_OFFSET`, and copies between it and its channel's data area, so no client
+  shares memory with the device.
 - **Every driver can be replaced while it runs:** it calls `sc_DriverTakeOver()` before it opens anything, and
   `sc_DriverHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/driver_swap.h`).  `SwapDriver()` then
   replaces it without failing a call.  One with a `before_start` has its device reset between the two: its proxy's
@@ -265,8 +269,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
   It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
-- **The command line** (`userland/drivers/cli/`) has the console's input and runs the commands that have moved to it.  It passes the
-  others on as text to the kernel's (`cli/kernel_commands.h`), which run one at a time on a task of their own, so a command
+- **The command line** (`userland/drivers/cli/`) has the console's input and runs the commands that have moved to it.  It passes
+  `test` on as text to the kernel's (`cli/kernel_commands.h`), which runs one at a time on a task of its own, so a test
   goes on if the command line is replaced meanwhile.  A new command goes in the program, as a function and a row of its table (`commands.cpp`), unless it tests the kernel from inside.
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
   with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the

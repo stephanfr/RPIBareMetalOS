@@ -17,6 +17,7 @@
 #include "devices/character_io.h"
 #include "devices/physical_timer.h"
 #include "devices/std_streams.h"
+#include "devices/usb_chip.h"
 #include "devices/wifi_chip.h"
 #include "devices/wifi_proxy.h"
 #include "devices/wifi_requests.h"
@@ -174,6 +175,7 @@ namespace
         SetText(system.mac_address_, platform.GetBoardMACAddress().to_string());
         SetText(system.console_, string_view(stdout->Name()));
         system.board_serial_number_ = platform.GetBoardSerialNumber();
+        system.has_usb_ = UsbPresent() ? 1 : 0;
         system.board_model_ = platform.GetBoardModelNumber();
         system.board_revision_ = platform.GetBoardRevision();
 

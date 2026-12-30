@@ -6,12 +6,13 @@
 #include "filesystem.h"
 #include "management.h"
 #include "network.h"
+#include "usb.h"
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 3,
+    .version_ = 4,
     .name_ = "cli",
-    .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK},
+    .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK, CHANNEL_NAME_USB},
     .max_heap_ = 0x100000,
     .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT,
 };

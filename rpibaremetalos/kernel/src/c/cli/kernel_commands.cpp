@@ -8,7 +8,6 @@
 #include <iostream>
 
 #include "cli/test_command.h"
-#include "cli/usb_command.h"
 
 #include "devices/std_streams.h"
 #include "task/request_task.h"
@@ -19,14 +18,13 @@ namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<2>
+    class CLIRoot : public CLIParentCommand<1>
     {
     public:
         static const CLIRoot instance;
 
         CLIRoot()
-            : CLIParentCommand("", {commands::CLITestCommand::instance,
-                                    commands::CLIUsbCommand::instance})
+            : CLIParentCommand("", {commands::CLITestCommand::instance})
         {
         }
 

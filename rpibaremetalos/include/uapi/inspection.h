@@ -78,7 +78,7 @@ typedef struct SystemInformation
     MemoryRegionInformation regions_[INSPECTION_REGIONS];
 
     uint32_t cores_;
-    uint32_t reserved_;
+    uint32_t has_usb_;                  /* 1: a USB controller that this system drives */
     char core_states_[INSPECTION_CORES][32];
 
     uint64_t device_tree_address_;      /* physical, where the firmware put it */

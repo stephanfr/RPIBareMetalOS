@@ -6,6 +6,8 @@
 
 #include "system_calls.h"
 #include "usb.h"
+#include "user_devices.h"
+#include "user_string.h"
 
 namespace
 {
@@ -26,7 +28,7 @@ namespace
 
     constexpr uint32_t RETRIED_ERRORS = DWC2_HCINT_XACTERR | DWC2_HCINT_BBLERR | DWC2_HCINT_DATATGLERR | DWC2_HCINT_FRMOVRUN;
 
-    //  Orders the driver's stores to the non-cacheable data area before the channel enable that lets the
+    //  Orders the driver's stores to the non-cacheable DMA memory before the channel enable that lets the
     //      controller read them, and the controller's writes before the driver's reads once the channel has halted.
 
     void DataBarrier()
@@ -101,7 +103,8 @@ namespace
 Dwc2Host::Dwc2Host(uint32_t device, uint64_t registers, uint32_t bus_address)
     : device_(device),
       registers_(registers),
-      bus_address_(bus_address)
+      bus_address_(bus_address),
+      data_(registers + DEVICE_DMA_OFFSET)
 {
 }
 
@@ -320,7 +323,7 @@ bool Dwc2Host::ResetRootPort()
 
 uint8_t Dwc2Host::DataByte(uint32_t offset) const
 {
-    if ((data_ == 0) || (offset >= USB_DATA_SIZE))
+    if (offset >= USB_DMA_SIZE)
     {
         return 0;
     }
@@ -330,12 +333,36 @@ uint8_t Dwc2Host::DataByte(uint32_t offset) const
 
 void Dwc2Host::SetDataByte(uint32_t offset, uint8_t value) const
 {
-    if ((data_ == 0) || (offset >= USB_DATA_SIZE))
+    if (offset >= USB_DMA_SIZE)
     {
         return;
     }
 
     *reinterpret_cast<volatile uint8_t *>(data_ + offset) = value;
+}
+
+bool Dwc2Host::CopyToDma(uint32_t offset, const uint8_t *bytes, uint32_t length) const
+{
+    if ((offset > USB_DMA_SIZE) || (length > USB_DMA_SIZE - offset))
+    {
+        return false;
+    }
+
+    memcpy(reinterpret_cast<void *>(data_ + offset), bytes, length);
+
+    return true;
+}
+
+bool Dwc2Host::CopyFromDma(uint32_t offset, uint8_t *bytes, uint32_t length) const
+{
+    if ((offset > USB_DMA_SIZE) || (length > USB_DMA_SIZE - offset))
+    {
+        return false;
+    }
+
+    memcpy(bytes, reinterpret_cast<const void *>(data_ + offset), length);
+
+    return true;
 }
 
 void Dwc2Host::WriteDataWord(uint32_t offset, uint32_t value) const
@@ -347,8 +374,8 @@ Dwc2Completion Dwc2Host::Transfer(uint32_t channel, const Dwc2Endpoint &endpoint
 {
     const uint32_t max_packet = endpoint.max_packet_;
 
-    if ((data_ == 0) || (channel >= DWC2_MAX_CHANNELS) || (max_packet == 0) || (max_packet > USB_MAX_PACKET) ||
-        ((stage.offset_ % 4) != 0) || (stage.offset_ > USB_DATA_SIZE - 2 * USB_MAX_TRANSFER) ||
+    if ((channel >= DWC2_MAX_CHANNELS) || (max_packet == 0) || (max_packet > USB_MAX_PACKET) ||
+        ((stage.offset_ % 4) != 0) || (stage.offset_ > USB_DMA_SIZE - 2 * USB_MAX_TRANSFER) ||
         (stage.length_ > USB_MAX_TRANSFER))
     {
         return {Dwc2Result::BAD_REQUEST, 0, stage.pid_};
@@ -359,7 +386,7 @@ Dwc2Completion Dwc2Host::Transfer(uint32_t channel, const Dwc2Endpoint &endpoint
     const uint32_t size = stage.in_ ? ((stage.length_ + max_packet - 1) / max_packet) * max_packet : stage.length_;
     const uint32_t packets = (size == 0) ? 1 : (size + max_packet - 1) / max_packet;
 
-    if ((size > USB_MAX_TRANSFER) || (packets > USB_MAX_TRANSFER / USB_MAX_PACKET) || (stage.offset_ + size > USB_DATA_SIZE))
+    if ((size > USB_MAX_TRANSFER) || (packets > USB_MAX_TRANSFER / USB_MAX_PACKET) || (stage.offset_ + size > USB_DMA_SIZE))
     {
         return {Dwc2Result::BAD_REQUEST, 0, stage.pid_};
     }
@@ -421,7 +448,7 @@ Dwc2Completion Dwc2Host::Transfer(uint32_t channel, const Dwc2Endpoint &endpoint
 
 Dwc2Completion Dwc2Host::Control(const Dwc2Endpoint &endpoint, const UsbSetup &setup)
 {
-    if ((data_ == 0) || (setup.length_ > DWC2_CONTROL_DATA_SIZE))
+    if (setup.length_ > DWC2_CONTROL_DATA_SIZE)
     {
         return {Dwc2Result::BAD_REQUEST, 0, DWC2_PID_DATA0};
     }

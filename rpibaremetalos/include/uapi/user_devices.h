@@ -10,6 +10,9 @@
 //      as the process lives, and maps its registers at 'registers': Device-nGnRE, read-write, never executable.  A
 //      device has one owner at a time; opening it again from the owner returns the same handle and mapping.
 //
+//  A device that is a bus master may have memory of its own for DMA, mapped with its registers, non-cacheable, at
+//      registers + DEVICE_DMA_OFFSET.  Its size is in the header of the driver's protocol (usb.h).  It outlives the driver.
+//
 //  sc_InterruptWait(handle, timeout) blocks until the device's interrupt fires.  The kernel masks the line when it
 //      does, so the driver clears the interrupt at the device, then calls sc_InterruptAck(handle) to unmask it.  A
 //      wait may return DEVICE_SUCCESS with nothing pending: the driver checks the device.
@@ -41,6 +44,7 @@
 
 #define DEVICE_NAME_LENGTH          32      /* including the terminating NUL */
 #define DEVICE_WAIT_FOREVER         0       /* sc_InterruptWait's timeout */
+#define DEVICE_DMA_OFFSET           0x80000
 
 #define DEVICE_TRANSFER_MAX_WORDS   128     /* one 512-byte block */
 #define DEVICE_TRANSFER_TO_BUFFER   0
@@ -73,8 +77,8 @@
 
 #define DEVICE_NAME_WIFI_SDIO       "wifi-sdio"
 
-//  The Pi 3's DWC2 USB host controller, first page.  EL2 mediates it and checks every DMA address against the USB
-//      channel's data area.  The Pi 4 and Pi 5 have no entry: their USB hosts are out of scope.
+//  The Pi 3's DWC2 USB host controller, first page.  EL2 mediates it and checks every DMA address against the
+//      device's DMA memory.  The Pi 4 and Pi 5 have no entry: their USB hosts are out of scope.
 
 #define DEVICE_NAME_USB             "usb"
 

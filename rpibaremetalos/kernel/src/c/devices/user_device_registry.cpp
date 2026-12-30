@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "uapi/usb.h"
 #include "uapi/user_devices.h"
 
 namespace
@@ -48,7 +49,7 @@ namespace
 
         //  The Pi 3's DWC2 USB host controller.  The Pi 4 and Pi 5 have none: their USB hosts are out of scope.
 
-        {RPIBoardType::RPI3, {UserDeviceId::USB, DEVICE_NAME_USB, 0x3F980000, PAGE_4K, Interrupts::USB}},
+        {RPIBoardType::RPI3, {UserDeviceId::USB, DEVICE_NAME_USB, 0x3F980000, PAGE_4K, Interrupts::USB, USB_DMA_SIZE}},
     };
 }
 

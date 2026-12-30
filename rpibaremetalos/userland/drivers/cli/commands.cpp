@@ -37,6 +37,7 @@ namespace
         {"rename", "file", RenameFile},
         {"show", "devicetree", ShowDeviceTree},
         {"show", "diagnostics", ShowDiagnostics},
+        {"usb", "", Usb},
         {"wifi", "", WiFi},
     };
 } // namespace

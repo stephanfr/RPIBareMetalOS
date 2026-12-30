@@ -43,6 +43,10 @@ bool ReassignUserDevices(DeviceCapabilities devices, uint32_t from, uint32_t to)
 
 void ReleaseUserDevices(uint32_t process_id);
 
+//  The physical address of the device's DMA memory, or 0 if it has none.
+
+uint64_t UserDeviceDmaPhysical(UserDeviceId id);
+
 //  The process that owns the device, or 0.
 
 uint32_t UserDeviceOwner(UserDeviceId id);

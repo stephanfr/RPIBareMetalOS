@@ -47,6 +47,7 @@ struct UserDeviceDescriptor
     uint64_t registers_physical;        //  page aligned
     uint64_t registers_size;            //  whole pages, at most USER_DEVICE_SLOT
     Interrupts interrupt;               //  NO_SUCH_INTERRUPT when it has none
+    uint64_t dma_size = 0;              //  whole pages of memory for its DMA (uapi/user_devices.h)
 };
 
 //  False when 'board' has no device of that name.

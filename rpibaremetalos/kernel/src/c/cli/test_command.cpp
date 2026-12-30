@@ -13,7 +13,7 @@
 #include "devices/console_proxy.h"
 #include "devices/physical_timer.h"
 #include "devices/usb_chip.h"
-#include "devices/usb_proxy.h"
+#include "devices/usb_calls.h"
 #include "devices/user_devices.h"
 #include "devices/video/console_video_framebuffer.h"
 #include "devices/rng_entity.h"
@@ -6644,49 +6644,42 @@ namespace cli::commands
             return failures;
         }
 
-        //  The address of the first mass-storage device among 'devices', or 0.
+        //  How many devices the call listed, or its failure.
 
-        uint32_t UsbStorageAddress(const UsbDeviceRecord *devices, int count)
+        int Listed(const UsbListCall &call)
         {
-            for (int i = 0; (i < count) && (i < static_cast<int>(USB_MAX_DEVICES)); i++)
+            if (call.Succeeded())
             {
-                if ((devices[i].device_class == 0x08) && (devices[i].device_subclass == 0x06) && (devices[i].device_protocol == 0x50))
-                {
-                    return devices[i].address;
-                }
+                return static_cast<int>(call.reply_.count);
             }
 
-            return 0;
+            return (call.channel_result_ != CHANNEL_SUCCESS) ? call.channel_result_ : call.reply_.result;
         }
 
-        //  The devices listed once the bus is back, or the last count seen.
+        //  The devices once the bus is back, or the last list seen.
 
-        int AwaitUsbDevices(UsbDeviceRecord *devices, int expected)
+        UsbListCall AwaitUsbDevices(int expected)
         {
-            int listed = -1;
+            UsbListCall devices = UsbList();
 
-            for (uint32_t poll = 0; (poll < MAX_POLLS) && (listed != expected); poll++)
+            for (uint32_t poll = 1; (poll < MAX_POLLS) && (Listed(devices) != expected); poll++)
             {
-                listed = UsbList(devices, USB_MAX_DEVICES);
-
-                if (listed != expected)
-                {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
-                }
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                devices = UsbList();
             }
 
-            return listed;
+            return devices;
         }
 
         //  The usb driver swapped, its controller power-cycled between the two: the new one finds the same devices.
 
-        uint32_t CheckUsbSwap(CLISessionContext &context, UsbDeviceRecord *devices, int expected)
+        uint32_t CheckUsbSwap(CLISessionContext &context, int expected)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
             const DriverStatus before = GetDriverStatus(DriverId::USB);
             const bool swapped = SwapDriver(DriverId::USB) && AwaitSwap(DriverId::USB, before);
-            const int listed = AwaitUsbDevices(devices, expected);
+            const int listed = Listed(AwaitUsbDevices(expected));
             const DriverStatus after = GetDriverStatus(DriverId::USB);
 
             if (!swapped || (listed != expected) || (after.process_id == before.process_id) || (after.kills != before.kills))
@@ -6728,8 +6721,7 @@ namespace cli::commands
                 return 1;
             }
 
-            UsbDeviceRecord devices[USB_MAX_DEVICES];
-            const int listed = UsbList(devices, USB_MAX_DEVICES);
+            const int listed = Listed(UsbList());
 
             if (listed < 0)
             {
@@ -6743,7 +6735,7 @@ namespace cli::commands
             for (uint32_t i = 0; i < 200; i++)
             {
                 const UsbBlockCall absent = UsbCapacity(0);
-                const int again = UsbList(devices, USB_MAX_DEVICES);
+                const int again = Listed(UsbList());
 
                 if ((absent.channel_result_ != CHANNEL_SUCCESS) || (absent.reply_.result != USB_NO_DEVICE) || (again != listed))
                 {
@@ -6753,27 +6745,44 @@ namespace cli::commands
                 }
             }
 
-            if (CheckUsbSwap(context, devices, listed) != 0)
+            //  A client with no room for the reply gets none, and the driver goes on.
+
+            const DriverStatus serving = GetDriverStatus(DriverId::USB);
+            const UsbRequest list = {.operation = USB_OP_LIST};
+            uint8_t too_small[4];
+
+            const UsbAnswer refused = AskUsb({.request_ = minstd::byte_view(reinterpret_cast<const uint8_t *>(&list), sizeof(list)),
+                                              .reply_ = minstd::byte_region(too_small)});
+
+            if ((refused.channel_result_ != CHANNEL_TOO_LONG) || (Listed(UsbList()) != listed) ||
+                (GetDriverStatus(DriverId::USB).process_id != serving.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: a usb call with no room for its reply gave {}, or stopped the driver\n",
+                                          refused.channel_result_);
+                return 1;
+            }
+
+            if (CheckUsbSwap(context, listed) != 0)
             {
                 return 1;
             }
 
             const DriverStatus before = GetDriverStatus(DriverId::USB);
-            const uint32_t storage = UsbStorageAddress(devices, listed);
+            const minstd::optional<uint32_t> storage = FindUsbStorage(UsbList().reply_);
             auto reference = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             auto data = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             uint32_t failures = 0;
             bool killed_read_failed = false;
 
-            if (storage == 0)
+            if (!storage)
             {
                 RestartDriver(DriverId::USB);
             }
             else
             {
-                const UsbBlockCall first = UsbReadBlocks(storage, 0, READ_BLOCKS, reference->data(), READ_BYTES);
+                const UsbBlockCall first = UsbReadBlocks(*storage, 0, READ_BLOCKS, minstd::byte_region(*reference));
 
-                if ((first.channel_result_ != CHANNEL_SUCCESS) || (first.reply_.result != USB_SUCCESS) || (first.reply_.blocks != READ_BLOCKS))
+                if (!first.Succeeded() || (first.reply_.blocks != READ_BLOCKS))
                 {
                     context << "  FAIL: the USB read before the kill failed\n";
                     failures++;
@@ -6789,16 +6798,15 @@ namespace cli::commands
 
                 for (uint32_t read = 0; (read < MAX_READS) && !killed_read_failed; read++)
                 {
-                    const UsbBlockCall call = UsbReadBlocks(storage, 0, READ_BLOCKS, data->data(), READ_BYTES);
-
-                    killed_read_failed = (call.channel_result_ != CHANNEL_SUCCESS) || (call.reply_.result != USB_SUCCESS);
+                    killed_read_failed = !UsbReadBlocks(*storage, 0, READ_BLOCKS, minstd::byte_region(*data)).Succeeded();
                 }
             }
 
             const uint32_t restarted = AwaitRestart(DriverId::USB, before.process_id);
-            const int relisted = (restarted != 0) ? AwaitUsbDevices(devices, listed) : -1;
+            const UsbListCall devices = (restarted != 0) ? AwaitUsbDevices(listed) : UsbListCall{};
+            const int relisted = Listed(devices);
 
-            if (storage != 0)
+            if (storage)
             {
                 //  Reported after the manager's lines about the exit, so they don't interleave.
 
@@ -6814,10 +6822,10 @@ namespace cli::commands
 
                 //  Read into the buffer the failed read may have left part written.
 
-                const uint32_t again = UsbStorageAddress(devices, relisted);
-                const UsbBlockCall next = (again != 0) ? UsbReadBlocks(again, 0, READ_BLOCKS, data->data(), READ_BYTES) : UsbBlockCall{CHANNEL_NOT_FOUND, {}};
+                const minstd::optional<uint32_t> again = FindUsbStorage(devices.reply_);
+                const UsbBlockCall next = again ? UsbReadBlocks(*again, 0, READ_BLOCKS, minstd::byte_region(*data)) : UsbBlockCall{};
 
-                if ((next.channel_result_ != CHANNEL_SUCCESS) || (next.reply_.result != USB_SUCCESS) || (next.reply_.blocks != READ_BLOCKS) ||
+                if (!next.Succeeded() || (next.reply_.blocks != READ_BLOCKS) ||
                     (memcmp(data->data(), reference->data(), READ_BYTES) != 0))
                 {
                     context << minstd::format(buffer, "  FAIL: the USB read after the restart failed or differs ({}, {})\n", next.channel_result_,

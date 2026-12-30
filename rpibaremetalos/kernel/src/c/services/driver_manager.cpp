@@ -169,7 +169,9 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.channels_ = {.calls_ = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK)}, .max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_RIGHTS}};
+    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB);
+
+    constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.channels_ = {.calls_ = CLI_CALLS}, .max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_RIGHTS}};
 
     constexpr DriverDefinition DRIVERS[] = {
         {Expected("test-echo", NO_DEVICE_CAPABILITIES, ChannelId::TEST_ECHO), TEST_ECHO_FILES[0], nullptr, EchoDriverCase, nullptr, nullptr},
@@ -215,23 +217,6 @@ namespace
     }
 
     static_assert(!DriversFormACycle(), "no driver may call itself, through others or not");
-
-    //  The kernel copies a client's data through its cacheable view, and the USB driver's view is non-cacheable.
-
-    constexpr bool ADriverCallsUsb()
-    {
-        for (const DriverDefinition &driver : DRIVERS)
-        {
-            if ((driver.Channels().calls_ & CapabilityFor(ChannelId::USB)) != 0)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    static_assert(!ADriverCallsUsb(), "the USB channel takes only the kernel's calls");
 
     system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::DRIVER_STARTS>
         driver_starts("drivers", "starts", "EL0 driver processes started, restarts included", 0);
