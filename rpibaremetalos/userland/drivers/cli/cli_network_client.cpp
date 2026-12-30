@@ -8,6 +8,7 @@
 
 #include <optional>
 
+#include "channel_handle.h"
 #include "events.h"
 #include "net/network_calls.h"
 #include "system_calls.h"
@@ -18,28 +19,13 @@ namespace
 
     constexpr uint64_t CALL_TIMEOUT_US = CHANNEL_HUNG_US;
 
-    //  Empty if the kernel refused, which it does only to a program without the right.
-
-    minstd::optional<uint32_t> Channel()
-    {
-        static minstd::optional<uint32_t> channel;
-
-        uint32_t handle;
-        uint64_t data_size;
-
-        if (!channel && (sc_ChannelConnect(CHANNEL_NAME_NETWORK, &handle, &data_size) == CHANNEL_SUCCESS))
-        {
-            channel = handle;
-        }
-
-        return channel;
-    }
+    ChannelHandle channel_handle(CHANNEL_NAME_NETWORK);
 } // namespace
 
 NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data, minstd::byte_region received)
 {
     NetworkAnswer answer;
-    const minstd::optional<uint32_t> channel = Channel();
+    const minstd::optional<uint32_t> channel = channel_handle.Connect();
 
     if (!channel)
     {

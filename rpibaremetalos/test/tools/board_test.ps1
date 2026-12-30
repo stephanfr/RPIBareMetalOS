@@ -240,6 +240,10 @@ function Test-Suite {
     [void](Test-Command 'test hypervisor' -Expect 'PASS: hypervisor test' -Seconds 300)
     [void](Test-Command 'test usertask' -Expect 'PASS: user task test' -Seconds 300)
     [void](Test-Command 'test filesystem' -Expect 'PASS: filesystem test' -Seconds 600)
+    [void](Test-Command 'test bootfile' -Expect 'PASS: boot file test' -Seconds 120)
+    [void](Test-Command 'test netclient' -Expect 'PASS: network client test' -Seconds 300)
+    [void](Test-Command 'test net' -Expect 'PASS: net test' -Seconds 600)
+    [void](Test-Command 'test netservice' -Expect 'PASS: network service test' -Seconds 300)
     [void](Test-Command 'test drivers' -Expect 'PASS: drivers test' -Seconds 600)
 
     if ($Ssid) {

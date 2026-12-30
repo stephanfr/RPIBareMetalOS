@@ -10,6 +10,7 @@
 #include <bytes>
 #include <optional>
 
+#include "channel_handle.h"
 #include "system_calls.h"
 
 namespace
@@ -29,22 +30,7 @@ namespace
         size_t data_length_ = 0;
     };
 
-    //  Empty if the kernel refused, which it does only to a program without the right.
-
-    minstd::optional<uint32_t> Channel()
-    {
-        static minstd::optional<uint32_t> channel;
-
-        uint32_t handle;
-        uint64_t data_size;
-
-        if (!channel && (sc_ChannelConnect(CHANNEL_NAME_FILESYSTEM, &handle, &data_size) == CHANNEL_SUCCESS))
-        {
-            channel = handle;
-        }
-
-        return channel;
-    }
+    ChannelHandle channel_handle(CHANNEL_NAME_FILESYSTEM);
 
     FilesystemAnswer CallOnce(uint32_t channel, const FilesystemRequest &request, minstd::byte_region data)
     {
@@ -88,7 +74,7 @@ namespace
     {
         FilesystemAnswer answer;
 
-        const minstd::optional<uint32_t> channel = Channel();
+        const minstd::optional<uint32_t> channel = channel_handle.Connect();
 
         if (!channel)
         {

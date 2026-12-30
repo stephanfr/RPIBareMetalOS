@@ -88,6 +88,46 @@ namespace
         return SwapDriver(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
     }
 
+    int ManageDriver(uint64_t request, uint64_t length)
+    {
+        ManagementDriver driver;
+
+        if (const int copied = CopyRequest(driver, request, length); copied != MANAGEMENT_SUCCESS)
+        {
+            return copied;
+        }
+
+        const minstd::optional<DriverId> id = FindDriver(TextOf(driver.driver_));
+
+        if (!id)
+        {
+            return MANAGEMENT_NOT_FOUND;
+        }
+
+        if (driver.reserved_ != 0)
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        switch (driver.action_)
+        {
+        case DRIVER_ACTION_START:
+            StartDriver(*id);
+            return MANAGEMENT_SUCCESS;
+
+        case DRIVER_ACTION_STOP:
+            StopDriver(*id);
+            return MANAGEMENT_SUCCESS;
+
+        case DRIVER_ACTION_RESTART:
+            RestartDriver(*id);
+            return MANAGEMENT_SUCCESS;
+
+        default:
+            return MANAGEMENT_BAD_REQUEST;
+        }
+    }
+
     class HypervisorUpdate : public Runnable
     {
     public:
@@ -243,6 +283,9 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
 
     case MANAGEMENT_WIFI:
         return ManageWiFi(task, request, length);
+
+    case MANAGEMENT_DRIVER:
+        return ManageDriver(request, length);
 
     default:
         return MANAGEMENT_BAD_REQUEST;

@@ -54,6 +54,9 @@ NetworkValue<TraceText> GetTracedFrame(minstd::string_view name, uint32_t index)
 //  The address is used once ARP finds no other host on it, which GetNetworkInterface() tells.  A configuration that is refused
 //      leaves the old one in place.
 //
+//  IPv6 without an identifier secret has its addresses made from one hashed from the board's serial number and the interface's MAC, so
+//      a board keeps its addresses on a network across restarts, and the addresses tell nothing of the MAC.
+//
 //  With NO_SERVICE the settings are kept, for when there is one.
 //
 //  NETWORK_OFF gives NOT_CONFIGURED if the family is off already.  A DHCP lease goes back after the call: the interface's ipv4_mode
@@ -63,16 +66,6 @@ NetworkResult ConfigureNetworkInterface(minstd::string_view name, const NetworkC
 NetworkResult ConfigureNetworkInterface(minstd::string_view name, const minimaltcpip::network_stack::configuration &configuration);
 
 NetworkResult StartDhcp(minstd::string_view name);
-
-//  IPv6 on the interface, in place of any it had; IPv4 is left as it is.  Without an identifier secret, here or above, addresses are made from
-//      one hashed from the board's serial number and the interface's MAC, so a board keeps its addresses on a network across
-//      restarts, and the addresses tell nothing of the MAC.
-
-NetworkResult StartIpv6(minstd::string_view name, const minimaltcpip::ipv6_settings &settings);
-
-//  Sends a DHCPv6 RELEASE if there is a lease.
-
-NetworkResult StopIpv6(minstd::string_view name);
 
 //  Both families.  Waits until a DHCP lease has been given back, which takes until ARP has found the server.
 

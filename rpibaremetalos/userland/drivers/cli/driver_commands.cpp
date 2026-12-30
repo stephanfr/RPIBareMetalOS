@@ -5,9 +5,9 @@
 #include <format>
 
 #include "commands.h"
+#include "driver_control.h"
 #include "events.h"
 #include "inspect.h"
-#include "management.h"
 
 namespace
 {
@@ -17,21 +17,6 @@ namespace
     constexpr uint64_t SWAP_POLL_US = 20000;
     constexpr uint64_t SWAP_LIMIT_US = 35000000;            //  longer than the kernel gives a swap
 } // namespace
-
-minstd::optional<DriverInformation> InspectDriver(string_view name)
-{
-    minstd::optional<DriverInformation> found;
-
-    InspectEach<DriverInformation>(INSPECT_DRIVERS, [&found, name](const DriverInformation &driver)
-    {
-        if (TextOf(driver.name_) == name)
-        {
-            found = driver;
-        }
-    });
-
-    return found;
-}
 
 void ListDrivers(CommandParser &, Session &session)
 {
@@ -76,12 +61,7 @@ void SwapDriver(CommandParser &parser, Session &session)
         return;
     }
 
-    ManagementSwap swap = {};
-
-    memcpy(swap.driver_, before->name_, sizeof(swap.driver_));
-    swap.drop_state_ = (option != nullptr) ? 1 : 0;
-
-    if (sc_Manage(MANAGEMENT_SWAP_DRIVER, &swap, sizeof(swap)) != MANAGEMENT_SUCCESS)
+    if (!RequestSwap(string_view(name), option != nullptr))
     {
         session << minstd::format(line, "Driver '{}' is {}: only a running one can be swapped\n", name, TextOf(before->state_));
         return;

@@ -209,46 +209,16 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test netservice: the network service's sockets, from the kernel and from hello.bin, over the test NIC
-    //      (kernel/src/c/cli/test_netservice_command.cpp)
+    //  test netclient: hello.bin as a client of the network service, and in its place as the client of the test NIC's rings
+    //      (kernel/src/c/cli/test_netclient_command.cpp).  The command line has the tests of the service itself.
 
-    class CLITestNetServiceCommand : public CLICommandExecutor
+    class CLITestNetClientCommand : public CLICommandExecutor
     {
     public:
-        static const CLITestNetServiceCommand instance;
+        static const CLITestNetClientCommand instance;
 
-        CLITestNetServiceCommand()
-            : CLICommandExecutor("netservice")
-        {
-        }
-
-        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
-    };
-
-    //  test net: the packet rings, through the test NIC driver (kernel/src/c/cli/test_net_command.cpp)
-
-    class CLITestNetCommand : public CLICommandExecutor
-    {
-    public:
-        static const CLITestNetCommand instance;
-
-        CLITestNetCommand()
-            : CLICommandExecutor("net")
-        {
-        }
-
-        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
-    };
-
-    //  test wifi [PEER] [NAME]: the joined network, on hardware (kernel/src/c/cli/test_wifi_command.cpp)
-
-    class CLITestWiFiCommand : public CLICommandExecutor
-    {
-    public:
-        static const CLITestWiFiCommand instance;
-
-        CLITestWiFiCommand()
-            : CLICommandExecutor("wifi")
+        CLITestNetClientCommand()
+            : CLICommandExecutor("netclient")
         {
         }
 
@@ -315,15 +285,15 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test filesystem: the filesystem service (kernel/src/c/cli/test_filesystem_command.cpp)
+    //  test bootfile: how the kernel reads files (kernel/src/c/cli/test_bootfile_command.cpp)
 
-    class CLITestFilesystemCommand : public CLICommandExecutor
+    class CLITestBootFileCommand : public CLICommandExecutor
     {
     public:
-        static const CLITestFilesystemCommand instance;
+        static const CLITestBootFileCommand instance;
 
-        CLITestFilesystemCommand()
-            : CLICommandExecutor("filesystem")
+        CLITestBootFileCommand()
+            : CLICommandExecutor("bootfile")
         {
         }
 
@@ -345,7 +315,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<24>
+    class CLITestCommand : public CLIParentCommand<22>
     {
     public:
         static const CLITestCommand instance;
@@ -366,14 +336,12 @@ namespace cli::commands
                                         CLITestHypervisorCommand::instance,
                                         CLITestStage2Command::instance,
                                         CLITestDriversCommand::instance,
-                                        CLITestNetCommand::instance,
-                                        CLITestNetServiceCommand::instance,
-                                        CLITestWiFiCommand::instance,
+                                        CLITestNetClientCommand::instance,
                                         CLITestFPSIMDCommand::instance,
                                         CLITestSignatureCommand::instance,
                                         CLITestMailboxCommand::instance,
                                         CLITestWXNCommand::instance,
-                                        CLITestFilesystemCommand::instance,
+                                        CLITestBootFileCommand::instance,
                                         CLITestCLICommand::instance})
         {
         }

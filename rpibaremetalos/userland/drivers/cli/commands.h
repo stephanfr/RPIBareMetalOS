@@ -7,7 +7,8 @@
 #include "cli/command_parser.h"
 #include "session.h"
 
-//  Runs the command whose first word is the parser's current token.  False if this program has none that starts with it.
+//  Runs the command whose first word is the parser's current token.  False if this program has none that starts with it, or
+//      it is a test that this program doesn't have, as the kernel has tests too.
 
 bool RunCommand(cli::CommandParser &parser, Session &session);
 
@@ -61,3 +62,13 @@ void Nslookup(cli::CommandParser &parser, Session &session);
 void Usb(cli::CommandParser &parser, Session &session);
 
 void WiFi(cli::CommandParser &parser, Session &session);
+
+//  Tests of the services, through their channels.  Each ends with "PASS: ..." or "FAIL: ...".
+
+void TestFilesystem(cli::CommandParser &parser, Session &session);
+void TestNet(cli::CommandParser &parser, Session &session);
+void TestNetService(cli::CommandParser &parser, Session &session);
+
+//  test wifi [PEER] [NAME]             PEER an address that answers pings, the gateway by default
+
+void TestWiFi(cli::CommandParser &parser, Session &session);

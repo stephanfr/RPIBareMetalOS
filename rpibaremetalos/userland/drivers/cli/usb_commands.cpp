@@ -7,6 +7,7 @@
 #include <format>
 #include <optional>
 
+#include "channel_handle.h"
 #include "commands.h"
 #include "devices/usb_calls.h"
 #include "inspect.h"
@@ -22,22 +23,7 @@ namespace
 
     constexpr uint64_t CALL_TIMEOUT_US = CHANNEL_HUNG_US;
 
-    //  Empty if the kernel refused, which it does only to a program without the right.
-
-    minstd::optional<uint32_t> Channel()
-    {
-        static minstd::optional<uint32_t> channel;
-
-        uint32_t handle;
-        uint64_t data_size;
-
-        if (!channel && (sc_ChannelConnect(CHANNEL_NAME_USB, &handle, &data_size) == CHANNEL_SUCCESS))
-        {
-            channel = handle;
-        }
-
-        return channel;
-    }
+    ChannelHandle channel_handle(CHANNEL_NAME_USB);
 
     string_view SpeedName(uint32_t speed)
     {
@@ -322,7 +308,7 @@ namespace
 
 UsbAnswer AskUsb(const UsbCall &call)
 {
-    const minstd::optional<uint32_t> channel = Channel();
+    const minstd::optional<uint32_t> channel = channel_handle.Connect();
 
     if (!channel)
     {

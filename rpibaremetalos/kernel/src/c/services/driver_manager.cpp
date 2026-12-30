@@ -169,7 +169,10 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB);
+    //  The test NIC for `test net` and `test netservice`.
+
+    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB) |
+                                              CapabilityFor(ChannelId::TEST_NIC);
 
     constexpr ExpectedDriver COMMAND_LINE = {.name_ = "cli", .most_ = {.channels_ = {.calls_ = CLI_CALLS}, .max_heap_ = CLI_MAX_HEAP, .system_ = SYSTEM_RIGHTS}};
 

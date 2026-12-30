@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include <array>
-#include <optional>
 #include <string_view>
 
 #include "heaps.h"
@@ -75,5 +74,3 @@ inline minstd::unique_ptr<SystemInformation> InspectSystem()
 {
     return InspectOne<SystemInformation>(INSPECT_SYSTEM);
 }
-
-minstd::optional<DriverInformation> InspectDriver(minstd::string_view name);

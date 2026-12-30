@@ -269,9 +269,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
   that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
   It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
-- **The command line** (`userland/drivers/cli/`) has the console's input and runs the commands that have moved to it.  It passes
-  `test` on as text to the kernel's (`cli/kernel_commands.h`), which runs one at a time on a task of its own, so a test
-  goes on if the command line is replaced meanwhile.  A new command goes in the program, as a function and a row of its table (`commands.cpp`), unless it tests the kernel from inside.
+- **The command line** (`userland/drivers/cli/`) has the console's input and runs all commands but some tests.  A new command goes
+  in the program, as a function and a row of its table (`commands.cpp`).
+- **A test runs where the code it calls does.**  One that uses a service as any client can is in the program: `test_<name>.cpp`,
+  over `TestRun` (`test_support.h`), with `driver_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,
+  or `hello.bin` as a second program, is in the kernel (`kernel/src/c/cli/`): a `test` that the program doesn't have goes there as text
+  (`cli/kernel_commands.h`).  The kernel runs one at a time on a task of its own, so it goes on if the command line is replaced meanwhile.
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
   with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
   hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
@@ -281,7 +284,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
   it then calls `sc_DriverHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
-- **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
+- **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain
 

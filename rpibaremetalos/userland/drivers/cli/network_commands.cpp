@@ -11,9 +11,9 @@
 #include "events.h"
 #include "heaps.h"
 #include "inspect.h"
-#include "management.h"
 #include "net/address_conversion.h"
 #include "net/network_calls.h"
+#include "network_settings.h"
 
 //  The kernel configures interfaces and traces frames.  The rest is asked of the network service.
 
@@ -37,8 +37,6 @@ namespace
     constexpr size_t PING_PAYLOAD = 56;
     constexpr milliseconds PING_TIMEOUT(2000);
     constexpr uint64_t PING_INTERVAL_US = 1000000;
-    constexpr milliseconds RELEASE_TIMEOUT = network_stack::MAX_RELEASE_WAIT + milliseconds(1000);
-    constexpr uint64_t RELEASE_POLL_US = 20000;
     constexpr milliseconds RESOLVE_TIMEOUT(8000);
     constexpr uint32_t DEFAULT_MEASURE_SECONDS = 10;
     constexpr uint32_t MAX_MEASURE_SECONDS = 600;
@@ -75,44 +73,6 @@ namespace
         count = value;
 
         return (value > 0) && (value <= MAX_PING_COUNT);
-    }
-
-    //  What sc_Manage gave for the network.
-
-    NetworkResult ResultOf(int managed)
-    {
-        switch (managed)
-        {
-        case MANAGEMENT_SUCCESS:
-            return NetworkResult::SUCCESS;
-        case MANAGEMENT_NOT_RUNNING:
-            return NetworkResult::NO_SERVICE;
-        case MANAGEMENT_NOT_FOUND:
-            return NetworkResult::NOT_CONFIGURED;
-        case MANAGEMENT_NO_MEMORY:
-            return NetworkResult::NO_MEMORY;
-        default:
-            return (managed > 0) ? static_cast<NetworkResult>(-managed) : NetworkResult::NOT_PERMITTED;
-        }
-    }
-
-    NetworkResult Manage(uint32_t operation, minstd::string_view interface, const NetworkConfiguration &configuration = {})
-    {
-        ManagementNetwork request = {.interface_ = {}, .configuration_ = configuration};
-
-        if (interface.length() >= sizeof(request.interface_))
-        {
-            return NetworkResult::NO_SUCH_INTERFACE;
-        }
-
-        memcpy(request.interface_, interface.data(), interface.length());
-
-        return ResultOf(sc_Manage(operation, &request, sizeof(request)));
-    }
-
-    NetworkResult Configure(minstd::string_view interface, const NetworkConfiguration &configuration)
-    {
-        return Manage(MANAGEMENT_CONFIGURE_NETWORK, interface, configuration);
     }
 
     minstd::string_view Outcome(NetworkResult result, minstd::string_view success)
@@ -482,7 +442,7 @@ namespace
             configuration.dns_server_ip_address_ = *dns_address;
         }
 
-        const NetworkResult result = Configure(minstd::string_view(name), ConfigurationOf(configuration));
+        const NetworkResult result = ConfigureNetworkInterface(minstd::string_view(name), configuration);
 
         session << minstd::format(line, "{}: {}\n", name, Outcome(result, "configured, checking the address with ARP"));
     }
@@ -498,7 +458,7 @@ namespace
             return;
         }
 
-        const NetworkResult result = Configure(minstd::string_view(name), {.family = NETWORK_IPV4, .mode = NETWORK_AUTOMATIC});
+        const NetworkResult result = StartDhcp(minstd::string_view(name));
 
         session << minstd::format(line, "{}: {}\n", name, Outcome(result, "DHCP started"));
     }
@@ -521,7 +481,7 @@ namespace
 
         if (Matches(token, "off") && (parser.NextToken() == nullptr))
         {
-            const NetworkResult result = Configure(minstd::string_view(name), {.family = NETWORK_IPV6, .mode = NETWORK_OFF});
+            const NetworkResult result = StopIpv6(minstd::string_view(name));
 
             session << minstd::format(line, "{}: {}\n", name, Outcome(result, "IPv6 off"));
             return;
@@ -577,37 +537,9 @@ namespace
             return;
         }
 
-        const NetworkResult result = Configure(minstd::string_view(name), ConfigurationOf(settings));
+        const NetworkResult result = StartIpv6(minstd::string_view(name), settings);
 
         session << minstd::format(line, "{}: {}\n", name, Outcome(result, "IPv6 started, checking its addresses"));
-    }
-
-    //  Both families.  A DHCP lease goes back in the background, so this waits for it.
-
-    NetworkResult Deconfigure(minstd::string_view name)
-    {
-        const NetworkResult ipv4 = Configure(name, {.family = NETWORK_IPV4, .mode = NETWORK_OFF});
-        const NetworkResult ipv6 = Configure(name, {.family = NETWORK_IPV6, .mode = NETWORK_OFF});
-        const int64_t deadline = NetworkNow() + RELEASE_TIMEOUT.count();
-
-        while ((ipv4 == NetworkResult::SUCCESS) && (NetworkNow() < deadline))
-        {
-            const NetworkValue<NetworkInterface> now = GetNetworkInterface(name);
-
-            if (!now || (now->ipv4_mode == NETWORK_OFF))
-            {
-                break;
-            }
-
-            AwaitEvent(RELEASE_POLL_US);
-        }
-
-        if (ipv4 == NetworkResult::NOT_CONFIGURED)
-        {
-            return ipv6;
-        }
-
-        return ((ipv4 == NetworkResult::SUCCESS) && (ipv6 != NetworkResult::NOT_CONFIGURED)) ? ipv6 : ipv4;
     }
 
     void Down(CommandParser &parser, Session &session)
@@ -621,7 +553,7 @@ namespace
             return;
         }
 
-        const NetworkResult result = Deconfigure(minstd::string_view(name));
+        const NetworkResult result = DeconfigureNetworkInterface(minstd::string_view(name));
 
         session << minstd::format(line, "{}: {}\n", name, Outcome(result, "deconfigured"));
     }
@@ -667,7 +599,7 @@ namespace
             return;
         }
 
-        const NetworkResult result = Manage(MANAGEMENT_TRACE_NETWORK, minstd::string_view(name));
+        const NetworkResult result = StartTrace(minstd::string_view(name));
 
         if (result == NetworkResult::SUCCESS)
         {

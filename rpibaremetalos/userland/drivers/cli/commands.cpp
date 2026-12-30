@@ -37,6 +37,10 @@ namespace
         {"rename", "file", RenameFile},
         {"show", "devicetree", ShowDeviceTree},
         {"show", "diagnostics", ShowDiagnostics},
+        {"test", "filesystem", TestFilesystem},
+        {"test", "net", TestNet},
+        {"test", "netservice", TestNetService},
+        {"test", "wifi", TestWiFi},
         {"usb", "", Usb},
         {"wifi", "", WiFi},
     };
@@ -78,6 +82,11 @@ bool RunCommand(cli::CommandParser &parser, Session &session)
             command.run_(parser, session);
             return true;
         }
+    }
+
+    if (known && (verb == "test"))
+    {
+        return false;               //  the kernel may have it
     }
 
     if (known)

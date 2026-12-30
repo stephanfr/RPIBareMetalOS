@@ -12,6 +12,7 @@
 #include "commands.h"
 #include "devices/wifi_join.h"
 #include "devices/wifi_scan.h"
+#include "driver_control.h"
 #include "events.h"
 #include "inspect.h"
 #include "management.h"

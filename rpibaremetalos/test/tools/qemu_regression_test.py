@@ -379,13 +379,17 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
         # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
-        # open, once under a kernel reader, and the SD card's driver is killed under a write.
+        # open, and the SD card's driver is killed under a write.
         output = send_command('test filesystem', timeout=60)
         check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
               'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
               "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',
               "after a restart an open file's handle is stale, and the file opens again",
-              'files stayed open, and no read failed', "a kernel reader's 32768 bytes are the same across a restart")
+              'files stayed open, and no read failed')
+
+        # test bootfile -- what the kernel reads files with, as the service is killed under it.
+        output = send_command('test bootfile', timeout=60)
+        check('test bootfile', output, 'PASS: boot file test', "a kernel reader's 32768 bytes are the same across a restart")
 
         # The CLI's file commands, which are the service's clients.  They leave nothing behind.
         for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
@@ -403,8 +407,15 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 print(f'\nFAIL [{command}]: {output.strip()}')
                 failures += 1
 
-        # test net -- first hello.bin has the test NIC's rings, alone and then while it serves a channel.  Then the
-        # network service has them: generated frames, the link following the driver, the driver killed mid-burst, and
+        # test netclient -- hello.bin as a client of the network service, which is swapped under it, and then with the test NIC's
+        # rings itself, alone and while it serves a channel.  It leaves a new service, whose counters start with test net's.
+        output = send_command('test netclient', timeout=120)
+        check('test netclient', output, 'PASS: network client test',
+              'a program: kept to its share, its stream echoed intact, and what two others left open was closed',
+              "a program's connections were kept as the service was swapped twice", 'ring client: ', 'through a swap and a kill',
+              'ring client that serves a channel: 200 calls answered between its frames')
+
+        # test net -- the network service on the test NIC's rings: generated frames, the link following the driver, the driver killed mid-burst, and
         # two protocol violations, each caught and the driver restarted.  Then the service's IPv4 stack: a static
         # address another host has, refused, and one checked by ARP before use; ARP, pings out and in, an ICMP error,
         # a silent neighbour, a lost ARP request, malformed frames, the driver swapped under pings, a burst, TCP to
@@ -463,8 +474,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               "ipv6 static address: the peer's refused, found taken when checked",
               'dhcpv6: the other configuration asked for, and no address made',
               'dhcpv6: 2001:db8:0:2::15 leased once a router asked, checked before use', 'ping6 over the lease: 3 of 3 replied',
-              'dhcpv6: the lease renewed, its address kept', 'dhcpv6: the lease released when IPv6 stopped', 'ipv6 counts:',
-              'frames echoed, through a swap and a kill', 'ring client that serves a channel: 200 calls answered between its frames')
+              'dhcpv6: the lease renewed, its address kept', 'dhcpv6: the lease released when IPv6 stopped', 'ipv6 counts:')
 
         # net and ping at the CLI, with the test NIC's driver stopped.
         output = send_command('net')
@@ -795,22 +805,22 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, had a swap refused after the new process started, swapped it and stopped it, and
         # restarted it after 3 exits: 6 starts, 3 restarts, 3 kills.
-        # The filesystem service started at boot, and test filesystem killed it three times to restart it and swapped it
-        # twice, and killed the sd-card driver once: 7 starts, 4 restarts, 6 kills.
+        # The filesystem service started at boot, test filesystem killed it twice to restart it and swapped it twice, and killed
+        # the sd-card driver once, and test bootfile killed the service once: 7 starts, 4 restarts, 6 kills.
         # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
-        # test net started the test NIC driver for its ring client, swapped it and restarted it after a kill, then stopped
-        # it.  It started it again for the network service and restarted it five times, each after a kill, twice for a
-        # protocol error, and stopped it: 8 starts, 6 restarts, 8 kills, and the swap.
-        # The network service started at boot, and test net stopped it and started it again: 2 starts, 1 kill.
+        # test netclient started the test NIC driver, swapped it and restarted it after a kill, then stopped it.  test net
+        # started it again and restarted it five times, each after a kill, twice for a protocol error, and stopped it:
+        # 9 starts, 6 restarts, 9 kills, besides the swap counted above.
+        # The network service started at boot, and test netclient swapped it twice, stopped it and started it again: 4 starts, 3 kills.
         # The command line started at boot.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 8 + 2 + 1),
+        for stat_id, name, expected in ((48, 'drivers.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
                                         (49, 'drivers.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 6 + 2)):
+                                        (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -929,7 +939,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         khz = 25000 if 'sd_speed=default' in extra_cmdline else 50000
         expect_stat(12, 'gauge', 'emmc.bus_clock_khz', lambda v: v == khz, f'== {khz}', sd_card)
 
-        # The network service's own counters, since test net started it: the ring client's frames aren't among them.  It
+        # The network service's own counters, since test netclient started it: that test's own frames aren't among them.  It
         # received 10,000 generated frames and at least 500 of the killed burst.  Over the static configuration the stack
         # sent 226 IPv4 datagrams (216 pings and 10 answers), 7 ARP requests (two for the gateway, the second once the
         # link came back up and emptied the cache, three for the silent neighbour, two around the lost one) and one ARP
@@ -1009,24 +1019,21 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('test wxn', timeout=30)
         check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores')
 
-        # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: sockets from the kernel and
-        # from hello.bin, then the NIC's driver killed and breaking the ring protocol under it, and the service killed and
-        # swapped: without its state, and with it, under the kernel's connections and a program's.  Also after the exact statistics.
+        # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: its sockets, then the NIC's driver killed and breaking the ring protocol under it, and the service killed and
+        # swapped: without its state, and with it, under open connections.  Also after the exact statistics.
         output = send_command('test netservice', timeout=240)
         check('test netservice', output, 'PASS: network service test', 'ping the gateway: 5 of 5 replied', 'udp echo: 20 datagrams back intact',
               'udp blast:', 'tcp stream: 65536 bytes echoed, in order', 'tcp blast:', 'all acknowledged',
               'a closed port refused the connection; bad requests refused', 'lookup: peer.tnic is 10.0.2.2',
-              'a program: kept to its share, its stream echoed intact, and what two others left open was closed',
               'dhcp: 10.0.2.15 leased', "ipv6: an address made from the router's prefix", 'ping6 the peer: 5 of 5 replied',
               'tcp over IPv6: 65536 bytes echoed, in order', 'reports: a lease from 10.0.2.2, ',
               "trace: a ping's frame, as the service describes it", 'ping after the NIC driver was killed: 5 of 5 replied',
               'ping after the NIC driver broke the ring protocol: 5 of 5 replied',
               'the NIC driver restarted 2 times, and its link went down and up, under one service',
-              'the service killed: old handles are stale, and the new service works',
-              'the service swapped, its state dropped: old handles are stale, and the new service works',
+              'the service killed: old handles are stale; the new one was told to use DHCP, and has a lease',
+              'the service swapped, its state dropped: old handles are stale; the new one was told to use DHCP, and has a lease',
               'the service swapped 3 times under a stream:', 'bytes echoed, in order, in',
-              "a listener, a UDP socket and a program's connections were kept, and so was the address",
-              'the service killed: the new one was told to use DHCP, and has a lease')
+              'a listener and a UDP socket were kept, and so was the address')
 
         # The command line swapped by its own command.  `test cli` follows at once, before that swap may have been counted.
         check('driver swap cli', send_command('driver swap cli', timeout=30), 'A new command line takes over', 'Command Line Interface')

@@ -127,3 +127,19 @@ typedef struct ManagementWiFi
     char ssid_[WIFI_SSID_LENGTH];
     char passphrase_[WIFI_PASSPHRASE_LENGTH];
 } ManagementWiFi;
+
+//  Has a driver started, stopped or killed (services/driver_manager.h), for the tests.  One that is killed starts again.  Its
+//      DriverInformation (inspection.h) tells when that has happened, as the call doesn't wait for it.
+
+#define MANAGEMENT_DRIVER               10      /* a ManagementDriver */
+
+#define DRIVER_ACTION_START             1
+#define DRIVER_ACTION_STOP              2
+#define DRIVER_ACTION_RESTART           3
+
+typedef struct ManagementDriver
+{
+    char driver_[32];
+    uint32_t action_;
+    uint32_t reserved_;
+} ManagementDriver;

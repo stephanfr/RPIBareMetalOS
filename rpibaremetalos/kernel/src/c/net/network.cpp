@@ -20,7 +20,6 @@
 
 namespace
 {
-    using minimaltcpip::ipv6_settings;
     using minimaltcpip::network_stack;
     using minstd::byte_region;
     using minstd::byte_view;
@@ -308,16 +307,6 @@ NetworkResult ConfigureNetworkInterface(minstd::string_view name, const network_
 NetworkResult StartDhcp(minstd::string_view name)
 {
     return ConfigureNetworkInterface(name, {.family = NETWORK_IPV4, .mode = NETWORK_AUTOMATIC});
-}
-
-NetworkResult StartIpv6(minstd::string_view name, const ipv6_settings &settings)
-{
-    return ConfigureNetworkInterface(name, ConfigurationOf(settings));
-}
-
-NetworkResult StopIpv6(minstd::string_view name)
-{
-    return ConfigureNetworkInterface(name, {.family = NETWORK_IPV6, .mode = NETWORK_OFF});
 }
 
 NetworkResult DeconfigureNetworkInterface(minstd::string_view name)
