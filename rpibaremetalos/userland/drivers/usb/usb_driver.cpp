@@ -74,16 +74,6 @@ namespace
         sc_Write(line);
     }
 
-    //  A client that asked with room for less gets nothing, as its request must be answered before the next receive.
-
-    void Reply(uint32_t channel, uint64_t length, uint64_t data_length)
-    {
-        if (sc_ChannelReply(channel, length, data_length) == CHANNEL_TOO_LONG)
-        {
-            sc_ChannelReply(channel, 0, 0);
-        }
-    }
-
     int32_t ResultCode(UsbStorageResult result)
     {
         switch (result)
@@ -146,7 +136,7 @@ namespace
         reply->sense_qualifier = answer.sense_.ascq_;
         reply->reserved = 0;
 
-        Reply(channel, sizeof(UsbBlockReply), data_returned);
+        sc_ChannelReply(channel, sizeof(UsbBlockReply), data_returned);
     }
 
     void Serve(uint32_t channel, uint64_t page, int length, uint64_t data_length, const UsbBus &bus, UsbMassStorage &storage)
@@ -166,7 +156,7 @@ namespace
         {
             reply->result = USB_BAD_REQUEST;
             reply->count = 0;
-            Reply(channel, sizeof(UsbListReply), 0);
+            sc_ChannelReply(channel, sizeof(UsbListReply), 0);
             return;
         }
 
@@ -202,7 +192,7 @@ namespace
 
         reply->result = USB_SUCCESS;
         reply->count = count;
-        Reply(channel, sizeof(UsbListReply), 0);
+        sc_ChannelReply(channel, sizeof(UsbListReply), 0);
     }
 } // namespace
 

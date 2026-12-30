@@ -5525,16 +5525,14 @@ namespace cli::commands
                              "a call the driver is too slow for");
             failures += CheckEcho(context, 4);
 
-            const uint8_t oversize[1] = {ECHO_OP_OVERSIZE};
-            uint8_t small_reply[8] = {};
-
-            failures += Call(context, oversize, sizeof(oversize), small_reply, sizeof(small_reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS,
-                             "a reply too long");
-
-            if ((reply_length != sizeof(small_reply)) || (small_reply[0] != 0x44) || (small_reply[7] != 0x44))
+            for (uint8_t way = 0; way < 4; way++)
             {
-                context << "  FAIL: the reply after one too long came back wrong\n";
-                failures++;
+                const uint8_t oversize[2] = {ECHO_OP_OVERSIZE, way};
+                uint8_t small_reply[8] = {};
+
+                failures += Call(context, oversize, sizeof(oversize), small_reply, sizeof(small_reply), reply_length, CALL_TIMEOUT, CHANNEL_TOO_LONG,
+                                 "a reply too long");
+                failures += CheckEcho(context, 4);
             }
 
             uint32_t driver_failures = 0;
@@ -6699,6 +6697,59 @@ namespace cli::commands
         //      back-to-back reads: the read it lands in fails (or the next, which finds no driver or no device yet),
         //      and once the bus is back a read returns what the device held before.
 
+        //  A caller without room for a service's reply gets none, and the service goes on.  Each answers a request of one byte with a
+        //      refusal longer than that.
+
+        uint32_t CheckShortReplies(CLISessionContext &context)
+        {
+            struct Service
+            {
+                DriverId driver_;
+                ChannelId channel_;
+            };
+
+            constexpr Service SERVICES[] = {{DriverId::SD_CARD, ChannelId::SD_CARD},
+                                            {DriverId::FILESYSTEM, ChannelId::FILESYSTEM},
+                                            {DriverId::NETWORK, ChannelId::NETWORK},
+                                            {DriverId::USB, ChannelId::USB}};
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            for (const Service &service : SERVICES)
+            {
+                const DriverStatus before = GetDriverStatus(service.driver_);
+
+                if (before.state != DriverState::RUNNING)
+                {
+                    continue;
+                }
+
+                task::Channel &channel = GetChannel(service.channel_);
+                const uint8_t request[1] = {0};
+                uint8_t reply[CHANNEL_MESSAGE_MAX];
+                size_t reply_length = 0;
+
+                const int refused = channel.Call(request, sizeof(request), reply, 1, reply_length, CALL_TIMEOUT);
+                const int next = channel.Call(request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT);
+
+                if ((refused != CHANNEL_TOO_LONG) || (next != CHANNEL_SUCCESS) || (reply_length <= 1) ||
+                    (GetDriverStatus(service.driver_).process_id != before.process_id))
+                {
+                    context << minstd::format(buffer, "  FAIL: {}: a call without room for its reply gave {}, and the next {}\n",
+                                              before.name, refused, next);
+                    failures++;
+                }
+            }
+
+            if (failures == 0)
+            {
+                context << "  short replies OK\n";
+            }
+
+            return failures;
+        }
+
         uint32_t CheckUsb(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
@@ -6743,23 +6794,6 @@ namespace cli::commands
                                               i, absent.channel_result_, absent.reply_.result, again, listed);
                     return 1;
                 }
-            }
-
-            //  A client with no room for the reply gets none, and the driver goes on.
-
-            const DriverStatus serving = GetDriverStatus(DriverId::USB);
-            const UsbRequest list = {.operation = USB_OP_LIST};
-            uint8_t too_small[4];
-
-            const UsbAnswer refused = AskUsb({.request_ = minstd::byte_view(reinterpret_cast<const uint8_t *>(&list), sizeof(list)),
-                                              .reply_ = minstd::byte_region(too_small)});
-
-            if ((refused.channel_result_ != CHANNEL_TOO_LONG) || (Listed(UsbList()) != listed) ||
-                (GetDriverStatus(DriverId::USB).process_id != serving.process_id))
-            {
-                context << minstd::format(buffer, "  FAIL: a usb call with no room for its reply gave {}, or stopped the driver\n",
-                                          refused.channel_result_);
-                return 1;
             }
 
             if (CheckUsbSwap(context, listed) != 0)
@@ -6869,7 +6903,7 @@ namespace cli::commands
                                   drivers_test::CheckRollback(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
-                                  drivers_test::CheckUsb(context);
+                                  drivers_test::CheckUsb(context) + drivers_test::CheckShortReplies(context);
 
         if (failures == 0)
         {

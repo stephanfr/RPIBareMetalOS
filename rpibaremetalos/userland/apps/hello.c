@@ -306,7 +306,7 @@ static int TestDeviceCalls(unsigned long flags)
 #define ECHO_OP_ECHO            1               /* replies with each byte of the request plus one */
 #define ECHO_OP_SLOW            2               /* sleeps for the little-endian milliseconds in bytes 1-4, then replies */
 #define ECHO_OP_STATUS          3               /* replies with its failure count, then the replies the kernel dropped */
-#define ECHO_OP_OVERSIZE        4               /* tries replies too long, then replies with 8 bytes of 0x44 */
+#define ECHO_OP_OVERSIZE        4               /* a byte n: replies too long in the n-th of four ways */
 #define ECHO_OP_EXIT            5               /* exits without replying */
 #define ECHO_OP_DATA            6               /* replies with the data's length, and the data with each byte complemented */
 #define ECHO_OP_CRASH           7               /* writes to the kernel's memory, and is killed */
@@ -510,7 +510,6 @@ static void ServeEchoChannel(unsigned long flags)
                       "case 19: FAIL mapped outside the channel memory\n");
     failures += Check(sc_DriverTakeOver() == DRIVER_SUCCESS, "case 19: FAIL taking over again was refused\n");
     failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a reply with no request was not refused\n");
-    failures += Check(sc_ChannelReply(channel, 0, data_size + 1) == CHANNEL_TOO_LONG, "case 19: FAIL a reply with too much data was not refused\n");
     failures += Check(sc_ChannelReceive(channel, 20000, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
                       "case 19: FAIL a kernel address for the data length was not refused\n");
     failures += Check(sc_ChannelReceiveFrom(channel, 20000, (ChannelRequest *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
@@ -671,17 +670,23 @@ static void ServeEchoChannel(unsigned long flags)
                 break;
 
             case ECHO_OP_OVERSIZE:
-                failures += Check(sc_ChannelReply(channel, CHANNEL_MESSAGE_MAX + 1, 0) == CHANNEL_TOO_LONG, "case 19: FAIL an overlong reply was not refused\n");
-                failures += Check(sc_ChannelReply(channel, 16, 0) == CHANNEL_TOO_LONG, "case 19: FAIL a reply longer than the caller takes was not refused\n");
-                failures += Check(sc_ChannelReply(channel, 8, 1) == CHANNEL_TOO_LONG, "case 19: FAIL data the caller doesn't take was not refused\n");
+            {
+                //  For a caller with room for 8 bytes and no data.
 
-                for (int i = 0; i < 8; i++)
+                static const struct
                 {
-                    reply[i] = 0x44;
-                }
+                    uint64_t length;
+                    uint64_t data_length;
+                } replies[] = {{CHANNEL_MESSAGE_MAX + 1, 0}, {16, 0}, {8, 1}, {8, ECHO_DATA_SIZE + 1}};
 
-                result = sc_ChannelReply(channel, 8, 0);
+                const uint32_t way = request[1] % 4;
+
+                //  The refused reply answered the request all the same.
+
+                failures += Check(sc_ChannelReply(channel, replies[way].length, replies[way].data_length) == CHANNEL_TOO_LONG, "case 19: FAIL a reply too long was not refused\n");
+                failures += Check(sc_ChannelReply(channel, 8, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a second reply was not refused\n");
                 break;
+            }
 
             case ECHO_OP_EXIT:
                 return;
@@ -923,6 +928,17 @@ static int CallEchoChannel(unsigned long flags)
     call.data_out = client_out;
     call.data_out_length = ECHO_DATA_SIZE + 1;
     failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG, "case 23: FAIL too much data was not refused\n");
+
+    uint8_t small_answer[8] = {0};
+    const uint8_t oversize[2] = {ECHO_OP_OVERSIZE, 1};
+
+    call = ask;
+    call.request = oversize;
+    call.request_length = sizeof(oversize);
+    call.reply = small_answer;
+    call.reply_capacity = sizeof(small_answer);
+    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG) && (call.reply_length == 0) && EchoWorks(channel),
+                      "case 23: FAIL a reply too long for its buffer didn't end the call\n");
 
     //  The driver sleeps 300 ms and this gives up after 50.  The next call waits for the late reply.
 

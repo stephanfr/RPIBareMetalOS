@@ -223,8 +223,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
   driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.
-- **A server answers every request, whatever the client asked with.**  A reply or data longer than the client has room for
-  gives `CHANNEL_TOO_LONG` and answers nothing: reply again with less, or the next receive fails.
+- **A reply that doesn't fit ends the call:** both sides get `CHANNEL_TOO_LONG`, the client gets none of it, and the server can receive
+  the next request.  The request was carried out all the same.
 - **A bus master's DMA memory belongs to its device,** not to a channel: `dma_size` in its row of `user_device_registry.cpp`.  The
   driver has it non-cacheable at `registers + DEVICE_DMA_OFFSET`, and copies between it and its channel's data area, so no client
   shares memory with the device.

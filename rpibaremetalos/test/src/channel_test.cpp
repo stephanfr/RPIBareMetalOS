@@ -101,16 +101,20 @@ namespace
         received = channel->Receive(TIMEOUT);
     }
 
-    void DriverRepliesTooLongThenFits(FakeTask &)
+    //  Its reply doesn't fit, which it ignores.
+
+    size_t long_reply_length;
+    size_t long_data_length;
+
+    void DriverRepliesTooLong(FakeTask &)
     {
         FakeWaitPolicy::current_ = &b;
 
         received = channel->Receive(TIMEOUT);
-
-        CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Reply(CHANNEL_MESSAGE_MAX + 1));
-        CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Reply(8));
-
-        replied = channel->Reply(Answer(4));
+        memset(page + CHANNEL_REPLY_OFFSET, 0x33, 16);
+        memset(page + CHANNEL_DATA_OFFSET, 0x33, 16);
+        replied = channel->Reply(long_reply_length, long_data_length);
+        CHECK_EQUAL(CHANNEL_NOT_SERVING, channel->Reply(0));
     }
 
     //  The driver's answer to data: each byte of it complemented, the same length, and a reply of 1 byte.
@@ -128,19 +132,6 @@ namespace
 
         page[CHANNEL_REPLY_OFFSET] = 0x5A;
         replied = channel->Reply(1, data_received);
-    }
-
-    void DriverSendsTooMuchDataThenFits(FakeTask &)
-    {
-        FakeWaitPolicy::current_ = &b;
-
-        received = channel->Receive(TIMEOUT, data_received);
-
-        CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Reply(0, DATA_SIZE + 1));
-        CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Reply(0, 17));
-
-        memset(page + CHANNEL_DATA_OFFSET, 0x33, 16);
-        replied = channel->Reply(0, 16);
     }
 
     void DriverExitsHoldingTheRequest(FakeTask &)
@@ -331,24 +322,51 @@ namespace
         CHECK_EQUAL(CHANNEL_TIMED_OUT, channel->Receive(TIMEOUT));
     }
 
-    TEST(ChannelTests, AReplyLongerThanTheCallerTakesIsRefused)
+    TEST(ChannelTests, AReplyThatDoesNotFitEndsTheCallAndTheNextOneWorks)
     {
+        struct Lengths
+        {
+            size_t reply_;
+            size_t data_;
+        };
+
+        constexpr Lengths TOO_LONG[] = {{5, 0}, {4, 17}, {5, 17}, {CHANNEL_MESSAGE_MAX + 1, 0}, {0, DATA_SIZE + 1}};
+
         Channel under_test;
         Reset(under_test);
 
         CHECK_TRUE(channel->Bind(DRIVER));
 
-        uint8_t request[8] = {10, 20, 30, 40, 50, 60, 70, 80};
-        uint8_t reply[4] = {};
-        size_t reply_length = 0;
+        for (const Lengths &lengths : TOO_LONG)
+        {
+            uint8_t request[1] = {10};
+            uint8_t reply[8] = {};
+            uint8_t data[32] = {};
 
-        a.on_block_ = DriverRepliesTooLongThenFits;
+            task::ChannelCall call;
 
-        CHECK_EQUAL(CHANNEL_SUCCESS, channel->Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT));
-        CHECK_EQUAL(CHANNEL_SUCCESS, replied);
-        CHECK_EQUAL(4U, reply_length);
-        CHECK_EQUAL(11, reply[0]);
-        CHECK_EQUAL(41, reply[3]);
+            call.request = request;
+            call.request_length = sizeof(request);
+            call.reply = reply;
+            call.reply_capacity = 4;
+            call.data_in = data;
+            call.data_in_capacity = 16;
+
+            long_reply_length = lengths.reply_;
+            long_data_length = lengths.data_;
+            FakeWaitPolicy::current_ = &a;
+            a.on_block_ = DriverRepliesTooLong;
+
+            CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Call(call, TIMEOUT));
+            CHECK_EQUAL(CHANNEL_TOO_LONG, replied);
+            CHECK_EQUAL(0U, call.reply_length);
+            CHECK_EQUAL(0U, call.data_in_length);
+            CHECK_EQUAL(0, reply[0]);
+            CHECK_EQUAL(0, data[0]);
+
+            CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(3));
+            CHECK_EQUAL(CHANNEL_SUCCESS, replied);
+        }
     }
 
     TEST(ChannelTests, TimeoutBeforeTheDriverReceivesWithdrawsTheRequest)
@@ -830,7 +848,7 @@ namespace
         CHECK_EQUAL(0U, data_received);
     }
 
-    TEST(ChannelTests, DataBeyondTheAreaOrTheCallersBufferIsRefused)
+    TEST(ChannelTests, DataBeyondTheAreaIsRefused)
     {
         Channel under_test;
         Reset(under_test);
@@ -838,7 +856,6 @@ namespace
         CHECK_TRUE(channel->Bind(DRIVER));
 
         static uint8_t out[DATA_SIZE + 1];
-        uint8_t in[16] = {};
         uint8_t request[1] = {1};
 
         task::ChannelCall call;
@@ -850,16 +867,6 @@ namespace
 
         CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Call(call, TIMEOUT));
         CHECK_EQUAL(0U, a.blocks_);
-
-        call.data_out_length = 0;
-        call.data_in = in;
-        call.data_in_capacity = sizeof(in);
-        a.on_block_ = DriverSendsTooMuchDataThenFits;
-
-        CHECK_EQUAL(CHANNEL_SUCCESS, channel->Call(call, TIMEOUT));
-        CHECK_EQUAL(CHANNEL_SUCCESS, replied);
-        CHECK_EQUAL(16U, call.data_in_length);
-        CHECK_EQUAL(0x33, in[15]);
     }
 
     TEST(ChannelTests, AChannelWithNoDataAreaCarriesMessagesOnly)
@@ -884,7 +891,7 @@ namespace
         CHECK_EQUAL(CHANNEL_SUCCESS, EchoCall(1));
 
         FakeWaitPolicy::current_ = &b;
-        CHECK_EQUAL(CHANNEL_TOO_LONG, channel->Reply(0, 1));
+        CHECK_EQUAL(CHANNEL_NOT_SERVING, channel->Reply(0, 1));
     }
 
     //  A process's memory: copies fail while its bad_ flag is set.

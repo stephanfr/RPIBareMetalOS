@@ -21,7 +21,8 @@
 //      data area; data_length may be 0 (a null pointer) when the driver doesn't need it.  The driver writes its reply
 //      at page + CHANNEL_REPLY_OFFSET, and any data for the kernel at the start of the data area, then calls
 //      sc_ChannelReply(handle, length, data_length) before it receives again.  A caller that gives up doesn't free the
-//      driver from replying: that reply returns CHANNEL_ABANDONED and is dropped.
+//      driver from replying: that reply returns CHANNEL_ABANDONED and is dropped.  One longer than the caller has room for
+//      returns CHANNEL_TOO_LONG, to the caller too, which gets none of it.  Either way the request is answered.
 //
 //      sc_ChannelOpen("test-echo", &channel, &page, &data_size);
 //      for (;;) { int length = sc_ChannelReceive(channel, CHANNEL_WAIT_FOREVER, &in); ...; sc_ChannelReply(channel, n, out); }

@@ -547,12 +547,7 @@ int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint6
         return CHANNEL_INVALID_HANDLE;
     }
 
-    if ((length > CHANNEL_MESSAGE_MAX) || (data_length > CHANNEL_DATA_MAX))
-    {
-        return CHANNEL_TOO_LONG;
-    }
-
-    return channel->Reply(static_cast<size_t>(length), static_cast<size_t>(data_length));
+    return channel->Reply(length, data_length);
 }
 
 int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message, size_t length)

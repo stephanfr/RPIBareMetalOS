@@ -8,7 +8,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 4,
+    .version_ = 5,
     .name_ = "usb",
     .devices_ = {DEVICE_NAME_USB},
     .serves_ = {CHANNEL_NAME_USB},

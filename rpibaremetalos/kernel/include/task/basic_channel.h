@@ -580,8 +580,8 @@ namespace task
             driver_queue_.WakeAll();
         }
 
-        //  CHANNEL_SUCCESS, or CHANNEL_NO_SERVER, CHANNEL_SERVER_EXITED, CHANNEL_TIMED_OUT or CHANNEL_TOO_LONG (the
-        //      request or its data).  A reply that doesn't fit the call is refused to the driver.
+        //  CHANNEL_SUCCESS, or CHANNEL_NO_SERVER, CHANNEL_SERVER_EXITED, CHANNEL_TIMED_OUT or CHANNEL_TOO_LONG: the request
+        //      or its data, which the driver then never saw, or the reply or its data, of which nothing is copied.
 
         int Call(ChannelCall &call, microseconds timeout)
         {
@@ -653,16 +653,13 @@ namespace task
         }
 
         //  For the driver: the reply is in the control page and its data at the start of the data area.
-        //      CHANNEL_ABANDONED when its caller gave up, which frees the channel all the same.
+        //      CHANNEL_ABANDONED when its caller gave up, and CHANNEL_TOO_LONG when it has less room, which it is told too.
+        //      Either way the request is answered, so a driver that ignores the result can receive the next.
 
         int Reply(size_t length, size_t data_length = 0)
         {
-            if ((length > CHANNEL_MESSAGE_MAX) || (data_length > data_size_))
-            {
-                return CHANNEL_TOO_LONG;
-            }
-
             bool abandoned = false;
+            bool fits = false;
 
             {
                 Locked locked(lock_);
@@ -670,13 +667,10 @@ namespace task
                 switch (GetState())
                 {
                 case State::SERVING:
-                    if ((length > reply_capacity_) || (data_length > data_in_capacity_))
-                    {
-                        return CHANNEL_TOO_LONG;
-                    }
-
-                    reply_length_ = length;
-                    reply_data_length_ = data_length;
+                    fits = (length <= reply_capacity_) && (data_length <= data_in_capacity_);
+                    reply_fits_ = fits;
+                    reply_length_ = fits ? length : 0;
+                    reply_data_length_ = fits ? data_length : 0;
                     SetState(State::REPLIED);
                     break;
 
@@ -697,7 +691,7 @@ namespace task
 
             reply_queue_.WakeAll();
 
-            return CHANNEL_SUCCESS;
+            return fits ? CHANNEL_SUCCESS : CHANNEL_TOO_LONG;
         }
 
     private:
@@ -736,6 +730,7 @@ namespace task
         size_t reply_capacity_ = 0;
         size_t data_in_capacity_ = 0;
         size_t reply_length_ = 0;
+        bool reply_fits_ = false;
         size_t reply_data_length_ = 0;
 
         WaitQueue claim_queue_;         //  callers waiting their turn
@@ -989,6 +984,7 @@ namespace task
 
                 bool withdrawn = false;
                 bool replied = false;
+                bool fits = false;
 
                 {
                     Locked locked(lock_);
@@ -999,6 +995,7 @@ namespace task
                         call.reply_length = reply_length_;
                         call.data_in_length = reply_data_length_;
                         replied = true;
+                        fits = reply_fits_;
                         break;
 
                     case State::FAILED:
@@ -1042,6 +1039,11 @@ namespace task
                 if (!replied)
                 {
                     return CHANNEL_SERVER_EXITED;
+                }
+
+                if (!fits)
+                {
+                    return CHANNEL_TOO_LONG;
                 }
 
                 return copied ? CHANNEL_SUCCESS : CHANNEL_BAD_ADDRESS;

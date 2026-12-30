@@ -7,7 +7,7 @@
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 6,
+    .version_ = 7,
     .name_ = "test-echo",
     .serves_ = {CHANNEL_NAME_TEST_ECHO},
     .state_layout_ = 1,
