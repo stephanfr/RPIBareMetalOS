@@ -12,3 +12,7 @@
 //  Hands over if the program is being swapped, and then returns only if the swap was called off.
 
 void AwaitEvent(uint64_t timeout_us);
+
+//  For 'duration_us', whatever events come.
+
+void Pause(uint64_t duration_us);

@@ -5,12 +5,13 @@
 #include "driver_record.h"
 #include "filesystem.h"
 #include "management.h"
+#include "network.h"
 
 DRIVER_RECORD = {
     DRIVER_RECORD_HEADER,
-    .version_ = 2,
+    .version_ = 3,
     .name_ = "cli",
-    .calls_ = {CHANNEL_NAME_FILESYSTEM},
+    .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK},
     .max_heap_ = 0x100000,
     .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT,
 };

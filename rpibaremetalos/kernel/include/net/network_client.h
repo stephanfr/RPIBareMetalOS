@@ -13,10 +13,12 @@
 #include "devices/physical_timer.h"
 #include "uapi/network.h"
 
-//  The kernel's calls to the network service (uapi/network.h).  To the service all the kernel's tasks are one client.  They
-//      wait, so not from the driver manager's task, which restarts the service, nor where the caller can't block.
+//  Requests to the network service (uapi/network.h), and waits for what it tells of.  The kernel and each program that asks have their
+//      own AskNetwork(), NetworkChanges() and AwaitNetworkChange().  To the service all the kernel's tasks are one client.
 //
-//  A handle doesn't outlive the service's process: after a restart or a swap it gives NETWORK_STALE_HANDLE.
+//  They wait, so not from the driver manager's task, which restarts the service, nor where the caller can't block.
+//
+//  A handle doesn't outlive the service's process: after an exit, or a swap that drops the state, it gives NETWORK_STALE_HANDLE.
 
 struct NetworkAnswer
 {
@@ -29,18 +31,9 @@ struct NetworkAnswer
     }
 };
 
-//  Once, at boot, after InitializeChannels().
-
-void InitializeNetworkClient();
-
 //  'data' goes with the request, and the reply's goes to 'received'.
 
 NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data = {}, minstd::byte_region received = {});
-
-//  Asks again whenever something changed, until the answer isn't NETWORK_WOULD_BLOCK or 'timeout' has passed.
-
-NetworkAnswer AwaitNetwork(const NetworkRequest &request, minstd::chrono::milliseconds timeout, minstd::byte_view data = {},
-                           minstd::byte_region received = {});
 
 //  How often something changed so far, and a wait for the next change after 'seen'.
 
@@ -74,6 +67,26 @@ bool AwaitNetworkUntil(minstd::chrono::milliseconds timeout, Done &&done)
     }
 }
 
-//  Until a service serves the channel as another process than 'known'; that one.
+//  Asks again whenever something changed, until the answer isn't NETWORK_WOULD_BLOCK or 'timeout' has passed.
+
+inline NetworkAnswer AwaitNetwork(const NetworkRequest &request, minstd::chrono::milliseconds timeout, minstd::byte_view data = {},
+                                  minstd::byte_region received = {})
+{
+    NetworkAnswer answer;
+
+    (void)AwaitNetworkUntil(timeout, [&]()
+                            {
+                                answer = AskNetwork(request, data, received);
+                                return !answer.Gave(NETWORK_WOULD_BLOCK);
+                            });
+
+    return answer;
+}
+
+//  In the kernel only.  Once, at boot, after InitializeChannels().
+
+void InitializeNetworkClient();
+
+//  In the kernel only.  Until a service serves the channel as another process than 'known'; that one.
 
 uint32_t AwaitNewNetworkService(uint32_t known);

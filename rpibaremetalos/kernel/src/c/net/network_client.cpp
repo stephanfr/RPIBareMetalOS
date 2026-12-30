@@ -111,19 +111,6 @@ NetworkAnswer AskNetwork(const NetworkRequest &request, minstd::byte_view data, 
     return answer;
 }
 
-NetworkAnswer AwaitNetwork(const NetworkRequest &request, milliseconds timeout, minstd::byte_view data, minstd::byte_region received)
-{
-    NetworkAnswer answer;
-
-    (void)AwaitNetworkUntil(timeout, [&]()
-                            {
-                                answer = AskNetwork(request, data, received);
-                                return !answer.Gave(NETWORK_WOULD_BLOCK);
-                            });
-
-    return answer;
-}
-
 uint32_t NetworkChanges()
 {
     return listener.Changes();

@@ -10,9 +10,13 @@
 #include <string.h>
 #include <string_view>
 
+#include <secret_bytes.h>
+
 #include "cli/kernel_commands.h"
 #include "devices/power_manager.h"
+#include "devices/wifi_requests.h"
 #include "heaps.h"
+#include "net/network.h"
 #include "platform/hypervisor.h"
 #include "services/driver_manager.h"
 #include "task/runnable.h"
@@ -41,18 +45,32 @@ namespace
         return cli::StartKernelCommand(minstd::string_view(text.data(), length), task.ID()) ? MANAGEMENT_SUCCESS : MANAGEMENT_BUSY;
     }
 
-    int Swap(uint64_t request, uint64_t length)
-    {
-        ManagementSwap swap;
+    //  The program's struct at 'request', or why there is none.
 
-        if (length != sizeof(swap))
+    template <typename Request>
+    int CopyRequest(Request &copy, uint64_t request, uint64_t length)
+    {
+        if (length != sizeof(copy))
         {
             return MANAGEMENT_BAD_REQUEST;
         }
 
-        if (!task::CopyToKernelSpaceFromUserSpace(&swap, request, sizeof(swap)))
+        return task::CopyToKernelSpaceFromUserSpace(&copy, request, sizeof(copy)) ? MANAGEMENT_SUCCESS : MANAGEMENT_BAD_ADDRESS;
+    }
+
+    template <size_t N>
+    minstd::string_view TextOf(const char (&field)[N])
+    {
+        return minstd::string_view(field, strnlen(field, N));
+    }
+
+    int Swap(uint64_t request, uint64_t length)
+    {
+        ManagementSwap swap;
+
+        if (const int copied = CopyRequest(swap, request, length); copied != MANAGEMENT_SUCCESS)
         {
-            return MANAGEMENT_BAD_ADDRESS;
+            return copied;
         }
 
         if ((swap.drop_state_ > 1) || (swap.reserved_ != 0))
@@ -60,7 +78,7 @@ namespace
             return MANAGEMENT_BAD_REQUEST;
         }
 
-        const minstd::optional<DriverId> id = FindDriver(minstd::string_view(swap.driver_, strnlen(swap.driver_, sizeof(swap.driver_))));
+        const minstd::optional<DriverId> id = FindDriver(TextOf(swap.driver_));
 
         if (!id)
         {
@@ -130,6 +148,62 @@ namespace
 
         return static_cast<int>(update.Result());
     }
+
+    int CodeOf(NetworkResult result)
+    {
+        switch (result)
+        {
+        case NetworkResult::SUCCESS:
+            return MANAGEMENT_SUCCESS;
+        case NetworkResult::NO_SERVICE:
+            return MANAGEMENT_NOT_RUNNING;
+        case NetworkResult::NOT_CONFIGURED:
+            return MANAGEMENT_NOT_FOUND;
+        case NetworkResult::NO_MEMORY:
+            return MANAGEMENT_NO_MEMORY;
+        default:
+            return -static_cast<int>(result);
+        }
+    }
+
+    int ConfigureNetwork(uint64_t request, uint64_t length)
+    {
+        ManagementNetwork network;
+
+        if (const int copied = CopyRequest(network, request, length); copied != MANAGEMENT_SUCCESS)
+        {
+            return copied;
+        }
+
+        return CodeOf(ConfigureNetworkInterface(TextOf(network.interface_), network.configuration_));
+    }
+
+    int TraceNetwork(uint64_t request, uint64_t length)
+    {
+        ManagementNetwork network;
+
+        if (const int copied = CopyRequest(network, request, length); copied != MANAGEMENT_SUCCESS)
+        {
+            return copied;
+        }
+
+        return CodeOf(StartTrace(TextOf(network.interface_)));
+    }
+
+    int ManageWiFi(const task::TaskImpl &task, uint64_t request, uint64_t length)
+    {
+        ManagementWiFi wifi;
+        int result = CopyRequest(wifi, request, length);
+
+        if (result == MANAGEMENT_SUCCESS)
+        {
+            result = RequestWiFi(wifi, task.ID());
+        }
+
+        minimalcrypto::wipe(wifi);
+
+        return result;
+    }
 } // namespace
 
 int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uint64_t length)
@@ -160,6 +234,15 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
 
     case MANAGEMENT_UPDATE_HYPERVISOR:
         return UpdateHypervisor(request, length);
+
+    case MANAGEMENT_CONFIGURE_NETWORK:
+        return ConfigureNetwork(request, length);
+
+    case MANAGEMENT_TRACE_NETWORK:
+        return TraceNetwork(request, length);
+
+    case MANAGEMENT_WIFI:
+        return ManageWiFi(task, request, length);
 
     default:
         return MANAGEMENT_BAD_REQUEST;

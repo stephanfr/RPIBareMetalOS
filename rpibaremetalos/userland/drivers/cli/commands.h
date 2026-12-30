@@ -34,3 +34,23 @@ void SwapDriver(cli::CommandParser &parser, Session &session);
 
 void HypervisorVersion(cli::CommandParser &parser, Session &session);
 void UpdateHypervisor(cli::CommandParser &parser, Session &session);
+
+//  net                                             interfaces, leases, neighbours and counters
+//  net up INTERFACE ADDRESS/PREFIX [GATEWAY [DNS]]
+//  net dhcp INTERFACE
+//  net down INTERFACE                              releases a DHCP lease, and turns IPv6 off
+//  net ipv6 INTERFACE [ADDRESS/PREFIX [GATEWAY]] [dns ADDRESS]
+//  net ipv6 INTERFACE off
+//  and trace, blast, rate, tcp, tcpblast and tcpsink, whose usage `net help` gives
+
+void Net(cli::CommandParser &parser, Session &session);
+
+//  ping ADDRESS[%INTERFACE]|NAME [COUNT]
+
+void PingHost(cli::CommandParser &parser, Session &session);
+
+//  nslookup NAME
+
+void Nslookup(cli::CommandParser &parser, Session &session);
+
+void WiFi(cli::CommandParser &parser, Session &session);

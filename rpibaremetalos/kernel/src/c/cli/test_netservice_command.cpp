@@ -861,13 +861,19 @@ namespace cli::commands
                 return;
             }
 
+            const int64_t killed = NetworkNow();
+
             RestartDriver(DriverId::NETWORK);
 
             if (session.Check(Await([&]() { return (GetDriverStatus(DriverId::NETWORK).process_id != before) && leased(); }, 3 * MAX_POLLS),
                               "the new service has no lease") &&
                 session.Check(AwaitPing(), "no ping over the new service's lease"))
             {
-                session.context << "  the service killed: the new one was told to use DHCP, and has a lease\n";
+                const NetworkDhcp dhcp = GetDhcpStatus(TEST_NIC_INTERFACE_NAME).value_or(NetworkDhcp{});
+                minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+                session.context << minstd::format(buffer, "  the service killed: the new one was told to use DHCP, and has a lease, {} ms after the kill, with {} DISCOVER(s)\n",
+                                                  dhcp.acquired - killed, dhcp.discovers);
             }
 
             session.Check(DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME) == NetworkResult::SUCCESS, "tnic0 could not be deconfigured");

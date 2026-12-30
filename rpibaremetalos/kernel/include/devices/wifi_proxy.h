@@ -7,8 +7,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <optional>
+
 #include "devices/wifi_join.h"
 #include "devices/wifi_scan.h"
+#include "uapi/inspection.h"
 #include "uapi/wifi.h"
 
 //  The kernel's side of the WiFi driver.  When a driver posts that its chip is ready, the WiFi task reads the firmware
@@ -29,11 +32,11 @@ constexpr const char *WIFI_FIRMWARE_CLM_PATH = "/firmware/brcmfmac43455-sdio.clm
 
 typedef enum class WiFiLoadState : uint32_t
 {
-    IDLE = 0,           //  no driver has asked for firmware since boot, or since its driver went
-    LOADING,
-    RUNNING,
-    FAILED,             //  the driver refused a file or the start, or a call failed
-    NO_FIRMWARE,        //  a file it needs is missing or unreadable; the driver was stopped
+    IDLE = WIFI_LOAD_IDLE,
+    LOADING = WIFI_LOAD_LOADING,
+    RUNNING = WIFI_LOAD_RUNNING,
+    FAILED = WIFI_LOAD_FAILED,              //  the driver refused a file or the start, or a call failed
+    NO_FIRMWARE = WIFI_LOAD_NO_FIRMWARE,    //  the driver was stopped
 } WiFiLoadState;
 
 struct WiFiLoadStatus
@@ -122,6 +125,15 @@ void SetWiFiCountry(const char *country);
 
 WiFiLoadStatus GetWiFiLoadStatus();
 
+//  Whether the driver's chip has answered, and takes requests.
+
+bool WiFiServed();
+
+//  What the driver says of the chip and its firmware: its text ends in a NUL and its counts are within its arrays, but the values
+//      are the driver's.  Nothing if it doesn't answer.
+
+minstd::optional<WiFiStatusReply> AskWiFiStatus();
+
 //  Scans and waits for the firmware to finish, up to about 25 s, then returns up to 'capacity' entries, one per BSSID,
 //      strongest first.  With an SSID the probes also ask for it by name, which finds it if hidden.  One scan at a
 //      time: a second caller waits for the first.
@@ -150,4 +162,7 @@ WiFiLinkStatus GetWiFiLinkStatus();
 
 void JoinWiFiAtBoot();
 
-const char *ToString(WiFiLoadState state);
+//  Why it didn't do what it was to.
+
+const char *Problem(const WiFiScanReport &report);
+const char *Problem(const WiFiJoinReport &report);

@@ -68,6 +68,52 @@ inline minimaltcpip::ipv6_address Ipv6From(const uint8_t (&bytes)[16])
     return minimaltcpip::ipv6_address(minstd::byte_view(bytes));
 }
 
+//  What an interface is told to do.
+
+inline NetworkConfiguration ConfigurationOf(const minimaltcpip::network_stack::configuration &settings)
+{
+    NetworkConfiguration configuration = {.family = NETWORK_IPV4, .mode = NETWORK_STATIC, .prefix_length = settings.prefix_length_};
+
+    Put(settings.ip_address_, configuration.address);
+    Put(settings.gateway_ip_address_, configuration.gateway);
+    Put(settings.dns_server_ip_address_, configuration.dns_server);
+
+    return configuration;
+}
+
+inline NetworkConfiguration ConfigurationOf(const minimaltcpip::ipv6_settings &settings)
+{
+    NetworkConfiguration configuration = {.family = NETWORK_IPV6, .mode = NETWORK_STATIC};
+
+    if (settings.autoconfigure_)
+    {
+        configuration.mode = NETWORK_AUTOMATIC;
+    }
+
+    if (settings.address_)
+    {
+        configuration.prefix_length = settings.address_->length_;
+        Put(settings.address_->ip_address_, configuration.address);
+    }
+
+    if (settings.gateway_)
+    {
+        Put(*settings.gateway_, configuration.gateway);
+    }
+
+    if (settings.dns_server_)
+    {
+        Put(*settings.dns_server_, configuration.dns_server);
+    }
+
+    if (settings.identifier_secret_)
+    {
+        minstd::byte_region(configuration.identifier_secret).put(minstd::byte_view(*settings.identifier_secret_));
+    }
+
+    return configuration;
+}
+
 //  Nothing if it is of neither family.
 
 inline minstd::optional<minimaltcpip::ip_address> AddressFrom(const NetworkAddress &address)

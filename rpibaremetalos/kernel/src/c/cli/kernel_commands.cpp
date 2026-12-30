@@ -7,35 +7,25 @@
 #include <fixed_string>
 #include <iostream>
 
-#include "cli/net_command.h"
 #include "cli/test_command.h"
 #include "cli/usb_command.h"
-#include "cli/wifi_command.h"
 
 #include "devices/std_streams.h"
-#include "synchronization.h"
-#include "task/channels.h"
-#include "task/io_doorbell.h"
-#include "task/runnable.h"
+#include "task/request_task.h"
 #include "task/tasks.h"
-#include "task/wait_queue.h"
 #include "uapi/management.h"
 
 namespace cli
 {
     //  Declare the CLI Root
 
-    class CLIRoot : public CLIParentCommand<6>
+    class CLIRoot : public CLIParentCommand<2>
     {
     public:
         static const CLIRoot instance;
 
         CLIRoot()
             : CLIParentCommand("", {commands::CLITestCommand::instance,
-                                    commands::CLINetCommand::instance,
-                                    commands::CLIPingCommand::instance,
-                                    commands::CLINslookupCommand::instance,
-                                    commands::CLIWiFiCommand::instance,
                                     commands::CLIUsbCommand::instance})
         {
         }
@@ -63,112 +53,24 @@ namespace cli
     {
         static_assert(MANAGEMENT_COMMAND_MAX <= MAX_CLI_COMMAND_LENGTH, "the parser takes any command a program can send");
 
-        class KernelCommandTask : public Runnable
+        using CommandText = minstd::fixed_string<MANAGEMENT_COMMAND_MAX>;
+
+        class KernelCommandTask final : public task::RequestTask<CommandText>
         {
-        public:
-            bool Start(minstd::string_view text, const UUID &starter)
+        private:
+            CommandParser parser_;
+
+            void Perform(CommandText &text) override
             {
+                if (parser_.ParseLine(text) == nullptr)
                 {
-                    Guard guard(lock_);
-
-                    if (running_)
-                    {
-                        return false;
-                    }
-
-                    running_ = true;
-                    asker_ = starter;
-                    first_token_ = parser_.ParseLine(text);
+                    return;
                 }
 
-                doorbell_.Ring();
-
-                return true;
-            }
-
-            bool Running(const UUID &asker)
-            {
-                Guard guard(lock_);
-
-                if (running_)
-                {
-                    asker_ = asker;
-                }
-
-                return running_;
-            }
-
-            void Run() override
-            {
                 minstd::character_ostream<char, unsigned int> output(*stdout);
                 CLISessionContext context(output);
 
-                for (;;)
-                {
-                    doorbell_.Wait(task::WaitReason::EVENT);
-
-                    if (!Started())
-                    {
-                        continue;
-                    }
-
-                    if (first_token_ != nullptr)
-                    {
-                        CLIRoot::instance.ProcessToken(parser_, context);
-                    }
-
-                    RaiseProcessEvents(Finish(), EVENT_COMMAND_FINISHED);
-                }
-            }
-
-        private:
-            class Guard
-            {
-            public:
-                explicit Guard(SpinLock &lock)
-                    : lock_(lock)
-                {
-                    lock_.Lock();
-                }
-
-                ~Guard()
-                {
-                    lock_.Unlock();
-                }
-
-                Guard(const Guard &) = delete;
-                Guard &operator=(const Guard &) = delete;
-
-            private:
-                task::KernelWaitPolicy::IRQGuard irqs_;
-                SpinLock &lock_;
-            };
-
-            task::IODoorbell doorbell_;
-
-            SpinLock lock_;
-            bool running_ = false;
-            UUID asker_;
-
-            //  The task's while running_.
-
-            CommandParser parser_;
-            const char *first_token_ = nullptr;
-
-            bool Started()
-            {
-                Guard guard(lock_);
-
-                return running_;
-            }
-
-            UUID Finish()
-            {
-                Guard guard(lock_);
-
-                running_ = false;
-
-                return asker_;
+                CLIRoot::instance.ProcessToken(parser_, context);
             }
         };
 
@@ -182,7 +84,7 @@ namespace cli
 
     bool StartKernelCommand(minstd::string_view text, const UUID &starter)
     {
-        return command_task.Start(text, starter);
+        return command_task.Start(CommandText(text.data(), text.length()), starter);
     }
 
     bool KernelCommandRunning(const UUID &asker)

@@ -251,8 +251,10 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   `SocketService` makes no system calls, so its tests run on the host.  What the stack knows of an interface goes out as the
   structs of `network.h` (`interface_report.cpp`), and a traced frame as text, so no client parses frames.
 - **The kernel parses no frames.**  It uses minimaltcpip for addresses and names only, and the build fails if the stack is linked
-  into it.  Its code calls the functions of `net/network.h`, and those alone call the service, with `AskNetwork()` and
-  `AwaitNetwork()` (`net/network_client.h`).
+  into it.
+- **The kernel and the command line ask the service with the same functions,** `net/network_calls.h`: plain code, over the
+  `AskNetwork()` that each has of its own (`net/network_client.h`).  Only the kernel configures interfaces and traces their
+  frames (`net/network.h`).  A program with the right to control asks it to, with `sc_Manage()`.
 - **The kernel keeps each interface's settings** (`net/network.cpp`), as given to `ConfigureNetworkInterface()` and the like, and
   tells them to every new service process.  One that took over the old one's state ignores those it already has, so
   addresses and leases stay.  Sockets survive a swap; a handle is stale after an exit, or a swap that drops the state.
@@ -268,7 +270,9 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   goes on if the command line is replaced meanwhile.  A new command goes in the program, as a function and a row of its table (`commands.cpp`), unless it tests the kernel from inside.
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
   with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
-  hypervisor's update: an event tells the program when to call again.
+  hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
+- **What a program asks for and must wait on,** such as a WiFi scan, runs on a kernel task (`RequestTask`, `task/request_task.h`).
+  `EVENT_COMMAND_FINISHED` tells of the end, and `sc_Inspect()` gives the result.
 - **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,
   and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:

@@ -11,7 +11,7 @@ namespace
     typedef struct Command
     {
         string_view verb_;
-        string_view noun_;
+        string_view noun_;              //  empty: the command takes what follows the verb itself
         void (*run_)(cli::CommandParser &parser, Session &session);
     } Command;
 
@@ -30,10 +30,14 @@ namespace
         {"list", "filesystems", ListFilesystems},
         {"list", "statistics", ListStatistics},
         {"list", "tasks", ListTasks},
+        {"net", "", Net},
+        {"nslookup", "", Nslookup},
+        {"ping", "", PingHost},
         {"rename", "directory", RenameDirectory},
         {"rename", "file", RenameFile},
         {"show", "devicetree", ShowDeviceTree},
         {"show", "diagnostics", ShowDiagnostics},
+        {"wifi", "", WiFi},
     };
 } // namespace
 
@@ -48,6 +52,12 @@ bool RunCommand(cli::CommandParser &parser, Session &session)
         if (command.verb_ != verb)
         {
             continue;
+        }
+
+        if (command.noun_.empty())
+        {
+            command.run_(parser, session);
+            return true;
         }
 
         if (!known)

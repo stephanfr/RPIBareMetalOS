@@ -30,6 +30,7 @@
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
 #include "devices/wifi_proxy.h"
+#include "devices/wifi_requests.h"
 #include "task/channels.h"
 #include "services/driver_manager.h"
 #include "devices/scheduler_clock.h"
@@ -254,6 +255,7 @@ extern "C" void kernel_main()
 
     StartNetworkTask();
     StartWiFiTask();
+    StartWiFiRequests();
 
     if (!AwaitBundleDrivers())
     {

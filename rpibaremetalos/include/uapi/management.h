@@ -9,13 +9,16 @@
 //  A program has the rights its driver record names in system_ (driver_record.h), as far as the kernel allows them.  Without the
 //      right a call returns SYS_NOT_PERMITTED.
 //
-//  No call here waits, but for MANAGEMENT_UPDATE_HYPERVISOR.  The kernel sets a bit in the program's event word instead (channels.h), and the program looks again:
+//  No call here waits, but for MANAGEMENT_UPDATE_HYPERVISOR and for a driver or service to answer.  The kernel sets a bit in the program's event word instead (channels.h), and the program looks again:
 //
 //      while ((count = sc_ConsoleRead(text, sizeof(text))) == 0) { sc_EventWait(CHANNEL_WAIT_FOREVER, &events); }
 //
 //  The bits are above every CHANNEL_EVENT_BIT.
 
 #include <stdint.h>
+
+#include "network.h"
+#include "wifi.h"
 
 #define SYSTEM_CONTROL                  1       /* sc_Manage's operations */
 #define SYSTEM_CONSOLE_INPUT            2       /* sc_ConsoleRead */
@@ -81,3 +84,46 @@ typedef struct ManagementSwap
 #define HYPERVISOR_UPDATE_FORK_FAILED           6
 #define HYPERVISOR_UPDATE_ABORTED               7       /* a core didn't join in time */
 #define HYPERVISOR_UPDATE_INTERNAL_ERROR        8
+
+//  Tells the network service what an interface is to do.  The kernel keeps it, for each service that starts after this one.  IPv6
+//      without an identifier secret gets the board's own.
+//
+//  MANAGEMENT_SUCCESS, or the service's NETWORK_* (network.h) negated, so above 0.  MANAGEMENT_NOT_RUNNING: there is no service, but
+//      the settings are kept.  MANAGEMENT_NOT_FOUND: what is to be turned off is off.
+
+#define MANAGEMENT_CONFIGURE_NETWORK    7       /* a ManagementNetwork */
+
+//  Keeps the next frames of an interface, for INSPECT_TRACED_FRAMES.  Results as above.
+
+#define MANAGEMENT_TRACE_NETWORK        8       /* a ManagementNetwork, its configuration unused */
+
+typedef struct ManagementNetwork
+{
+    char interface_[NETWORK_INTERFACE_NAME_LENGTH];
+    NetworkConfiguration configuration_;
+} ManagementNetwork;
+
+//  MANAGEMENT_NOT_FOUND on a board without a WiFi chip.
+//
+//  A scan, a join and a leave go on after the call, one at a time, with MANAGEMENT_BUSY for another.  EVENT_COMMAND_FINISHED tells of
+//      the end, and INSPECT_WIFI_RESULT (inspection.h) how it went.
+
+#define MANAGEMENT_WIFI                 9       /* a ManagementWiFi */
+
+#define WIFI_ACTION_START               1       /* the chip's driver, which gets its firmware then: country_, or empty for its default */
+#define WIFI_ACTION_STOP                2
+#define WIFI_ACTION_SCAN                3       /* also asks for ssid_ by name, if there is one, which finds a hidden network */
+#define WIFI_ACTION_JOIN                4       /* ssid_, passphrase_, and band_ if it may use no other */
+#define WIFI_ACTION_LEAVE               5       /* and forgets the network */
+#define WIFI_ACTION_PREFER_BAND         6       /* band_, for joins that name none, or 0 */
+
+typedef struct ManagementWiFi
+{
+    uint32_t action_;
+    uint32_t band_;                     /* WIFI_BAND_* */
+    uint32_t ssid_length_;
+    uint32_t passphrase_length_;
+    char country_[WIFI_COUNTRY_LENGTH]; /* two capital letters */
+    char ssid_[WIFI_SSID_LENGTH];
+    char passphrase_[WIFI_PASSPHRASE_LENGTH];
+} ManagementWiFi;

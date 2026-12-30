@@ -50,6 +50,7 @@ namespace
     constexpr milliseconds JOIN_CALL_TIMEOUT(10000);
     constexpr milliseconds JOIN_WAIT(30000);
     constexpr milliseconds LEAVE_TIMEOUT(3000);
+    constexpr milliseconds STATUS_TIMEOUT(2000);
 
     //  After a loss, time for the firmware to reconnect by itself; joins that fail back off to five minutes.
 
@@ -556,35 +557,6 @@ namespace
         return report;
     }
 
-    const char *JoinProblem(const WiFiJoinReport &report)
-    {
-        switch (report.status)
-        {
-        case WiFiJoinStatus::JOINED:
-            return "joined";
-        case WiFiJoinStatus::NOT_RUNNING:
-            return "the firmware isn't running";
-        case WiFiJoinStatus::SCAN_FAILED:
-            return "the scan before the join failed";
-        case WiFiJoinStatus::CANNOT_JOIN:
-            return ToString(report.choice.result);
-        case WiFiJoinStatus::REFUSED:
-            return "the driver refused the join";
-        case WiFiJoinStatus::CALL_FAILED:
-            return "the call to the driver failed";
-        case WiFiJoinStatus::BAD_REPLY:
-            return "the driver's answer made no sense";
-        case WiFiJoinStatus::FAILED:
-            return WiFiLinkCauseName(report.link.cause);
-        case WiFiJoinStatus::NO_ANSWER:
-            return "the driver never said how the join went";
-        case WiFiJoinStatus::SUPERSEDED:
-            return "another join or a leave came first";
-        }
-
-        return "unknown";
-    }
-
     void ScheduleJoin(uint64_t delay_ms)
     {
         LockGuard guard(wanted_lock);
@@ -672,7 +644,7 @@ namespace
 
         if (report.status != WiFiJoinStatus::JOINED)
         {
-            LogWarning("WiFi: joining '%s' failed: %s; trying again in %u s\n", name, JoinProblem(report), static_cast<uint32_t>(delay_ms / 1000));
+            LogWarning("WiFi: joining '%s' failed: %s; trying again in %u s\n", name, Problem(report), static_cast<uint32_t>(delay_ms / 1000));
         }
     }
 
@@ -1106,20 +1078,77 @@ WiFiLoadStatus GetWiFiLoadStatus()
     return status;
 }
 
-const char *ToString(WiFiLoadState state)
+bool WiFiServed()
 {
-    switch (state)
+    const DriverStatus driver = GetDriverStatus(DriverId::WIFI);
+
+    return (driver.state == DriverState::RUNNING) && (driver.process_id != 0) && (GetChannel(ChannelId::WIFI).Server() == driver.process_id);
+}
+
+minstd::optional<WiFiStatusReply> AskWiFiStatus()
+{
+    const WiFiRequest request = {WIFI_REQUEST_STATUS};
+    WiFiStatusReply reply = {};
+    size_t reply_length = 0;
+
+    const int result = GetChannel(ChannelId::WIFI).Call(&request, sizeof(request), &reply, sizeof(reply), reply_length, STATUS_TIMEOUT);
+
+    if ((result != CHANNEL_SUCCESS) || (reply_length != sizeof(reply)) || (reply.result != WIFI_SUCCESS) || (reply.core_count > WIFI_MAX_CORES) ||
+        (reply.ssid_length > WIFI_SSID_LENGTH))
     {
-    case WiFiLoadState::IDLE:
-        return "not loaded";
-    case WiFiLoadState::LOADING:
-        return "loading";
-    case WiFiLoadState::RUNNING:
-        return "running";
-    case WiFiLoadState::FAILED:
-        return "failed";
-    case WiFiLoadState::NO_FIRMWARE:
-        return "no firmware";
+        return minstd::nullopt;
+    }
+
+    reply.country[WIFI_COUNTRY_LENGTH - 1] = '\0';
+    reply.version[WIFI_VERSION_LENGTH - 1] = '\0';
+    reply.capabilities[WIFI_CAPABILITIES_LENGTH - 1] = '\0';
+
+    return reply;
+}
+
+const char *Problem(const WiFiScanReport &report)
+{
+    switch (report.status)
+    {
+    case WiFiScanStatus::DONE:
+        return "";
+    case WiFiScanStatus::NOT_RUNNING:
+        return "the firmware isn't running";
+    case WiFiScanStatus::REFUSED:
+        return (report.error == WIFI_UNSUPPORTED) ? "this firmware's scan interface is newer than the driver's" : "the driver refused the scan";
+    case WiFiScanStatus::CALL_FAILED:
+        return "the call to the driver failed";
+    case WiFiScanStatus::BAD_REPLY:
+        return "the driver's answer made no sense";
+    }
+
+    return "unknown";
+}
+
+const char *Problem(const WiFiJoinReport &report)
+{
+    switch (report.status)
+    {
+    case WiFiJoinStatus::JOINED:
+        return "";
+    case WiFiJoinStatus::NOT_RUNNING:
+        return "the firmware isn't running";
+    case WiFiJoinStatus::SCAN_FAILED:
+        return "the scan before the join failed";
+    case WiFiJoinStatus::CANNOT_JOIN:
+        return ToString(report.choice.result);
+    case WiFiJoinStatus::REFUSED:
+        return "the driver refused the join";
+    case WiFiJoinStatus::CALL_FAILED:
+        return "the call to the driver failed";
+    case WiFiJoinStatus::BAD_REPLY:
+        return "the driver's answer made no sense";
+    case WiFiJoinStatus::FAILED:
+        return WiFiLinkCauseName(report.link.cause);
+    case WiFiJoinStatus::NO_ANSWER:
+        return "the driver never said how the join went";
+    case WiFiJoinStatus::SUPERSEDED:
+        return "another join or a leave came first";
     }
 
     return "unknown";

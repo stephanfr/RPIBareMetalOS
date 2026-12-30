@@ -56,18 +56,24 @@ bool InspectEach(uint32_t subject, Visit visit)
     }
 }
 
-//  Null if the kernel didn't give it.
+//  The entry of a subject that has one.  Null if the kernel didn't give it.
+
+template <typename Entry>
+minstd::unique_ptr<Entry> InspectOne(uint32_t subject)
+{
+    auto entry = dynamic_new<Entry>();
+
+    if (entry && (sc_Inspect(subject, 0, entry.get(), sizeof(Entry)) == 1))
+    {
+        return entry;
+    }
+
+    return minstd::unique_ptr<Entry>();
+}
 
 inline minstd::unique_ptr<SystemInformation> InspectSystem()
 {
-    auto system = dynamic_new<SystemInformation>();
-
-    if (system && (sc_Inspect(INSPECT_SYSTEM, 0, system.get(), sizeof(SystemInformation)) == 1))
-    {
-        return system;
-    }
-
-    return minstd::unique_ptr<SystemInformation>();
+    return InspectOne<SystemInformation>(INSPECT_SYSTEM);
 }
 
 minstd::optional<DriverInformation> InspectDriver(minstd::string_view name);

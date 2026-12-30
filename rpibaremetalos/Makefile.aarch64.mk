@@ -332,7 +332,9 @@ $(eval $(call LIBRARY_PROGRAM,filesystem,\
 
 $(eval $(call LIBRARY_PROGRAM,network,,,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
 
-$(eval $(call LIBRARY_PROGRAM,cli,kernel/src/c/cli/command_parser.cpp kernel/src/c/platform/device_tree.cpp,,minimalstdio minimalstdlib minimalclib))
+$(eval $(call LIBRARY_PROGRAM,cli,\
+	$(addprefix kernel/src/c/,cli/command_parser.cpp platform/device_tree.cpp net/network_calls.cpp devices/wifi_scan.cpp devices/wifi_join.cpp),,\
+	minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
 
 #  test-echo is hello.bin, run as a driver.
 

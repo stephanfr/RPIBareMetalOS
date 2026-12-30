@@ -18,6 +18,8 @@
 
 #include <stdint.h>
 
+#include "wifi.h"
+
 #define INSPECTION_REPLY_MAX            0x10000
 
 #define INSPECT_SYSTEM                  1       /* one SystemInformation */
@@ -25,6 +27,11 @@
 #define INSPECT_DRIVERS                 3       /* DriverInformation */
 #define INSPECT_STATISTICS              4       /* StatisticInformation */
 #define INSPECT_DEVICE_TREE             5       /* the firmware's, a flattened device tree: here an entry is a byte */
+#define INSPECT_TRACED_FRAMES           6       /* TracedFrameInformation, of every interface; MANAGEMENT_NOT_RUNNING without a network service */
+#define INSPECT_WIFI                    7       /* one WiFiInformation, or none on a board without a chip */
+#define INSPECT_WIFI_DRIVER             8       /* one WiFiStatusReply (wifi.h), asked of the driver; MANAGEMENT_NOT_RUNNING if it gave none */
+#define INSPECT_WIFI_RESULT             9       /* one WiFiResult */
+#define INSPECT_WIFI_NETWORKS           10      /* WiFiScanEntry (wifi.h), of the last scan asked for, strongest first */
 
 #define INSPECTION_REGIONS              5
 #define INSPECTION_CORES                4
@@ -126,3 +133,55 @@ typedef struct StatisticInformation
     char group_[32];
     char name_[40];
 } StatisticInformation;
+
+typedef struct TracedFrameInformation
+{
+    char interface_[16];
+    char text_[320];
+} TracedFrameInformation;
+
+#define WIFI_LOAD_IDLE                  0       /* no driver has asked for firmware since the start, or since its driver went */
+#define WIFI_LOAD_LOADING               1
+#define WIFI_LOAD_RUNNING               2
+#define WIFI_LOAD_FAILED                3
+#define WIFI_LOAD_NO_FIRMWARE           4       /* a file is missing or unreadable */
+
+typedef struct WiFiInformation
+{
+    char pins_[64];
+    uint32_t served_;                   /* the chip has answered its driver */
+    uint32_t busy_;                     /* a scan, join or leave asked for hasn't ended (management.h) */
+    uint32_t load_state_;               /* WIFI_LOAD_* */
+    uint32_t loads_;                    /* started since the start */
+    uint32_t load_ms_;                  /* the last one's time */
+    uint32_t clm_loaded_;
+    int32_t load_error_;                /* the driver's WIFI_*, or the CHANNEL_* of the call to it */
+    uint32_t load_detail_;
+    char load_file_[64];                /* the one that was missing or failed, if any */
+    char load_problem_[64];
+
+    uint32_t preferred_band_;           /* WIFI_BAND_*, or 0 */
+    uint32_t wanted_;                   /* 1: there is a network to join again whenever the link is lost: */
+    uint32_t wanted_band_;              /* the only one its joins take, or 0 */
+    uint32_t failures_;                 /* joins that failed in a row */
+    uint64_t retry_in_ms_;              /* until the next, or 0 if none is due */
+    char wanted_ssid_[WIFI_SSID_LENGTH + 4];    /* printable */
+} WiFiInformation;
+
+typedef struct WiFiResult
+{
+    uint32_t action_;                   /* the last WIFI_ACTION_SCAN, JOIN or LEAVE that ended (management.h), or 0 */
+    uint32_t done_;                     /* 1: it did what it was to */
+    char problem_[96];                  /* else why not */
+    int32_t error_;                     /* the driver's WIFI_*, or the CHANNEL_* of the call to it, or 0 */
+    uint32_t detail_;
+    uint64_t elapsed_ms_;
+
+    uint32_t scan_outcome_;             /* of a scan: WIFI_SCAN_* */
+    int32_t scan_status_;               /* the firmware's */
+    uint32_t scan_reports_;             /* duplicates included */
+    uint32_t scan_dropped_;
+
+    WiFiScanEntry network_;             /* of a join: the network found, */
+    WiFiLinkPost link_;                 /* and the driver's word on how it went, if it gave one */
+} WiFiResult;

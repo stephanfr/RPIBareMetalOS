@@ -17,7 +17,11 @@
 #include "devices/character_io.h"
 #include "devices/physical_timer.h"
 #include "devices/std_streams.h"
+#include "devices/wifi_chip.h"
+#include "devices/wifi_proxy.h"
+#include "devices/wifi_requests.h"
 #include "heaps.h"
+#include "net/network.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
 #include "platform/kernel_command_line.h"
@@ -359,6 +363,115 @@ namespace
 
         return task::CopyToUserSpaceFromKernelSpace(destination.reply_, tree.Blob() + destination.first_, count) ? static_cast<int>(count) : MANAGEMENT_BAD_ADDRESS;
     }
+
+    int InspectTracedFrames(const Destination &destination)
+    {
+        EntryPage<TracedFrameInformation> page(destination);
+
+        for (const string_view name : NetworkInterfaceNames())
+        {
+            uint32_t index = 0;
+            NetworkValue<TraceText> frame = GetTracedFrame(name, index);
+
+            while (frame)
+            {
+                const bool more = page.Add([&](TracedFrameInformation &entry)
+                {
+                    SetText(entry.interface_, name);
+                    SetText(entry.text_, *frame);
+                });
+
+                if (!more)
+                {
+                    return page.Send();
+                }
+
+                frame = GetTracedFrame(name, ++index);
+            }
+
+            if (frame.result_code() != NetworkResult::NOT_FOUND)
+            {
+                return MANAGEMENT_NOT_RUNNING;
+            }
+        }
+
+        return page.Send();
+    }
+
+    int InspectWiFi(const Destination &destination)
+    {
+        EntryPage<WiFiInformation> page(destination);
+
+        if (WiFiPresent())
+        {
+            page.Add([](WiFiInformation &entry)
+            {
+                const WiFiLoadStatus load = GetWiFiLoadStatus();
+                const WiFiLinkStatus link = GetWiFiLinkStatus();
+
+                SetText(entry.pins_, string_view(WiFiPinout()));
+                entry.served_ = WiFiServed() ? 1 : 0;
+                entry.busy_ = WiFiRequestRunning() ? 1 : 0;
+                entry.load_state_ = static_cast<uint32_t>(load.state);
+                entry.loads_ = load.loads;
+                entry.load_ms_ = static_cast<uint32_t>(load.load_ms);
+                entry.clm_loaded_ = load.clm_loaded ? 1 : 0;
+                entry.load_error_ = load.error;
+                entry.load_detail_ = load.detail;
+                SetText(entry.load_file_, string_view(load.file));
+                SetText(entry.load_problem_, string_view(load.problem));
+
+                entry.preferred_band_ = link.preferred_band;
+                entry.wanted_ = link.wanted ? 1 : 0;
+                entry.wanted_band_ = link.band;
+                entry.failures_ = link.failures;
+                entry.retry_in_ms_ = link.retry_in_ms;
+                SetText(entry.wanted_ssid_, string_view(link.ssid));
+            });
+        }
+
+        return page.Send();
+    }
+
+    int InspectWiFiDriver(const Destination &destination)
+    {
+        const minstd::optional<WiFiStatusReply> status = AskWiFiStatus();
+
+        if (!status)
+        {
+            return MANAGEMENT_NOT_RUNNING;
+        }
+
+        EntryPage<WiFiStatusReply> page(destination);
+
+        page.Add([&](WiFiStatusReply &entry) { entry = *status; });
+
+        return page.Send();
+    }
+
+    int InspectWiFiResult(const Destination &destination)
+    {
+        EntryPage<WiFiResult> page(destination);
+
+        page.Add([](WiFiResult &entry) { entry = LastWiFiResult(); });
+
+        return page.Send();
+    }
+
+    int InspectWiFiNetworks(const Destination &destination)
+    {
+        EntryPage<WiFiScanEntry> page(destination);
+
+        for (const WiFiScanEntry &network : LastWiFiNetworks())
+        {
+            if (!page.Add([&](WiFiScanEntry &entry) { entry = network; }))
+            {
+                break;
+            }
+        }
+
+        return page.Send();
+    }
 } // namespace
 
 int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64_t reply, uint64_t length)
@@ -386,6 +499,21 @@ int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64
 
     case INSPECT_DEVICE_TREE:
         return InspectDeviceTree(destination);
+
+    case INSPECT_TRACED_FRAMES:
+        return InspectTracedFrames(destination);
+
+    case INSPECT_WIFI:
+        return InspectWiFi(destination);
+
+    case INSPECT_WIFI_DRIVER:
+        return InspectWiFiDriver(destination);
+
+    case INSPECT_WIFI_RESULT:
+        return InspectWiFiResult(destination);
+
+    case INSPECT_WIFI_NETWORKS:
+        return InspectWiFiNetworks(destination);
 
     default:
         return MANAGEMENT_BAD_REQUEST;
