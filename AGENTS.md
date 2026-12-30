@@ -282,6 +282,8 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   `EVENT_COMMAND_FINISHED` tells of the end, and `sc_Inspect()` gives the result.
 - **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,
   and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
+- **A big buffer that the kernel takes often is a `PageBuffer`** (`platform/page_buffer.h`), not a block of its heap: the heap never
+  merges freed blocks, and holds back over a hundred on each core before it uses one again.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
   it then calls `sc_DriverHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
 - **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.

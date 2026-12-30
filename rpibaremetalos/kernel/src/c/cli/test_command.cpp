@@ -36,6 +36,7 @@
 #include "platform/memory_manager.h"
 #include "platform/memory_model.h"
 #include "platform/mmu_manager.h"
+#include "platform/page_buffer.h"
 #include "platform/platform_info.h"
 #include "platform/platform_sw_rngs.h"
 #include "platform/rpi5/rp1_interrupts.h"
@@ -6552,14 +6553,17 @@ namespace cli::commands
                 return 1;
             }
 
-            uint8_t *long_read = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
-            uint8_t *reference = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
+            const PageBuffer long_read_pages(LONG_READ_BLOCKS * BLOCK_SIZE);
+            const PageBuffer reference_pages(LONG_READ_BLOCKS * BLOCK_SIZE);
 
-            if ((long_read == nullptr) || (reference == nullptr))
+            if (!long_read_pages.Allocated() || !reference_pages.Allocated())
             {
                 context << "  FAIL: no memory for the SD card reads\n";
                 return 1;
             }
+
+            uint8_t *long_read = long_read_pages.Data();
+            uint8_t *reference = reference_pages.Data();
 
             uint32_t failures = 0;
 
@@ -6630,9 +6634,6 @@ namespace cli::commands
                     failures++;
                 }
             }
-
-            __os_dynamic_heap_resource.deallocate(reference, LONG_READ_BLOCKS * BLOCK_SIZE, 64);
-            __os_dynamic_heap_resource.deallocate(long_read, LONG_READ_BLOCKS * BLOCK_SIZE, 64);
 
             if (failures == 0)
             {

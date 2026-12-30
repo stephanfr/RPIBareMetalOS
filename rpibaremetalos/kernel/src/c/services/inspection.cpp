@@ -5,7 +5,6 @@
 #include "services/inspection.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <fixed_string>
 #include <format>
@@ -21,12 +20,12 @@
 #include "devices/wifi_chip.h"
 #include "devices/wifi_proxy.h"
 #include "devices/wifi_requests.h"
-#include "heaps.h"
 #include "net/network.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
 #include "platform/kernel_command_line.h"
 #include "platform/memory_manager.h"
+#include "platform/page_buffer.h"
 #include "platform/platform_info.h"
 #include "processor_cores.h"
 #include "psci.h"
@@ -66,15 +65,17 @@ namespace
     template <typename Entry>
     class EntryPage
     {
-    private:
-        using entry_array = minstd::array<Entry, INSPECTION_REPLY_MAX / sizeof(Entry)>;
-
     public:
         explicit EntryPage(const Destination &destination)
             : destination_(destination),
               capacity_(minstd::min<size_t>(destination.length_, INSPECTION_REPLY_MAX) / sizeof(Entry)),
-              entries_(dynamic_new<entry_array>())
+              pages_(capacity_ * sizeof(Entry)),
+              entries_(reinterpret_cast<Entry *>(pages_.Data()))
         {
+            if (pages_.Allocated())
+            {
+                memset(pages_.Data(), 0, pages_.Length());      //  nothing else of the kernel's memory goes out
+            }
         }
 
         //  False once there is room for no more.
@@ -82,14 +83,14 @@ namespace
         template <typename Fill>
         bool Add(Fill fill)
         {
-            if (!entries_ || (count_ == capacity_))
+            if (!pages_.Allocated() || (count_ == capacity_))
             {
                 return false;
             }
 
             if (seen_++ >= destination_.first_)
             {
-                fill((*entries_)[count_++]);
+                fill(entries_[count_++]);
             }
 
             return true;
@@ -102,12 +103,12 @@ namespace
                 return MANAGEMENT_BAD_REQUEST;
             }
 
-            if (!entries_)
+            if (!pages_.Allocated())
             {
                 return MANAGEMENT_NO_MEMORY;
             }
 
-            if ((count_ != 0) && !task::CopyToUserSpaceFromKernelSpace(destination_.reply_, entries_->data(), count_ * sizeof(Entry)))
+            if ((count_ != 0) && !task::CopyToUserSpaceFromKernelSpace(destination_.reply_, entries_, count_ * sizeof(Entry)))
             {
                 return MANAGEMENT_BAD_ADDRESS;
             }
@@ -118,7 +119,8 @@ namespace
     private:
         const Destination destination_;
         const size_t capacity_;
-        minstd::unique_ptr<entry_array> entries_;     //  zeroed: nothing else of the kernel's memory goes out
+        const PageBuffer pages_;
+        Entry *const entries_;                  //  in the pages
         size_t count_ = 0;
         uint64_t seen_ = 0;
     };

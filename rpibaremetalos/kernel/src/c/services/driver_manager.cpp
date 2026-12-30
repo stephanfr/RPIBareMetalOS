@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include <atomic>
-#include <buffer>
 #include <fixed_string>
 #include <memory>
 #include <minimalstdio.h>
@@ -23,6 +22,7 @@
 #include "devices/user_device_registry.h"
 #include "devices/wifi_chip.h"
 #include "heaps.h"
+#include "platform/page_buffer.h"
 #include "services/boot_bundle.h"
 #include "services/driver_file.h"
 #include "services/driver_files.h"
@@ -246,11 +246,11 @@ namespace
     struct PassedState
     {
         explicit PassedState(uint64_t length)
-            : bytes_(__os_dynamic_heap_resource, length)
+            : bytes_(length)
         {
         }
 
-        minstd::heap_buffer<uint8_t> bytes_;
+        const PageBuffer bytes_;
         PassedStatePointer next_;
     };
 
@@ -337,7 +337,7 @@ namespace
         {
             Guard guard(lock_);
 
-            length = first_ ? first_->bytes_.buffer_size() : 0;
+            length = first_ ? first_->bytes_.Length() : 0;
 
             if ((length == 0) || (length > capacity))
             {
@@ -1481,12 +1481,12 @@ int PassDriverState(task::TaskImpl &task, uint64_t state, uint64_t length, bool 
     {
         passed = dynamic_new<PassedState>(length);
 
-        if (!passed || (passed->bytes_.buffer_size() != length))
+        if (!passed || !passed->bytes_.Allocated())
         {
             return DRIVER_NO_MEMORY;
         }
 
-        if (!task::CopyToKernelSpaceFromUserSpace(passed->bytes_.data(), state, length))
+        if (!task::CopyToKernelSpaceFromUserSpace(passed->bytes_.Data(), state, length))
         {
             return DRIVER_BAD_ADDRESS;
         }
@@ -1518,5 +1518,5 @@ int TakeDriverState(task::TaskImpl &task, uint64_t state, uint64_t capacity, uin
         return (length == 0) ? DRIVER_SUCCESS : DRIVER_STATE_TOO_LONG;
     }
 
-    return task::CopyToUserSpaceFromKernelSpace(state, passed->bytes_.data(), length) ? DRIVER_SUCCESS : DRIVER_BAD_ADDRESS;
+    return task::CopyToUserSpaceFromKernelSpace(state, passed->bytes_.Data(), length) ? DRIVER_SUCCESS : DRIVER_BAD_ADDRESS;
 }
