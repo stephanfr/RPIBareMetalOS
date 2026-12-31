@@ -639,7 +639,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # kernel loads it from on a Pi 4 or Pi 5, lists with its long names.  `hypervisor update` opens a file the way
         # the WiFi task does (BootFile), so the NVRAM, which is no hypervisor, is found and
         # rejected, and the running hypervisor stays as it was.
-        if os.path.exists(os.path.join(os.path.dirname(sdimage), 'firmware', 'brcmfmac43455-sdio.bin')):
+        if os.path.exists(os.path.join(os.path.dirname(kernel), 'firmware', 'brcmfmac43455-sdio.bin')):
             output = send_command('list directory firmware')
             check('wifi firmware', output, 'brcmfmac43455-sdio', '548728')
             output = send_command('hypervisor update /firmware/brcmfmac43455-sdio.txt')

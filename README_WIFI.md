@@ -4,7 +4,7 @@
 The Pi 4 and Pi 5's WiFi chip (CYW43455) needs firmware that is under the Cypress/Infineon licence, so it isn't in
 this repository.  Run `make wifi-firmware` in `rpibaremetalos/` once: it downloads a pinned copy into
 `rpibaremetalos/wifi-firmware/` and checks it, and every build after that puts it in `/firmware` on the boot partition
-(`image/firmware/` and `sd.img`).  Copy `image/firmware/` to the SD card's boot partition with the rest of `image/`.
+(`image/debug/firmware/`, and QEMU's `sd.img`).  It goes on the SD card with the rest of `image/debug/`.
 At the CLI, `wifi start` (or `wifi start GB`, with a country code) loads it, and `wifi scan` lists the networks in range.
 
 `wifi join <ssid> [passphrase] [band 2.4|5]` joins an open or WPA2-PSK network (quote either if it has spaces), and

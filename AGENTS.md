@@ -309,6 +309,16 @@ The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds 
 `-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
 `__asm__`.
 
+## What Goes on a Card
+
+`image/debug`, or `image/release` for a release, holds all of a card's files and nothing else: copy the whole of it.  The build
+empties it first, so it is never a mixture of two builds.
+
+- **What no card needs goes in the build directory:** `sd.img`, the ELF files, the symbols, and a release's `hypervisor.bin` for `hypervisor update`.
+- **QEMU's card is filled from the same directory,** so the tests run what a board gets.  A new file for the card needs only its copy there.
+- **`test/tools/sync_card.ps1` updates a card on Windows** when it is inserted.  It knows by name which files only the board tests need:
+  add a new one to its `TEST_FILES`, or it stays on a card that goes from debug to release.
+
 ## Release Build
 
 `make all RELEASE=1 SIGNING_KEY=/path/key.pem SIGNING_KEY_ID=2 SIGNING_KEYS=2:/path/key.pem` builds what is shipped, into
@@ -319,7 +329,6 @@ short suite on it.
   reach them, and it runs no unsigned program.
 - **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
   `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
-- **All of `image/release` goes on a card.**  What only QEMU, GDB or `hypervisor update` needs is in `build/release` (`DEBUG_DIR`).
 - **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
 
 ## Kernel Memory Permissions
@@ -355,7 +364,7 @@ Run `test fpsimd` and the QEMU regression, whose second pass enforces alignment.
 EL3 may not touch FP/SIMD:
 
 ```bash
-aarch64-none-elf-objdump -d --no-show-raw-insn image/hypervisor.elf image/supervisor.elf |
+aarch64-none-elf-objdump -d --no-show-raw-insn build/hypervisor.elf build/supervisor.elf |
   grep -E '[ ,\[{][qdsv]([0-9]|[12][0-9]|3[01])([,. ]|$)'
 ```
 

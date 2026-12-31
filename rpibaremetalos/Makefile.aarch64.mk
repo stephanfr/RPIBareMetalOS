@@ -5,7 +5,10 @@
 include ../Makefile.aarch64.mk
 
 #  RELEASE=1 leaves out the tests that run on a board, with the programs, channels and rights that only they need: code within
-#      WITH_TESTS.  It has directories of its own, build/release and image/release, so a board never gets a mixture.
+#      WITH_TESTS.  It has a build directory of its own, build/release.
+#
+#  image/debug and image/release each hold what goes on a card, all of it and nothing else.  The build empties the directory first, and
+#      fills the emulator's card (sd.img, in the build directory) from it.
 
 ifeq ($(RELEASE),1)
 RELEASE_DIR := /release
@@ -15,12 +18,7 @@ endif
 
 SRC_ROOT := kernel/src
 BUILD_ROOT := build$(RELEASE_DIR)
-IMAGE_DIR   := image$(RELEASE_DIR)
-
-#  What no board boots from: QEMU's files, those for GDB, and hypervisor.bin, which only an update needs.  All of image/release goes on
-#      a card, so a release has them in its build directory.
-
-DEBUG_DIR := $(if $(filter 1,$(RELEASE)),$(BUILD_ROOT),$(IMAGE_DIR))
+IMAGE_DIR   := image$(if $(RELEASE_DIR),$(RELEASE_DIR),/debug)
 
 QEMU                   ?= qemu-system-aarch64
 QEMU_REGRESSION_SCRIPT := test/tools/qemu_regression_test.py
@@ -122,7 +120,7 @@ CPP_SRC_DIRS := $(addprefix $(SRC_ROOT)/,$(CPP_DIRS))
 
 ELF := $(BUILD_ROOT)/kernel8.elf
 IMG := $(IMAGE_DIR)/kernel8.img
-SYM := $(DEBUG_DIR)/kernel8.sym
+SYM := $(BUILD_ROOT)/kernel8.sym
 
 ASM_SRC := $(foreach sdir,$(ASM_SRC_DIRS),$(wildcard $(sdir)/*.S))
 C_SRC   := $(foreach sdir,$(C_SRC_DIRS),$(wildcard $(sdir)/*.c))
@@ -430,7 +428,7 @@ supervisor:
 	$(MAKE) -C $(SUPERVISOR_ROOT)
 
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
-#      an incremental build leaves the copies in image/ stale.
+#      an incremental build leaves the copies of them stale.
 
 $(SUPERVISOR_ELF) $(SUPERVISOR_BIN): supervisor
 	@:
@@ -446,8 +444,8 @@ HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor_uns
 .PHONY: hypervisor
 hypervisor:
 	$(MAKE) -C $(HYPERVISOR_ROOT)
-	@mkdir -p $(DEBUG_DIR)
-	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(DEBUG_DIR)/.
+	@mkdir -p $(BUILD_ROOT)
+	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(BUILD_ROOT)/.
 
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
 #      an incremental build leaves kernel8.img and sd.img stale.
@@ -503,50 +501,47 @@ $(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_PROGRAM_FILES)
 
 UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
-SD_IMAGE := $(DEBUG_DIR)/sd.img
+SD_IMAGE := $(BUILD_ROOT)/sd.img
 SD_BOOT_PARTITION := $(SD_IMAGE)@@$(SD_BOOT_PARTITION_OFFSET)
 
-#  What the tests load from the card: hello.bin, and hypervisors to update to, one unsigned.
+#  What the tests load from the card: hello.bin, and hypervisors to update to.  The unsigned one is for QEMU's suite alone.
 
 ifneq ($(RELEASE),1)
 TEST_FILES := $(USER_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN)
 
 define COPY_TEST_FILES
 	/bin/cp $(USER_BIN) $(IMAGE_DIR)/hello.bin
+	/bin/cp $(HYPERVISOR_BIN) $(IMAGE_DIR)/hypervisor.bin
 	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) $(IMAGE_DIR)/hypervisor_v0_2.bin
-	/bin/cp $(HYPERVISOR_UNSIGNED_BIN) resources/test*.txt $(IMAGE_DIR)/.
-	mcopy -o -i $(SD_BOOT_PARTITION) $(USER_BIN) ::/hello.bin
-	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
-	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
 endef
 endif
+
+CARD_RESOURCES := $(filter-out %/README.MD,$(wildcard redistrib/*.*)) resources/config.txt resources/cmdline.txt
+
+#  A failed step takes kernel8.img away, so that the next build fills the directory again.
+
+.DELETE_ON_ERROR:
 
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 
 $(IMG): $(ELF) $(DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(TEST_FILES) \
-        $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
+        $(CARD_RESOURCES) $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
-	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
+	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(BUILD_ROOT)/kernel8.img
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
-	/bin/cp $(filter-out %/README.MD,$(wildcard redistrib/*.*)) $(IMAGE_DIR)/.
-	/bin/cp $(SUPERVISOR_ELF) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(DEBUG_DIR)/.
-	/bin/cp $(SUPERVISOR_BIN) $(IMAGE_DIR)/.
-	/bin/cp $(BOOT_BUNDLE) $(IMAGE_DIR)/.
-	/bin/cp resources/config.txt resources/cmdline.txt $(IMAGE_DIR)/.
-	/bin/cp resources/sd.img $(SD_IMAGE)
-	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_BIN) ::/hypervisor.bin
-	$(COPY_TEST_FILES)
+	/bin/cp $(SUPERVISOR_ELF) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(BUILD_ROOT)/.
+	rm -rf $(IMAGE_DIR)
 	mkdir -p $(IMAGE_DIR)/drivers $(IMAGE_DIR)/services
+	/bin/cp $(CARD_RESOURCES) $(SUPERVISOR_BIN) $(BOOT_BUNDLE) $(BUILD_ROOT)/kernel8.img $(IMAGE_DIR)/.
 	/bin/cp $(DRIVER_FILES) $(IMAGE_DIR)/drivers/.
 	/bin/cp $(SERVICE_FILES) $(IMAGE_DIR)/services/.
-	mmd -i $(SD_BOOT_PARTITION) ::/drivers ::/services
-	mcopy -o -i $(SD_BOOT_PARTITION) $(DRIVER_FILES) ::/drivers/
-	mcopy -o -i $(SD_BOOT_PARTITION) $(SERVICE_FILES) ::/services/
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
-		mkdir -p $(IMAGE_DIR)/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* $(IMAGE_DIR)/firmware/. && \
-		mmd -i $(SD_BOOT_PARTITION) ::/firmware && \
-		mcopy -o -i $(SD_BOOT_PARTITION) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
+		mkdir $(IMAGE_DIR)/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* $(IMAGE_DIR)/firmware/.; \
 	fi
+	$(COPY_TEST_FILES)
+	/bin/cp resources/sd.img $(SD_IMAGE)
+	mcopy -o -s -i $(SD_BOOT_PARTITION) $(IMAGE_DIR)/* ::/
+	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_BIN) $(filter %/hypervisor_unsigned.bin,$(TEST_FILES)) ::/
 
 $(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk | checkdirs
 	$(CC) $(CRYPTO_INCLUDES) $(INCLUDE_DIRS) $(CPP_FLAGS) $(CRYPTO_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -c $< -o $@
@@ -621,8 +616,7 @@ $(BUILD_DIRS):
 	@mkdir -p $@
 
 clean:
-	@rm -rf $(BUILD_ROOT)
-	@rm -f $(IMAGE_DIR)/*.* $(IMAGE_DIR)/drivers/*.drv $(IMAGE_DIR)/services/*.svc
+	@rm -rf $(BUILD_ROOT) $(IMAGE_DIR)
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
 	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html
@@ -661,7 +655,7 @@ endif
 qemu-regression-rpi3: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(DEBUG_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		$(QEMU_REGRESSION_ARGS) \
@@ -672,7 +666,7 @@ qemu-regression-rpi3: all $(QEMU_REGRESSION_FILES)
 qemu-regression-rpi4: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(DEBUG_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		$(QEMU_REGRESSION_ARGS) \
@@ -698,7 +692,7 @@ endif
 
 #  Machine-independent flags shared by qemu-rpi3 and qemu-rpi4.
 QEMU_COMMON_FLAGS = \
-	-kernel $(DEBUG_DIR)/supervisor.elf \
+	-kernel $(BUILD_ROOT)/supervisor.elf \
 	-device loader,file=$(IMAGE_DIR)/kernel8.img,addr=0x80000,force-raw=on \
 	-device loader,file=$(IMAGE_DIR)/boot_bundle.bin,addr=0x8000000,force-raw=on \
 	-drive file=$(SD_IMAGE),if=sd,format=raw \
@@ -726,7 +720,7 @@ SOAK_COMMON_ARGS = \
 qemu-cli-soak: all
 	python3 $(CLI_SOAK_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(DEBUG_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		--sdimage $(SD_IMAGE) \
@@ -734,7 +728,7 @@ qemu-cli-soak: all
 		$(SOAK_COMMON_ARGS)
 
 #  Soaks a board already booted to the CLI, writing its whole console output to SOAK_LOG.  Does not build or
-#      deploy: copy image/ to the SD card first.  SOAK_EXTRA_ARGS=--wait-for-boot waits for a power-on instead.
+#      deploy: copy image/debug to the SD card first.  SOAK_EXTRA_ARGS=--wait-for-boot waits for a power-on instead.
 
 hw-cli-soak:
 	python3 $(CLI_SOAK_SCRIPT) \
