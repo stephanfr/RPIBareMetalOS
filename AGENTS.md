@@ -303,6 +303,18 @@ The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds 
 `-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
 `__asm__`.
 
+## Release Build
+
+`make all RELEASE=1 SIGNING_KEY=/path/key.pem SIGNING_KEY_ID=2 SIGNING_KEYS=2:/path/key.pem` builds what is shipped, into
+`build/release` and `image/release`.  The key stays outside the repository.  `make qemu-regression` with the same variables runs a
+short suite on it.
+
+- **A release has no tests, and nothing that only they need:** no `test` command, test driver, test device, `hello.bin` or right to
+  reach them, and it runs no unsigned program.
+- **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
+  `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
+- **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
+
 ## Kernel Memory Permissions
 
 Nothing in the kernel is both writable and executable.  Code is read-only, `.rodata` is read-only and never executes, and

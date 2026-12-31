@@ -11,7 +11,7 @@ namespace
     typedef struct Command
     {
         string_view verb_;
-        string_view noun_;              //  empty: the command takes what follows the verb itself
+        string_view noun_;              //  empty: the command takes what follows the verb itself, if no row above it does
         void (*run_)(cli::CommandParser &parser, Session &session);
     } Command;
 
@@ -39,16 +39,19 @@ namespace
         {"service", "swap", SwapService},
         {"show", "devicetree", ShowDeviceTree},
         {"show", "diagnostics", ShowDiagnostics},
+#ifdef WITH_TESTS
         {"test", "filesystem", TestFilesystem},
         {"test", "net", TestNet},
         {"test", "netservice", TestNetService},
         {"test", "wifi", TestWiFi},
+        {"test", "", RunKernelTest},
+#endif
         {"usb", "", Usb},
         {"wifi", "", WiFi},
     };
 } // namespace
 
-bool RunCommand(cli::CommandParser &parser, Session &session)
+void RunCommand(cli::CommandParser &parser, Session &session)
 {
     const string_view verb(parser.CurrentToken());
     const char *token = nullptr;
@@ -64,7 +67,7 @@ bool RunCommand(cli::CommandParser &parser, Session &session)
         if (command.noun_.empty())
         {
             command.run_(parser, session);
-            return true;
+            return;
         }
 
         if (!known)
@@ -76,25 +79,15 @@ bool RunCommand(cli::CommandParser &parser, Session &session)
         if (token == nullptr)
         {
             session << "Incomplete Command\n";
-            return true;
+            return;
         }
 
         if (command.noun_ == string_view(token))
         {
             command.run_(parser, session);
-            return true;
+            return;
         }
     }
 
-    if (known && (verb == "test"))
-    {
-        return false;               //  the kernel may have it
-    }
-
-    if (known)
-    {
-        session << "Unrecognized token: " << string_view(token) << "\n";
-    }
-
-    return known;
+    session << "Unrecognized token: " << (known ? string_view(token) : verb) << "\n";
 }

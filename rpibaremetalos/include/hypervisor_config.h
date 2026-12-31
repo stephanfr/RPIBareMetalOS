@@ -120,7 +120,7 @@
 
 #define HYPERVISOR_POOL_SIZE 0x200000
 
-//  A test device EL2 emulates, at this offset into the pool's IPA range.  It is a register file of
+//  A test device EL2 emulates, but for a release, at this offset into the pool's IPA range.  It is a register file of
 //      HYPERVISOR_MMIO_TEST_SIZE bytes that echoes what is written to it; any other access to the page faults.  EL2
 //      never touches the pool memory behind it.  An access at HYPERVISOR_MMIO_TEST_DEVICE_FAULT also faults, after
 //      EL2's own access for it has faulted, which tests EL2's recovery from a faulting device.

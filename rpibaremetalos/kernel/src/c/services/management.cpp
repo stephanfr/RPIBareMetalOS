@@ -28,6 +28,7 @@
 
 namespace
 {
+#ifdef WITH_TESTS
     int StartCommand(const task::TaskImpl &task, uint64_t request, uint64_t length)
     {
         minstd::array<char, MANAGEMENT_COMMAND_MAX> text;
@@ -44,6 +45,7 @@ namespace
 
         return cli::StartKernelCommand(minstd::string_view(text.data(), length), task.ID()) ? MANAGEMENT_SUCCESS : MANAGEMENT_BUSY;
     }
+#endif
 
     //  The program's struct at 'request', or why there is none.
 
@@ -88,6 +90,7 @@ namespace
         return SwapProgram(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
     }
 
+#ifdef WITH_TESTS
     int ManageProgram(uint64_t request, uint64_t length)
     {
         ManagementProgram program;
@@ -127,6 +130,7 @@ namespace
             return MANAGEMENT_BAD_REQUEST;
         }
     }
+#endif
 
     class HypervisorUpdate : public Runnable
     {
@@ -263,12 +267,6 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
         PowerManager().Reboot();
         return MANAGEMENT_SUCCESS;
 
-    case MANAGEMENT_START_COMMAND:
-        return StartCommand(task, request, length);
-
-    case MANAGEMENT_COMMAND_RUNNING:
-        return cli::KernelCommandRunning(task.ID()) ? 1 : 0;
-
     case MANAGEMENT_SWAP_PROGRAM:
         return Swap(request, length);
 
@@ -284,8 +282,16 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
     case MANAGEMENT_WIFI:
         return ManageWiFi(task, request, length);
 
+#ifdef WITH_TESTS
+    case MANAGEMENT_START_COMMAND:
+        return StartCommand(task, request, length);
+
+    case MANAGEMENT_COMMAND_RUNNING:
+        return cli::KernelCommandRunning(task.ID()) ? 1 : 0;
+
     case MANAGEMENT_PROGRAM:
         return ManageProgram(request, length);
+#endif
 
     default:
         return MANAGEMENT_BAD_REQUEST;

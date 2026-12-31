@@ -17,8 +17,9 @@
 include ../../Makefile.aarch64.mk
 
 SRC_ROOT   := src
-BUILD_ROOT := build
-IMAGE_DIR  := image
+RELEASE_DIR := $(if $(filter 1,$(RELEASE)),/release)
+BUILD_ROOT := build$(RELEASE_DIR)
+IMAGE_DIR  := image$(RELEASE_DIR)
 
 ASM_SRC := $(wildcard $(SRC_ROOT)/asm/*.S)
 C_SRC   := $(wildcard $(SRC_ROOT)/c/*.c)
@@ -42,8 +43,12 @@ HYP_EXTRA_FLAGS ?=
 #  STAGE2_AUDIT, which lets blocked device pages through, for bringing up a board.  Never in a build to ship.
 HYP_ALLOW_STAGE2_AUDIT ?= 0
 
+ifeq ($(RELEASE)$(HYP_ALLOW_STAGE2_AUDIT),11)
+$(error RELEASE=1 refuses HYP_ALLOW_STAGE2_AUDIT=1)
+endif
+
 #  Separate from HYP_EXTRA_FLAGS, which a command-line assignment replaces whole.
-HYP_DEFINES := $(HYP_EXTRA_FLAGS)
+HYP_DEFINES := $(HYP_EXTRA_FLAGS) $(if $(RELEASE_DIR),,-DWITH_TESTS)
 
 ifeq ($(HYP_ALLOW_STAGE2_AUDIT),1)
     HYP_DEFINES += -DHYP_ALLOW_STAGE2_AUDIT
@@ -79,7 +84,7 @@ HYPERVISOR_LD_FLAGS := -nostdlib --no-warn-rwx-segments
 
 .PHONY: all clean echo check_self_contained FORCE
 
-all: $(BIN) $(UPDATE_TEST_IMAGES) check_self_contained
+all: $(BIN) $(if $(RELEASE_DIR),,$(UPDATE_TEST_IMAGES)) check_self_contained
 
 $(BUILD_DIRS):
 	@mkdir -p $@

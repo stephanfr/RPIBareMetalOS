@@ -22,9 +22,11 @@ namespace
     //  Every page here must also be on the board's stage-2 allow-list (hypervisor_memory.c).
 
     constexpr BoardDevice DEVICES[] = {
+#ifdef WITH_TESTS
         {RPIBoardType::RPI3, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0x3F003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
         {RPIBoardType::RPI4, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0xFE003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
         {RPIBoardType::RPI5, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0x107C003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
+#endif
 
         {RPIBoardType::RPI3, {UserDeviceId::HW_RNG, DEVICE_NAME_BCM2835_RNG, 0x3F104000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI4, {UserDeviceId::HW_RNG, DEVICE_NAME_IPROC_RNG200, 0xFE104000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},

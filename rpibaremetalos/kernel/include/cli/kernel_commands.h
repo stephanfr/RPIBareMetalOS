@@ -4,7 +4,7 @@
 
 #pragma once
 
-//  The commands that run in the kernel: the command line, a program (userland/services/cli), passes on those it doesn't have.  They run
+//  The tests that run in the kernel: the command line, a program (userland/services/cli), passes on those it doesn't have.  They run
 //      one at a time on a task of their own, so one goes on if the command line is restarted meanwhile, as `test cli` does.
 
 #include <string_view>

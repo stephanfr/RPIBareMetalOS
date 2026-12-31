@@ -9,7 +9,8 @@
 #
 #  A build trusts SIGNING_KEYS, public keys as 'id:file' each, and signs its images with SIGNING_KEY under
 #      SIGNING_KEY_ID.  Both default to the committed test key, for which anyone can sign: the hypervisor's banner says so.
-#      A release sets all three, with absolute paths, and RELEASE=1, which refuses the test key.
+#      A release sets all three, with absolute paths, and RELEASE=1, which refuses the test key and leaves out the tests.  Only
+#      a release signs with another key, or the boards that trust it would run a build with the tests.
 #
 
 CRYPTO_SRC := $(wildcard $(CRYPTO_ROOT)/src/*.cpp)
@@ -35,10 +36,12 @@ SIGNING_KEYS ?= 1:$(TEST_SIGNING_KEY)
 SIGNING_KEY ?= $(TEST_SIGNING_KEY)
 SIGNING_KEY_ID ?= 1
 
-ifeq ($(RELEASE),1)
 ifeq ($(abspath $(SIGNING_KEY)),$(abspath $(TEST_SIGNING_KEY)))
+ifeq ($(RELEASE),1)
 $(error RELEASE=1 needs SIGNING_KEY, SIGNING_KEY_ID and SIGNING_KEYS set to a release key)
 endif
+else ifneq ($(RELEASE),1)
+$(error only a build with RELEASE=1 may be signed with a key other than the test key)
 endif
 
 MAKE_SIGNING_KEYS_HEADER = python3 $(SIGNING_TOOL) keys --test-key $(TEST_SIGNING_KEY) $(if $(filter 1,$(RELEASE)),--release) $(SIGNING_KEYS)

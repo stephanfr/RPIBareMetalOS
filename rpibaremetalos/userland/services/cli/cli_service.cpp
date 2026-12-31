@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  The command line.  It has the console's input, runs the commands it knows and passes the others to the kernel (management.h).
+//  The command line.  It has the console's input and runs the commands (commands.h).
 
 #include <stdint.h>
 
@@ -29,8 +29,6 @@ namespace
 
     constexpr uint64_t LAST_WORDS_US = 50000;
 
-    static_assert(MAX_CLI_COMMAND_LENGTH <= MANAGEMENT_COMMAND_MAX, "any line can be passed on");
-
     [[noreturn]] void Fail(const char *what)
     {
         sc_Write("command line: ");
@@ -48,9 +46,10 @@ namespace
     public:
         [[noreturn]] void Run()
         {
-            //  One that the last command line started may be running still.
+#ifdef WITH_TESTS
+            AwaitKernelTest();
+#endif
 
-            AwaitKernelCommand();
             sc_Write("Command Line Interface\n");
 
             for (;;)
@@ -144,9 +143,9 @@ namespace
             {
                 Stop("\nRebooting\n", MANAGEMENT_REBOOT);
             }
-            else if (!RunCommand(parser_, session_))
+            else
             {
-                PassOn();
+                RunCommand(parser_, session_);
             }
         }
 
@@ -155,39 +154,6 @@ namespace
             sc_Write(message);
             sc_Sleep(LAST_WORDS_US);
             sc_Manage(operation, nullptr, 0);
-        }
-
-        void PassOn()
-        {
-            const minstd::string &line = editor_.Line();
-
-            if (sc_Manage(MANAGEMENT_START_COMMAND, line.data(), line.length()) != MANAGEMENT_SUCCESS)
-            {
-                sc_Write("The kernel did not take the command\n");
-                return;
-            }
-
-            AwaitKernelCommand();
-        }
-
-        void AwaitKernelCommand()
-        {
-            for (;;)
-            {
-                const int running = sc_Manage(MANAGEMENT_COMMAND_RUNNING, nullptr, 0);
-
-                if (running == 0)
-                {
-                    return;
-                }
-
-                if (running < 0)
-                {
-                    Fail("it may not manage the system");
-                }
-
-                AwaitEvent(CHANNEL_WAIT_FOREVER);
-            }
         }
     };
 } // namespace

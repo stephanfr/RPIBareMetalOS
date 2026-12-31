@@ -44,11 +44,13 @@ namespace task
 
 typedef enum class ProgramId : uint32_t
 {
-    TEST_ECHO = 0,          //  hello.bin case 19; for testing, so not started at boot
+#ifdef WITH_TESTS
+    TEST_ECHO,              //  hello.bin case 19; not started at boot
+    TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
+#endif
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
     SD_CARD,                //  the SD card; always started at boot, and the filesystem service waits for it
-    TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
     FILESYSTEM,             //  the SD card's files; always started at boot, and the kernel reads files through it
@@ -115,7 +117,9 @@ typedef enum class SwapState : uint32_t
 
 bool SwapProgram(ProgramId id, SwapState state = SwapState::PASS_ON);
 
-//  For testing: hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
+#ifdef WITH_TESTS
+
+//  hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
 
 void SetTestEchoFlags(unsigned long flags);
 
@@ -131,6 +135,8 @@ typedef enum class TestEchoFile : uint32_t
 } TestEchoFile;
 
 void SetTestEchoFile(TestEchoFile file);
+
+#endif
 
 ProgramStatus GetProgramStatus(ProgramId id);
 

@@ -270,10 +270,12 @@ extern "C" void kernel_main()
 
     printf("Starting the command line\n");
 
+#ifdef WITH_TESTS
     if (!cli::StartKernelCommands())
     {
-        printf("Failed to start the kernel's commands\n");
+        printf("Failed to start the kernel's tests\n");
     }
+#endif
 
     StartProgram(ProgramId::CLI);
 

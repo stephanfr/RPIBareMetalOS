@@ -4,9 +4,18 @@
 
 include ../Makefile.aarch64.mk
 
+#  RELEASE=1 leaves out the tests that run on a board, with the programs, channels and rights that only they need: code within
+#      WITH_TESTS.  It has directories of its own, build/release and image/release, so a board never gets a mixture.
+
+ifeq ($(RELEASE),1)
+RELEASE_DIR := /release
+else
+TEST_DEFINES := -DWITH_TESTS
+endif
+
 SRC_ROOT := kernel/src
-BUILD_ROOT := build
-IMAGE_DIR   := image
+BUILD_ROOT := build$(RELEASE_DIR)
+IMAGE_DIR   := image$(RELEASE_DIR)
 
 QEMU                   ?= qemu-system-aarch64
 QEMU_REGRESSION_SCRIPT := test/tools/qemu_regression_test.py
@@ -114,6 +123,13 @@ ASM_SRC := $(foreach sdir,$(ASM_SRC_DIRS),$(wildcard $(sdir)/*.S))
 C_SRC   := $(foreach sdir,$(C_SRC_DIRS),$(wildcard $(sdir)/*.c))
 CPP_SRC := $(foreach sdir,$(CPP_SRC_DIRS),$(wildcard $(sdir)/*.cpp))
 
+#  The kernel's part of the command line is its tests, and the embedded images are for one of them.
+
+ifeq ($(RELEASE),1)
+ASM_SRC := $(filter-out %/embedded_images.S,$(ASM_SRC))
+CPP_SRC := $(filter-out $(SRC_ROOT)/c/cli/% %/embedded_images.cpp,$(CPP_SRC))
+endif
+
 OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsubst $(SRC_ROOT)/c/%.c,$(BUILD_ROOT)/c/%.o,$(C_SRC)) $(patsubst $(SRC_ROOT)/c/%.cpp,$(BUILD_ROOT)/c/%.o,$(CPP_SRC))
 
 #  Auto-generated header dependency files (one .d per .o). -MMD emits them during
@@ -128,6 +144,9 @@ CRYPTO_OBJ := $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(BUILD_ROOT)/crypto/%.o,$(CRY
 OBJ += $(CRYPTO_OBJ)
 
 DEPS := $(OBJ:.o=.d)
+
+C_FLAGS += $(TEST_DEFINES)
+CPP_FLAGS += $(TEST_DEFINES)
 
 #  minimalcrypto first: minimaltcpip has a chacha20.h of its own.
 
@@ -233,7 +252,12 @@ DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/l
 #      partition, where `driver swap` and `service swap` find the bundle's too.
 
 BUNDLE_DRIVERS := console sd_card
-CARD_DRIVERS := hw_rng test_nic wifi usb test_echo_failing
+CARD_DRIVERS := hw_rng wifi usb
+
+ifneq ($(RELEASE),1)
+CARD_DRIVERS += test_nic test_echo test_echo_altered test_echo_failing
+endif
+
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
 
 BUNDLE_SERVICES := filesystem cli
@@ -242,7 +266,7 @@ USER_SERVICES := $(BUNDLE_SERVICES) $(CARD_SERVICES)
 
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
-                 -fno-tree-loop-distribute-patterns
+                 -fno-tree-loop-distribute-patterns $(TEST_DEFINES)
 
 USER_C_FLAGS  := -std=c17
 
@@ -312,8 +336,12 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 #
 #      $(eval $(call SERVICE,name,the sources it takes from elsewhere,flags,libraries in link order))
 
+ifeq ($(RELEASE),1)
+SERVICE_TESTS := $(wildcard $(SERVICES_DIR)/*/test_*.cpp)
+endif
+
 define SERVICE
-$(1)_SRC := $$(wildcard $$(SERVICES_DIR)/$(1)/*.cpp) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
+$(1)_SRC := $$(filter-out $$(SERVICE_TESTS),$$(wildcard $$(SERVICES_DIR)/$(1)/*.cpp)) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
 $(1)_OBJ := $$(addprefix $$(USER_BUILD)/$(1)_objects/,$$(notdir $$($(1)_SRC:.cpp=.o)))
 
 vpath %.cpp $$(sort $$(dir $$($(1)_SRC)))
@@ -350,13 +378,13 @@ $(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
 #  The file of a driver or service is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
 #      version that is signed, at offset 0x84 of the file.
 
-DRIVER_FILES := $(foreach driver,test_echo $(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
+DRIVER_FILES := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
 SERVICE_FILES := $(foreach service,$(USER_SERVICES),$(USER_BUILD)/$(service).svc)
 
 #  From the image and the record, the first two prerequisites
 
 define MAKE_PROGRAM_FILE
-	$(CC) -ffreestanding $(USER_C_FLAGS) -Wall -Iinclude/uapi -c $(word 2,$^) -o $(USER_BUILD)/$*_record.o
+	$(CC) -ffreestanding $(USER_C_FLAGS) $(TEST_DEFINES) -Wall -Iinclude/uapi -c $(word 2,$^) -o $(USER_BUILD)/$*_record.o
 	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
 	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $@.unsigned
 	$(SIGN_IMAGE) --type program --image-version-at 0x84 --header-offset 0 $@.unsigned $@
@@ -375,10 +403,9 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
 	! cmp -s $< $@
 
-user: checkdirs $(USER_BIN) $(DRIVER_FILES) $(SERVICE_FILES)
+user: checkdirs $(DRIVER_FILES) $(SERVICE_FILES)
 
 BUNDLE_PROGRAM_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv) $(foreach service,$(BUNDLE_SERVICES),$(USER_BUILD)/$(service).svc)
-CARD_DRIVER_FILES := $(foreach driver,$(USER_DRIVERS) test_echo test_echo_altered,$(USER_BUILD)/$(driver).drv)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
 
 #  .incbin isn't in the assembler's dependency output, so the object names its images here.
@@ -386,8 +413,8 @@ HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/updat
 $(BUILD_ROOT)/asm/embedded_images.o: $(HYPERVISOR_TEST_IMAGES)
 
 SUPERVISOR_ROOT    := supervisor
-SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image/supervisor.elf
-SUPERVISOR_BIN     := $(SUPERVISOR_ROOT)/image/supervisor.bin
+SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image$(RELEASE_DIR)/supervisor.elf
+SUPERVISOR_BIN     := $(SUPERVISOR_ROOT)/image$(RELEASE_DIR)/supervisor.bin
 
 #  Built once here, so that these builds only find it up to date.
 
@@ -407,9 +434,9 @@ $(SUPERVISOR_ELF) $(SUPERVISOR_BIN): supervisor
 #      kernel rebuild: 'make hypervisor' rebuilds only it.  The kernel refuses to boot without a compatible one.
 
 HYPERVISOR_ROOT := hypervisor
-HYPERVISOR_ELF  := $(HYPERVISOR_ROOT)/image/hypervisor.elf
-HYPERVISOR_BIN  := $(HYPERVISOR_ROOT)/image/hypervisor.bin
-HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image/hypervisor_unsigned.bin
+HYPERVISOR_ELF  := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor.elf
+HYPERVISOR_BIN  := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor.bin
+HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor_unsigned.bin
 
 .PHONY: hypervisor
 hypervisor:
@@ -471,38 +498,51 @@ $(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_PROGRAM_FILES)
 
 UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
+SD_IMAGE := $(IMAGE_DIR)/sd.img
+SD_BOOT_PARTITION := $(SD_IMAGE)@@$(SD_BOOT_PARTITION_OFFSET)
+
+#  What the tests load from the card: hello.bin, and hypervisors to update to, one unsigned.
+
+ifneq ($(RELEASE),1)
+TEST_FILES := $(USER_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN)
+
+define COPY_TEST_FILES
+	/bin/cp $(USER_BIN) $(IMAGE_DIR)/hello.bin
+	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) $(IMAGE_DIR)/hypervisor_v0_2.bin
+	/bin/cp $(HYPERVISOR_UNSIGNED_BIN) resources/test*.txt $(IMAGE_DIR)/.
+	mcopy -o -i $(SD_BOOT_PARTITION) $(USER_BIN) ::/hello.bin
+	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
+	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
+endef
+endif
+
 $(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
 
-$(IMG): $(ELF) $(USER_BIN) $(CARD_DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN) \
+$(IMG): $(ELF) $(DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(TEST_FILES) \
         $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
 	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
-	/bin/cp redistrib/*.* image/.
-	/bin/cp $(SUPERVISOR_ELF) image/.
-	/bin/cp $(SUPERVISOR_BIN) image/.
-	/bin/cp $(HYPERVISOR_ELF) image/.
-	/bin/cp $(HYPERVISOR_BIN) image/.
-	/bin/cp $(BOOT_BUNDLE) image/.
-	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) image/hypervisor_v0_2.bin
-	/bin/cp $(HYPERVISOR_UNSIGNED_BIN) image/.
-	/bin/cp resources/*.txt image/.
-	/bin/cp $(USER_BIN) image/hello.bin
-	/bin/cp resources/sd.img image/.
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(USER_BIN) ::/hello.bin
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UNSIGNED_BIN) ::/hypervisor_unsigned.bin
-	mkdir -p image/drivers image/services
-	/bin/cp $(CARD_DRIVER_FILES) image/drivers/.
-	/bin/cp $(SERVICE_FILES) image/services/.
-	mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/drivers ::/services
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(CARD_DRIVER_FILES) ::/drivers/
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(SERVICE_FILES) ::/services/
+	/bin/cp redistrib/*.* $(IMAGE_DIR)/.
+	/bin/cp $(SUPERVISOR_ELF) $(IMAGE_DIR)/.
+	/bin/cp $(SUPERVISOR_BIN) $(IMAGE_DIR)/.
+	/bin/cp $(HYPERVISOR_ELF) $(IMAGE_DIR)/.
+	/bin/cp $(HYPERVISOR_BIN) $(IMAGE_DIR)/.
+	/bin/cp $(BOOT_BUNDLE) $(IMAGE_DIR)/.
+	/bin/cp resources/config.txt resources/cmdline.txt $(IMAGE_DIR)/.
+	/bin/cp resources/sd.img $(SD_IMAGE)
+	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_BIN) ::/hypervisor.bin
+	$(COPY_TEST_FILES)
+	mkdir -p $(IMAGE_DIR)/drivers $(IMAGE_DIR)/services
+	/bin/cp $(DRIVER_FILES) $(IMAGE_DIR)/drivers/.
+	/bin/cp $(SERVICE_FILES) $(IMAGE_DIR)/services/.
+	mmd -i $(SD_BOOT_PARTITION) ::/drivers ::/services
+	mcopy -o -i $(SD_BOOT_PARTITION) $(DRIVER_FILES) ::/drivers/
+	mcopy -o -i $(SD_BOOT_PARTITION) $(SERVICE_FILES) ::/services/
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
-		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
-		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
-		mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
+		mkdir -p $(IMAGE_DIR)/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* $(IMAGE_DIR)/firmware/. && \
+		mmd -i $(SD_BOOT_PARTITION) ::/firmware && \
+		mcopy -o -i $(SD_BOOT_PARTITION) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
 	fi
 
 $(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk | checkdirs
@@ -579,7 +619,7 @@ $(BUILD_DIRS):
 
 clean:
 	@rm -rf $(BUILD_ROOT)
-	@rm -f image/*.* image/drivers/*.drv image/services/*.svc
+	@rm -f $(IMAGE_DIR)/*.* $(IMAGE_DIR)/drivers/*.drv $(IMAGE_DIR)/services/*.svc
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
 	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html
@@ -605,25 +645,34 @@ echo:
 #  its 1GB, leaving one unbroken span, while RPi4's straddle the low-middle
 #  and the top, splitting usable RAM. Only the RPi4 layout exercises the
 #  fragmentation path.
+#
+#  A release has a short suite of its own: that it boots, its commands work and the tests are gone.
 
-qemu-regression-rpi3: all $(BOOT_BUNDLE_AUDIT_TEST)
+ifeq ($(RELEASE),1)
+QEMU_REGRESSION_ARGS := --release
+else
+QEMU_REGRESSION_ARGS := --bundle-audit $(BOOT_BUNDLE_AUDIT_TEST)
+QEMU_REGRESSION_FILES := $(BOOT_BUNDLE_AUDIT_TEST)
+endif
+
+qemu-regression-rpi3: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
-		--bundle-audit $(BOOT_BUNDLE_AUDIT_TEST) \
+		$(QEMU_REGRESSION_ARGS) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI3_MACHINE) \
 		--dtb $(QEMU_RPI3_DTB)
 
-qemu-regression-rpi4: all $(BOOT_BUNDLE_AUDIT_TEST)
+qemu-regression-rpi4: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
 		--armstub $(IMAGE_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
-		--bundle-audit $(BOOT_BUNDLE_AUDIT_TEST) \
+		$(QEMU_REGRESSION_ARGS) \
 		--sdimage $(IMAGE_DIR)/sd.img \
 		--machine $(QEMU_RPI4_MACHINE) \
 		--memory $(QEMU_RPI4_MEMORY) \

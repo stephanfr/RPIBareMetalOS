@@ -196,6 +196,10 @@ uint32_t HypervisorMediatedDeviceAt(uint32_t board, uint64_t pool_base, uint32_t
 {
     const BoardMemory *memory = MemoryOf(board);
 
+#ifndef WITH_TESTS
+    index++;                            //  the first is the test device
+#endif
+
     if ((memory == 0) || (index > memory->mediated_count))
     {
         return 0;

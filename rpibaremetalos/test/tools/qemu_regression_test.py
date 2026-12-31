@@ -12,6 +12,8 @@
 # high speed, then strict_align=1 with the allow-list in audit mode, the SD
 # card at default speed (sd_speed=default) and the console at 115200 -- so regressions in either are caught.  On raspi3b pass 1 attaches
 # a USB stick to the root port and pass 2 puts it behind a hub.
+# --release runs a short suite instead, once, on a RELEASE=1 build: that it boots, that its commands work,
+# and that the tests and their programs are gone.
 # The kernel has a single memory model, so the command line does not name
 # one. Board selection in the OS is runtime (MIDR_EL1
 # PARTNUM), so the same kernel8.img and sd.img serve every machine.
@@ -381,7 +383,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('service swap', output, "'wifi' is a driver: use `driver swap wifi`")
         listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
 
-        if listed == {'drivers': ['test-echo', 'hw-rng', 'console', 'sd-card', 'test-nic', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
+        if listed == {'drivers': ['test-echo', 'test-nic', 'hw-rng', 'console', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
             print('\nPASS [list drivers, list services]')
         else:
             print(f'\nFAIL [list drivers, list services]: {listed}')
@@ -1107,6 +1109,84 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
     return 0 if failures == 0 else 1
 
 
+def run_release(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str, dtb: str) -> int:
+    """A release boots, runs its commands, and has neither the tests nor what only they use."""
+    child = pexpect.spawn(
+        f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+        f' -device loader,file={kernel},addr=0x80000,force-raw=on'
+        f' -device loader,file={bundle},addr={BUNDLE_ADDRESS:#x},force-raw=on'
+        f' -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on'
+        f' -drive file={sdimage},if=sd,format=raw -snapshot'
+        f' -serial stdio -display none -no-reboot'
+        f' -append "console=ttys0,57600 host=qemu stage2=audit devicetree={DTB_ADDRESS:#x}"',
+        encoding='utf-8', timeout=TIMEOUT)
+    child.logfile = sys.stdout
+
+    failures = 0
+
+    def check(label: str, output: str, expected: tuple = (), absent: tuple = ()) -> None:
+        nonlocal failures
+        problems = [f'"{text}" not found' for text in expected if text not in output] + [f'"{text}" found' for text in absent if text in output]
+        failures += len(problems)
+        print(f'\nFAIL [{label}]: {"; ".join(problems)}' if problems else f'\nPASS [{label}]')
+
+    def send_command(command: str) -> str:
+        child.sendline(command)
+        child.expect(PROMPT)
+        return child.before
+
+    try:
+        child.expect('Starting the command line')
+        check('boot', child.before, ('Signatures checked at EL3', 'Stage-2 protection enabled', 'Stage-2 audit mode refused'), ('TEST KEY',))
+        child.expect(PROMPT)
+
+        # Every test is unknown: one the program had, one the kernel had, and none
+        for command in ('test filesystem', 'test memory', 'test'):
+            check(command, send_command(command), ('Unrecognized token: test',))
+
+        check('list tasks', send_command('list tasks'), ('Kernel Main Task', '\ncli '), ('Kernel CLI',))
+
+        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+        wanted = {'drivers': ['hw-rng', 'console', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}
+        check(f'list drivers, list services: {listed}', '', () if listed == wanted else (str(wanted),))
+
+        check('list directory', send_command('list directory'), ('KERNEL8.IMG',), ('HELLO.BIN',))
+        check('list directory drivers', send_command('list directory drivers'), ('SD_CARD.DRV',), ('TEST',))
+        check('create file', send_command('create file release.txt'))
+        check('list directory', send_command('list directory'), ('release.txt',))
+        check('delete file', send_command('delete file release.txt'))
+        check('list directory', send_command('list directory'), (), ('release.txt',))
+
+        check('driver swap test-nic', send_command('driver swap test-nic'), ("There is no driver 'test-nic'",))
+        check('driver swap sd-card', send_command('driver swap sd-card'), ("Driver 'sd-card' swapped",))
+
+        for service in ('filesystem', 'network'):
+            check(f'service swap {service}', send_command(f'service swap {service}'), (f"Service '{service}' swapped",))
+
+        check('service swap cli', send_command('service swap cli'), ('A new command line takes over', 'Command Line Interface'))
+
+        # QEMU's machines have no WiFi chip, so a release has no interface on them
+        check('net', send_command('net'), (), ('tnic0',))
+        check('net up', send_command('net up tnic0 10.0.2.15/24'), (), ('10.0.2.15/24 on',))
+        check('ping', send_command('ping 10.0.2.2 1'), ('10.0.2.2: 1 sent, 0 received',))
+
+        check('show diagnostics', send_command('show diagnostics'), ('Board Info:',))
+        check('list statistics', send_command('list statistics'), ('programs.starts',))
+        check('hypervisor update', send_command('hypervisor update /hypervisor.bin'), ('HYP: live update', f'(ABI {ABI})'))
+        check('list directory after the update', send_command('list directory services'), ('CLI.SVC',))
+
+        child.sendline('halt')
+        child.expect('Halting')
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        print(f'\nFAIL [release]: {type(error).__name__}')
+        failures += 1
+    finally:
+        child.terminate(force=True)
+
+    print(f'\n{"PASSED" if failures == 0 else "FAILED"} — {failures} failure(s)')
+    return 0 if failures == 0 else 1
+
+
 def core_addresses(monitor: str) -> list:
     """Where each core is, asked of QEMU's monitor on a Unix socket."""
     import socket
@@ -1257,7 +1337,8 @@ def main() -> int:
     parser.add_argument('--armstub', required=True, help='Path to armstub_minimal.elf')
     parser.add_argument('--kernel',  required=True, help='Path to kernel8.img')
     parser.add_argument('--bundle', required=True, help='Path to boot_bundle.bin')
-    parser.add_argument('--bundle-audit', required=True,
+    parser.add_argument('--release', action='store_true', help='The images are a RELEASE=1 build')
+    parser.add_argument('--bundle-audit', default='',
                         help='Path to a boot_bundle.bin whose hypervisor is built with HYP_ALLOW_STAGE2_AUDIT=1, for pass 2')
     parser.add_argument('--sdimage', required=True, help='Path to sd.img')
     parser.add_argument('--machine', default='raspi3b',
@@ -1268,6 +1349,9 @@ def main() -> int:
                         help='Device tree loaded for pass 1; pass 2 always runs without one')
     args = parser.parse_args()
 
+    if not args.release and not args.bundle_audit:
+        parser.error('--bundle-audit is needed without --release')
+
     print(f'=== {args.machine}: images the supervisor must refuse ===')
     if boot_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.machine, args.memory) != 0:
         return 1
@@ -1275,6 +1359,10 @@ def main() -> int:
     print(f'\n=== {args.machine}: drivers the kernel must stop without ===')
     if bundle_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory) != 0:
         return 1
+
+    if args.release:
+        print(f'\n=== {args.machine}: release ===')
+        return run_release(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory, args.dtb)
 
     print(f'\n=== {args.machine} Pass 1: default alignment ===')
     result = run(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage,

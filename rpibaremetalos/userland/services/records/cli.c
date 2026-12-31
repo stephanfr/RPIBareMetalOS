@@ -12,9 +12,13 @@
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
     .kind_ = PROGRAM_KIND_SERVICE,
-    .version_ = 6,
+    .version_ = 7,
     .name_ = "cli",
+#ifdef WITH_TESTS
     .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK, CHANNEL_NAME_USB, CHANNEL_NAME_TEST_NIC},
+#else
+    .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK, CHANNEL_NAME_USB},
+#endif
     .max_heap_ = 0x400000,
     .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT,
 };

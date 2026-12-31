@@ -63,7 +63,7 @@ INCLUDE_DIRS := -I../deps/minimalcrypto/include -Iuserland/library -Ikernel/conf
 LDFLAGS += -L../deps/minimalcrypto/lib/$(NATIVE_BUILD_DIR) -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
 LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 
-CDEFINES += -D__NO_LOGGING__
+CDEFINES += -D__NO_LOGGING__ -DWITH_TESTS
 
 #
 #	Test target follows
@@ -98,7 +98,7 @@ $(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB) $(MINIMALCRYPTO_NATI
 
 define make-c-goal
 $1: $2
-	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(TEST_C_FLAGS) $(TEST_OPTIMIZATION_FLAGS) -c $$< -o $$@
+	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(TEST_C_FLAGS) $(TEST_OPTIMIZATION_FLAGS) $(CDEFINES) -c $$< -o $$@
 endef
 
 define make-cpp-goal
@@ -171,7 +171,7 @@ $(COVERAGE_EXE) : $(COVERAGE_TEST_OBJ) $(COVERAGE_OBJ) $(MINIMALTCPIP_NATIVE_LIB
 
 define make-coverage-c-goal
 $1: $2
-	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(COVERAGE_OPTIMIZATION_FLAGS) $(COVERAGE_C_FLAGS) -c $$< -o $$@
+	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(COVERAGE_OPTIMIZATION_FLAGS) $(CDEFINES) $(COVERAGE_C_FLAGS) -c $$< -o $$@
 endef
 
 define make-coverage-cpp-goal

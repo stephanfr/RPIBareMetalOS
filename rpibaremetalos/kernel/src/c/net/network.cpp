@@ -44,14 +44,24 @@ namespace
         Settings settings_;
     };
 
-    //  In the order of the service's NETWORK_ARGUMENT_* bits.
+    //  In the order of the service's NETWORK_ARGUMENT_* bits, and WiFi last, as not every board has it.
+
+#ifdef WITH_TESTS
+    constexpr uint32_t WIFI_INTERFACE_NUMBER = 2;
+#else
+    constexpr uint32_t WIFI_INTERFACE_NUMBER = 1;
+#endif
 
     Interface interfaces[] = {
+#ifdef WITH_TESTS
         {.name_ = TEST_NIC_INTERFACE_NAME, .number_ = 1, .settings_ = {}},
-        {.name_ = WIFI_INTERFACE_NAME, .number_ = 2, .settings_ = {}},
+#endif
+        {.name_ = WIFI_INTERFACE_NAME, .number_ = WIFI_INTERFACE_NUMBER, .settings_ = {}},
     };
 
-    uint32_t interface_count = 1;
+    static_assert(sizeof(interfaces) / sizeof(interfaces[0]) == WIFI_INTERFACE_NUMBER);
+
+    uint32_t interface_count = WIFI_INTERFACE_NUMBER - 1;
 
     //  Held across the calls that configure, so that a new service is told of one thing at a time.
 
@@ -173,7 +183,7 @@ namespace
 
 void InitializeNetwork()
 {
-    interface_count = WiFiPresent() ? 2 : 1;
+    interface_count = WiFiPresent() ? WIFI_INTERFACE_NUMBER : WIFI_INTERFACE_NUMBER - 1;
 }
 
 bool StartNetworkTask()

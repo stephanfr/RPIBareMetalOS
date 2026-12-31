@@ -17,6 +17,8 @@ minstd::optional<ProgramInformation> InspectProgram(minstd::string_view name);
 
 bool RequestSwap(minstd::string_view name, bool drop_state = false);
 
+#ifdef WITH_TESTS
+
 //  False if there is no such driver or service.
 
 bool StartProgram(minstd::string_view name);
@@ -25,3 +27,5 @@ bool StopProgram(minstd::string_view name);
 //  Kills it, after which it starts again.
 
 bool RestartProgram(minstd::string_view name);
+
+#endif

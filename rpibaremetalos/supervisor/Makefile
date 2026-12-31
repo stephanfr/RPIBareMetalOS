@@ -19,8 +19,9 @@
 include ../../Makefile.aarch64.mk
 
 SRC_ROOT   := src
-BUILD_ROOT := build
-IMAGE_DIR  := image
+RELEASE_DIR := $(if $(filter 1,$(RELEASE)),/release)
+BUILD_ROOT := build$(RELEASE_DIR)
+IMAGE_DIR  := image$(RELEASE_DIR)
 
 #  Sources shared with the kernel tree.  Assembled into both binaries from one file so the
 #  board-specific logic cannot drift between the kernel and the monitor.

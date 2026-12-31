@@ -81,6 +81,10 @@ namespace
         return true;
     }
 
+#ifdef WITH_TESTS
+    constexpr ChannelCapabilities TEST_NIC_CHANNEL = CapabilityFor(ChannelId::TEST_NIC);
+    constexpr unsigned long TEST_NIC_ARGUMENT = NETWORK_ARGUMENT_TEST_NIC;
+
     minstd::atomic<unsigned long> test_echo_flags{0};
 
     unsigned long EchoDriverCase()
@@ -88,15 +92,33 @@ namespace
         return 19 | (test_echo_flags.exchange(0) << 8);
     }
 
-    unsigned long NetworkServiceArgument()
-    {
-        return NETWORK_ARGUMENT_TEST_NIC | (WiFiPresent() ? NETWORK_ARGUMENT_WIFI : 0);
-    }
-
     constexpr minstd::string_view TEST_ECHO_FILES[] = {"drivers/test_echo.drv", "drivers/test_echo_altered.drv", "drivers/hw_rng.drv",
                                                        "drivers/no_such_file.drv", "drivers/test_echo_failing.drv"};
 
     minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
+
+    //  The file that a program about to be read from 'path' starts from.
+
+    minstd::string_view FileToRead(uint32_t id, minstd::string_view path)
+    {
+        const uint32_t test_file = (id == static_cast<uint32_t>(ProgramId::TEST_ECHO)) ? test_echo_file.exchange(0) : 0;
+
+        return (test_file != 0) ? TEST_ECHO_FILES[test_file] : path;
+    }
+#else
+    constexpr ChannelCapabilities TEST_NIC_CHANNEL = NO_CHANNEL_CAPABILITIES;
+    constexpr unsigned long TEST_NIC_ARGUMENT = 0;
+
+    minstd::string_view FileToRead(uint32_t, minstd::string_view path)
+    {
+        return path;
+    }
+#endif
+
+    unsigned long NetworkServiceArgument()
+    {
+        return TEST_NIC_ARGUMENT | (WiFiPresent() ? NETWORK_ARGUMENT_WIFI : 0);
+    }
 
     //  What a program may pass on: a few pieces, and its heap's worth.
 
@@ -109,13 +131,14 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    //  The test NIC for `test net` and `test netservice`.
+    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB) | TEST_NIC_CHANNEL;
 
-    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB) |
-                                              CapabilityFor(ChannelId::TEST_NIC);
-
+#ifdef WITH_TESTS
     constexpr DeviceDriver TEST_ECHO({.name_ = "test-echo", .file_ = TEST_ECHO_FILES[0], .serves_ = CapabilityFor(ChannelId::TEST_ECHO), .argument_ = EchoDriverCase},
                                      NO_DEVICE_CAPABILITIES);
+
+    constexpr DeviceDriver TEST_NIC({.name_ = "test-nic", .file_ = "drivers/test_nic.drv", .serves_ = CapabilityFor(ChannelId::TEST_NIC)}, NO_DEVICE_CAPABILITIES);
+#endif
 
     constexpr DeviceDriver HW_RNG({.name_ = "hw-rng", .file_ = "drivers/hw_rng.drv", .serves_ = CapabilityFor(ChannelId::HW_RNG), .start_at_boot_ = HardwareRNGPresent},
                                   CapabilityFor(UserDeviceId::HW_RNG));
@@ -127,8 +150,6 @@ namespace
     constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .serves_ = CapabilityFor(ChannelId::SD_CARD),
                                     .argument_ = SDCardDriverArgument, .start_at_boot_ = Always},
                                    CapabilityFor(UserDeviceId::SD_CARD));
-
-    constexpr DeviceDriver TEST_NIC({.name_ = "test-nic", .file_ = "drivers/test_nic.drv", .serves_ = CapabilityFor(ChannelId::TEST_NIC)}, NO_DEVICE_CAPABILITIES);
 
     constexpr DeviceDriver WIFI({.name_ = "wifi", .file_ = "drivers/wifi.drv", .serves_ = CapabilityFor(ChannelId::WIFI), .argument_ = WiFiDriverArgument},
                                 CapabilityFor(UserDeviceId::WIFI_SDIO), CycleWiFiPower);
@@ -142,14 +163,18 @@ namespace
                                  FILESYSTEM_MAX_HEAP);
 
     constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .serves_ = CapabilityFor(ChannelId::NETWORK),
-                               .calls_ = CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::WIFI), .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
+                               .calls_ = TEST_NIC_CHANNEL | CapabilityFor(ChannelId::WIFI), .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
                               NETWORK_MAX_HEAP);
 
     constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, SYSTEM_RIGHTS);
 
     //  In ProgramId's order
 
-    constexpr minstd::reference_wrapper<const SystemProgram> PROGRAMS[] = {TEST_ECHO, HW_RNG, CONSOLE, SD_CARD, TEST_NIC, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
+    constexpr minstd::reference_wrapper<const SystemProgram> PROGRAMS[] = {
+#ifdef WITH_TESTS
+        TEST_ECHO, TEST_NIC,
+#endif
+        HW_RNG, CONSOLE, SD_CARD, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
 
     static_assert(sizeof(PROGRAMS) / sizeof(PROGRAMS[0]) == static_cast<uint32_t>(ProgramId::COUNT), "a definition per program");
 
@@ -1064,9 +1089,7 @@ namespace
         {
             const SystemProgram &program = ProgramOf(id);
 
-            const uint32_t test_file = ((id == static_cast<uint32_t>(ProgramId::TEST_ECHO)) && kept.empty()) ? test_echo_file.exchange(0) : 0;
-
-            minstd::fixed_string<MAX_FILENAME_LENGTH> file(((test_file != 0) ? TEST_ECHO_FILES[test_file] : path).data());
+            minstd::fixed_string<MAX_FILENAME_LENGTH> file((kept.empty() ? FileToRead(id, path) : path).data());
 
             process.released_.store(false, minstd::memory_order_release);
 
@@ -1223,6 +1246,7 @@ minstd::optional<ProgramId> FindProgram(minstd::string_view name)
     return minstd::nullopt;
 }
 
+#ifdef WITH_TESTS
 void SetTestEchoFlags(unsigned long flags)
 {
     test_echo_flags.store(flags);
@@ -1232,6 +1256,7 @@ void SetTestEchoFile(TestEchoFile file)
 {
     test_echo_file.store(static_cast<uint32_t>(file));
 }
+#endif
 
 ProgramStatus GetProgramStatus(ProgramId id)
 {

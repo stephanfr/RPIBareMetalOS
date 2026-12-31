@@ -49,11 +49,11 @@
 #define MANAGEMENT_HALT                 1
 #define MANAGEMENT_REBOOT               2
 
-//  The commands that the kernel still runs, one at a time.  Their output goes to the console.  A command runs on if the program
+//  The tests that the kernel has, one at a time; a release has none.  Their output goes to the console.  One runs on if the program
 //      exits, and MANAGEMENT_COMMAND_RUNNING tells its successor: 1 while there is one, else 0.  EVENT_COMMAND_FINISHED goes to
 //      the program that started it, or asked last.
 
-#define MANAGEMENT_START_COMMAND        3       /* the command's text, not NUL terminated */
+#define MANAGEMENT_START_COMMAND        3       /* its text, as typed, not NUL terminated */
 #define MANAGEMENT_COMMAND_RUNNING      4
 
 #define MANAGEMENT_COMMAND_MAX          1024
@@ -128,7 +128,7 @@ typedef struct ManagementWiFi
     char passphrase_[WIFI_PASSPHRASE_LENGTH];
 } ManagementWiFi;
 
-//  Has a driver or service started, stopped or killed (services/program_manager.h), for the tests.  One that is killed starts again.  Its
+//  Has a driver or service started, stopped or killed (services/program_manager.h), for the tests; not in a release.  One that is killed starts again.  Its
 //      ProgramInformation (inspection.h) tells when that has happened, as the call doesn't wait for it.
 
 #define MANAGEMENT_PROGRAM              10      /* a ManagementProgram */

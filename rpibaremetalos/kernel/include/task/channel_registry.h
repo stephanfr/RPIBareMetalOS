@@ -24,11 +24,13 @@
 
 typedef enum class ChannelId : uint32_t
 {
-    TEST_ECHO = 0,
+#ifdef WITH_TESTS
+    TEST_ECHO,
+    TEST_NIC,
+#endif
     HW_RNG,
     CONSOLE,
     SD_CARD,
-    TEST_NIC,
     WIFI,
     USB,
     FILESYSTEM,
@@ -50,33 +52,48 @@ constexpr ChannelCapabilities CapabilityFor(ChannelId id)
     return ChannelCapabilities{1} << static_cast<uint32_t>(id);
 }
 
-constexpr minstd::string_view ChannelName(ChannelId id)
+struct ChannelDefinition
 {
-    switch (id)
+    ChannelId id_;
+    minstd::string_view name_;
+    size_t data_size_ = 0;          //  the bulk data a request or reply can carry beside its message: whole pages, at most CHANNEL_DATA_MAX
+    bool packet_rings_ = false;     //  its data area holds packet rings (uapi/packet_ring.h), which one client may map
+};
+
+constexpr ChannelDefinition CHANNELS[] = {
+#ifdef WITH_TESTS
+    {.id_ = ChannelId::TEST_ECHO, .name_ = CHANNEL_NAME_TEST_ECHO, .data_size_ = 0x10000},
+    {.id_ = ChannelId::TEST_NIC, .name_ = CHANNEL_NAME_TEST_NIC, .data_size_ = PACKET_RING_DATA_SIZE, .packet_rings_ = true},
+#endif
+    {.id_ = ChannelId::HW_RNG, .name_ = CHANNEL_NAME_HW_RNG},
+    {.id_ = ChannelId::CONSOLE, .name_ = CHANNEL_NAME_CONSOLE, .data_size_ = CONSOLE_DATA_SIZE},
+    {.id_ = ChannelId::SD_CARD, .name_ = CHANNEL_NAME_SD_CARD, .data_size_ = SD_CARD_DATA_SIZE},
+    {.id_ = ChannelId::WIFI, .name_ = CHANNEL_NAME_WIFI, .data_size_ = PACKET_RING_DATA_SIZE, .packet_rings_ = true},
+    {.id_ = ChannelId::USB, .name_ = CHANNEL_NAME_USB, .data_size_ = USB_DATA_SIZE},
+    {.id_ = ChannelId::FILESYSTEM, .name_ = CHANNEL_NAME_FILESYSTEM, .data_size_ = FILESYSTEM_DATA_SIZE},
+    {.id_ = ChannelId::NETWORK, .name_ = CHANNEL_NAME_NETWORK, .data_size_ = NETWORK_DATA_SIZE},
+};
+
+constexpr bool ChannelsAreInOrder()
+{
+    uint32_t next = 0;
+
+    for (const ChannelDefinition &channel : CHANNELS)
     {
-    case ChannelId::TEST_ECHO:
-        return CHANNEL_NAME_TEST_ECHO;
-    case ChannelId::HW_RNG:
-        return CHANNEL_NAME_HW_RNG;
-    case ChannelId::CONSOLE:
-        return CHANNEL_NAME_CONSOLE;
-    case ChannelId::SD_CARD:
-        return CHANNEL_NAME_SD_CARD;
-    case ChannelId::TEST_NIC:
-        return CHANNEL_NAME_TEST_NIC;
-    case ChannelId::WIFI:
-        return CHANNEL_NAME_WIFI;
-    case ChannelId::USB:
-        return CHANNEL_NAME_USB;
-    case ChannelId::FILESYSTEM:
-        return CHANNEL_NAME_FILESYSTEM;
-    case ChannelId::NETWORK:
-        return CHANNEL_NAME_NETWORK;
-    case ChannelId::COUNT:
-        break;
+        if (static_cast<uint32_t>(channel.id_) != next++)
+        {
+            return false;
+        }
     }
 
-    return {};
+    return next == static_cast<uint32_t>(ChannelId::COUNT);
+}
+
+static_assert(ChannelsAreInOrder(), "a definition per channel, in ChannelId's order");
+
+constexpr minstd::string_view ChannelName(ChannelId id)
+{
+    return (id < ChannelId::COUNT) ? CHANNELS[static_cast<uint32_t>(id)].name_ : minstd::string_view();
 }
 
 constexpr minstd::optional<ChannelId> FindChannel(minstd::string_view name)
@@ -105,42 +122,12 @@ struct ChannelGrants
     }
 };
 
-//  Whether its data area holds packet rings (uapi/packet_ring.h), which one client may map.
-
 constexpr bool HasPacketRings(ChannelId id)
 {
-    return (id == ChannelId::TEST_NIC) || (id == ChannelId::WIFI);
+    return (id < ChannelId::COUNT) && CHANNELS[static_cast<uint32_t>(id)].packet_rings_;
 }
-
-//  The bytes of bulk data a request or reply can carry beside its message: whole pages, at most CHANNEL_DATA_MAX.
 
 constexpr size_t ChannelDataSize(ChannelId id)
 {
-    switch (id)
-    {
-    case ChannelId::TEST_ECHO:
-        return 0x10000;
-
-    case ChannelId::CONSOLE:
-        return CONSOLE_DATA_SIZE;
-
-    case ChannelId::SD_CARD:
-        return SD_CARD_DATA_SIZE;
-
-    case ChannelId::TEST_NIC:
-    case ChannelId::WIFI:
-        return PACKET_RING_DATA_SIZE;
-
-    case ChannelId::USB:
-        return USB_DATA_SIZE;
-
-    case ChannelId::FILESYSTEM:
-        return FILESYSTEM_DATA_SIZE;
-
-    case ChannelId::NETWORK:
-        return NETWORK_DATA_SIZE;
-
-    default:
-        return 0;
-    }
+    return (id < ChannelId::COUNT) ? CHANNELS[static_cast<uint32_t>(id)].data_size_ : 0;
 }

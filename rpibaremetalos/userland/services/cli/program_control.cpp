@@ -27,12 +27,14 @@ namespace
         return true;
     }
 
+#ifdef WITH_TESTS
     bool Manage(string_view name, uint32_t action)
     {
         ManagementProgram request = {.program_ = {}, .action_ = action, .reserved_ = 0};
 
         return SetName(request.program_, name) && (sc_Manage(MANAGEMENT_PROGRAM, &request, sizeof(request)) == MANAGEMENT_SUCCESS);
     }
+#endif
 } // namespace
 
 minstd::optional<ProgramInformation> InspectProgram(string_view name)
@@ -57,6 +59,7 @@ bool RequestSwap(string_view name, bool drop_state)
     return SetName(request.program_, name) && (sc_Manage(MANAGEMENT_SWAP_PROGRAM, &request, sizeof(request)) == MANAGEMENT_SUCCESS);
 }
 
+#ifdef WITH_TESTS
 bool StartProgram(string_view name)
 {
     return Manage(name, PROGRAM_ACTION_START);
@@ -71,3 +74,4 @@ bool RestartProgram(string_view name)
 {
     return Manage(name, PROGRAM_ACTION_RESTART);
 }
+#endif

@@ -89,7 +89,9 @@ namespace
     };
 
     constexpr NicDefinition NICS[] = {
+#ifdef WITH_TESTS
         {.argument_ = NETWORK_ARGUMENT_TEST_NIC, .name_ = "tnic0", .channel_ = CHANNEL_NAME_TEST_NIC},
+#endif
         {.argument_ = NETWORK_ARGUMENT_WIFI, .name_ = "wlan0", .channel_ = CHANNEL_NAME_WIFI},
     };
 
