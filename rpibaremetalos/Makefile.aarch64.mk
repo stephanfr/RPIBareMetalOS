@@ -17,6 +17,11 @@ SRC_ROOT := kernel/src
 BUILD_ROOT := build$(RELEASE_DIR)
 IMAGE_DIR   := image$(RELEASE_DIR)
 
+#  What no board boots from: QEMU's files, those for GDB, and hypervisor.bin, which only an update needs.  All of image/release goes on
+#      a card, so a release has them in its build directory.
+
+DEBUG_DIR := $(if $(filter 1,$(RELEASE)),$(BUILD_ROOT),$(IMAGE_DIR))
+
 QEMU                   ?= qemu-system-aarch64
 QEMU_REGRESSION_SCRIPT := test/tools/qemu_regression_test.py
 CLI_SOAK_SCRIPT        := test/tools/cli_soak_test.py
@@ -117,7 +122,7 @@ CPP_SRC_DIRS := $(addprefix $(SRC_ROOT)/,$(CPP_DIRS))
 
 ELF := $(BUILD_ROOT)/kernel8.elf
 IMG := $(IMAGE_DIR)/kernel8.img
-SYM := $(IMAGE_DIR)/kernel8.sym
+SYM := $(DEBUG_DIR)/kernel8.sym
 
 ASM_SRC := $(foreach sdir,$(ASM_SRC_DIRS),$(wildcard $(sdir)/*.S))
 C_SRC   := $(foreach sdir,$(C_SRC_DIRS),$(wildcard $(sdir)/*.c))
@@ -441,8 +446,8 @@ HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor_uns
 .PHONY: hypervisor
 hypervisor:
 	$(MAKE) -C $(HYPERVISOR_ROOT)
-	@mkdir -p $(IMAGE_DIR)
-	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(IMAGE_DIR)/.
+	@mkdir -p $(DEBUG_DIR)
+	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(DEBUG_DIR)/.
 
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
 #      an incremental build leaves kernel8.img and sd.img stale.
@@ -498,7 +503,7 @@ $(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_PROGRAM_FILES)
 
 UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 
-SD_IMAGE := $(IMAGE_DIR)/sd.img
+SD_IMAGE := $(DEBUG_DIR)/sd.img
 SD_BOOT_PARTITION := $(SD_IMAGE)@@$(SD_BOOT_PARTITION_OFFSET)
 
 #  What the tests load from the card: hello.bin, and hypervisors to update to, one unsigned.
@@ -523,11 +528,9 @@ $(IMG): $(ELF) $(DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF)
 	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
 	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(IMG)
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
-	/bin/cp redistrib/*.* $(IMAGE_DIR)/.
-	/bin/cp $(SUPERVISOR_ELF) $(IMAGE_DIR)/.
+	/bin/cp $(filter-out %/README.MD,$(wildcard redistrib/*.*)) $(IMAGE_DIR)/.
+	/bin/cp $(SUPERVISOR_ELF) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(DEBUG_DIR)/.
 	/bin/cp $(SUPERVISOR_BIN) $(IMAGE_DIR)/.
-	/bin/cp $(HYPERVISOR_ELF) $(IMAGE_DIR)/.
-	/bin/cp $(HYPERVISOR_BIN) $(IMAGE_DIR)/.
 	/bin/cp $(BOOT_BUNDLE) $(IMAGE_DIR)/.
 	/bin/cp resources/config.txt resources/cmdline.txt $(IMAGE_DIR)/.
 	/bin/cp resources/sd.img $(SD_IMAGE)
@@ -658,22 +661,22 @@ endif
 qemu-regression-rpi3: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(DEBUG_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		$(QEMU_REGRESSION_ARGS) \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI3_MACHINE) \
 		--dtb $(QEMU_RPI3_DTB)
 
 qemu-regression-rpi4: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(DEBUG_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
 		$(QEMU_REGRESSION_ARGS) \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI4_MACHINE) \
 		--memory $(QEMU_RPI4_MEMORY) \
 		--dtb $(QEMU_RPI4_DTB)
@@ -695,10 +698,10 @@ endif
 
 #  Machine-independent flags shared by qemu-rpi3 and qemu-rpi4.
 QEMU_COMMON_FLAGS = \
-	-kernel $(IMAGE_DIR)/supervisor.elf \
+	-kernel $(DEBUG_DIR)/supervisor.elf \
 	-device loader,file=$(IMAGE_DIR)/kernel8.img,addr=0x80000,force-raw=on \
 	-device loader,file=$(IMAGE_DIR)/boot_bundle.bin,addr=0x8000000,force-raw=on \
-	-drive file=$(IMAGE_DIR)/sd.img,if=sd,format=raw \
+	-drive file=$(SD_IMAGE),if=sd,format=raw \
 	-serial stdio \
 	-display none \
 	-no-reboot \
@@ -723,10 +726,10 @@ SOAK_COMMON_ARGS = \
 qemu-cli-soak: all
 	python3 $(CLI_SOAK_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(DEBUG_DIR)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
 		--bundle $(IMAGE_DIR)/boot_bundle.bin \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI3_MACHINE) \
 		$(SOAK_COMMON_ARGS)
 

@@ -313,6 +313,7 @@ short suite on it.
   reach them, and it runs no unsigned program.
 - **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
   `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
+- **All of `image/release` goes on a card.**  What only QEMU, GDB or `hypervisor update` needs is in `build/release` (`DEBUG_DIR`).
 - **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
 
 ## Kernel Memory Permissions

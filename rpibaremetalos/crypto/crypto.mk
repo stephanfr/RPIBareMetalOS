@@ -36,12 +36,16 @@ SIGNING_KEYS ?= 1:$(TEST_SIGNING_KEY)
 SIGNING_KEY ?= $(TEST_SIGNING_KEY)
 SIGNING_KEY_ID ?= 1
 
+#  Cleaning signs nothing.
+
+ifneq ($(MAKECMDGOALS),clean)
 ifeq ($(abspath $(SIGNING_KEY)),$(abspath $(TEST_SIGNING_KEY)))
 ifeq ($(RELEASE),1)
 $(error RELEASE=1 needs SIGNING_KEY, SIGNING_KEY_ID and SIGNING_KEYS set to a release key)
 endif
 else ifneq ($(RELEASE),1)
 $(error only a build with RELEASE=1 may be signed with a key other than the test key)
+endif
 endif
 
 MAKE_SIGNING_KEYS_HEADER = python3 $(SIGNING_TOOL) keys --test-key $(TEST_SIGNING_KEY) $(if $(filter 1,$(RELEASE)),--release) $(SIGNING_KEYS)
