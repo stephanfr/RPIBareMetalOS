@@ -54,7 +54,7 @@
 #define HYPERVISOR_INSTALL_LIVE_SECONDARY 2
 
 #define HYPERVISOR_STATE_MAGIC 0x41545348 //  "HSTA"
-#define HYPERVISOR_STATE_LAYOUT_VERSION 4
+#define HYPERVISOR_STATE_LAYOUT_VERSION 5
 #define HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE 1
 
 //  This build's version.  Overridable from the command line, so a test build can differ.

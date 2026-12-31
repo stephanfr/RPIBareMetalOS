@@ -157,5 +157,6 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   `HYPERVISOR_ABI_MAJOR` or `_MINOR`; the kernel and hypervisor are always built together.  Versioning starts
   again once there is something to stay compatible with.
 - **A change to `HypervisorState`'s layout bumps `HYPERVISOR_STATE_LAYOUT_VERSION`** and needs an import path from
-  the previous layout, or live update across it must be refused.
+  the previous layout, or live update across it must be refused.  So does a stage-2 attribute that an older hypervisor
+  doesn't know: it would inherit the tables and misjudge them.
 - **The image is self-contained.**  `make` fails if the ELF has undefined symbols; it can never call kernel code.

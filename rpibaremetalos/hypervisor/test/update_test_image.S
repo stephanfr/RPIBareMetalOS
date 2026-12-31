@@ -15,7 +15,7 @@
     .word   HYPERVISOR_UPDATE_TEST_IMAGE_SIZE                  //  bytes in the image
     .word   HYPERVISOR_UPDATE_TEST_IMAGE_SIZE                  //  image + stacks
     .word   UPDATE_TEST_IMAGE_VERSION                          //  from the Makefile
-    .hword  HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE, HYPERVISOR_STATE_LAYOUT_VERSION
+    .hword  0, 0xFFFF                                          //  any state layout: the running hypervisor may be another build's
 
     .org    HYPERVISOR_HDR_SIZE
     b       .

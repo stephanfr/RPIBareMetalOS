@@ -3720,7 +3720,8 @@ namespace cli::commands
                 {"image with ABI major 2", HYPERVISOR_HDR_ABI_MAJOR, HYPERVISOR_ABI_MAJOR + 1, false},
                 {"image larger than its slot", HYPERVISOR_HDR_MEMORY_SIZE, HYPERVISOR_IMAGE_MAX + 1, true},
                 {"image with its entry point past its end", HYPERVISOR_HDR_ENTRY_OFFSET, TEST_IMAGE_SIZE, true},
-                {"image that can't import the state", HYPERVISOR_HDR_STATE_LAYOUT_MIN, HYPERVISOR_STATE_LAYOUT_VERSION + 1, false},
+                {"image that can't import the state", HYPERVISOR_HDR_STATE_LAYOUT_MIN, 0xFFFF, false},
+                {"image that only knows an older state", HYPERVISOR_HDR_STATE_LAYOUT_CURRENT, 0, false},
             };
 
             uint32_t failures = 0;
