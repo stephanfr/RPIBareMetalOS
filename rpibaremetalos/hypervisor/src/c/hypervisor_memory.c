@@ -5,6 +5,7 @@
 #include "hypervisor_memory.h"
 
 #include "cpu_part_nums.h"
+#include "kernel_image_config.h"
 
 #define GB_1 0x40000000ull
 #define MB_2 0x200000ull
@@ -18,6 +19,8 @@
 #define VTCR_PS_40_BITS (2ull << 16)
 #define VTCR_RES1 (1ull << 31)
 #define PARANGE_40_BITS 2
+
+#define MMFR1_XNX_SHIFT 28 //  ID_AA64MMFR1_EL1.XNX
 
 #define VTTBR_VMID_SHIFT 48
 
@@ -69,17 +72,18 @@ typedef struct BoardMemory
 //  The Pi 5 locks down what decides where RP1's DMA and MSI writes land: the PCIe root complex's registers, MIP0,
 //      and the MSI-X table, which the kernel names when it locks down.  The table is where the firmware put it, or in
 //      the spare BAR region if the firmware left it unassigned.
+//
+//  The pages that set pins and clocks aren't allowed: the kernel is done with them before stage-2 is on.  What switches the
+//      WiFi chip off and on after that goes through EL2: WIFI_POWER on the Pi 5, the mailbox's filter on the others.
 
 static const BoardMemory RPI3_MEMORY = {
     GB_1, 0x3F00B000,
     1, {{0x3F000000, 0x02000000}}, //  SoC + ARM local
     3, {{0x3F00B000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x3F300000, HYPERVISOR_DEVICE_SDHCI}, {0x3F980000, HYPERVISOR_DEVICE_USB}},
-    7, {{0x3F003000, PAGE_4K},  //  system timer
+    5, {{0x3F003000, PAGE_4K},  //  system timer
         {0x3F104000, PAGE_4K},  //  RNG
-        {0x3F200000, PAGE_4K},  //  GPIO
         {0x3F201000, PAGE_4K},  //  UART0
         {0x3F202000, PAGE_4K},  //  SDHOST: not a bus master
-        {0x3F215000, PAGE_4K},  //  aux: mini UART
         {0x40000000, PAGE_4K}}, //  ARM local
     0, {{0, 0}},
     0, {{0, 0}}};
@@ -88,11 +92,9 @@ static const BoardMemory RPI4_MEMORY = {
     8 * GB_1, 0xFE00B000,
     1, {{0xFC000000, 0x04000000}}, //  low peripheral mode
     3, {{0xFE00B000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0xFE300000, HYPERVISOR_DEVICE_SDHCI}, {0xFE340000, HYPERVISOR_DEVICE_SDHCI}},
-    8, {{0xFE003000, PAGE_4K},   //  system timer
+    6, {{0xFE003000, PAGE_4K},   //  system timer
         {0xFE104000, PAGE_4K},   //  RNG
-        {0xFE200000, PAGE_4K},   //  GPIO
         {0xFE201000, PAGE_4K},   //  UART0
-        {0xFE215000, PAGE_4K},   //  aux: mini UART
         {0xFF800000, PAGE_4K},   //  ARM local
         {0xFF841000, PAGE_4K},   //  GIC distributor
         {0xFF842000, PAGES_8K}}, //  GIC CPU interface
@@ -103,18 +105,13 @@ static const BoardMemory RPI5_MEMORY = {
     16 * GB_1, 0x107C013000,
     2, {{0x1000000000, 2 * GB_1}, {0x1F00000000, 4 * GB_1}}, //  SoC; RP1 through PCIe
     3, {{0x107C013000, HYPERVISOR_DEVICE_MAILBOX_PAGE}, {0x1000FFF000, HYPERVISOR_DEVICE_SDHCI}, {0x1001100000, HYPERVISOR_DEVICE_SDHCI}},
-    15, {{0x107C003000, PAGE_4K},    //  system timer
+    10, {{0x107C003000, PAGE_4K},    //  system timer
          {0x107D208000, PAGE_4K},    //  RNG
-         {0x107D508000, PAGE_4K},    //  GPIO: WL_ON, cycled before each start of the WiFi driver
          {0x107FFF9000, PAGE_4K},    //  GIC distributor
          {0x107FFFA000, PAGES_8K},   //  GIC CPU interface
          {0x1000120000, PAGES_64K},  //  PCIe2, RP1's root complex
          {0x1000130000, PAGE_4K},    //  MIP0, where RP1's MSIs land
-         {0x1F00018000, PAGE_4K},    //  RP1 clocks
          {0x1F00030000, PAGE_4K},    //  RP1 UART0
-         {0x1F00034000, PAGE_4K},    //  RP1 UART1
-         {0x1F000D0000, PAGE_4K},    //  RP1 GPIO bank 0
-         {0x1F000F0000, PAGE_4K},    //  RP1 pads bank 0
          {0x1F00108000, PAGE_4K},    //  RP1 MSI-X config (per-source enable and IACK)
          {0x1F00410000, PAGE_4K},    //  RP1's MSI-X table, where the Pi 5's firmware puts it
          {0x1F00800000, PAGES_64K}}, //  where the kernel moves the table if the firmware leaves it unassigned
@@ -349,12 +346,37 @@ int64_t HypervisorVideoCoreMemoryCheck(uint64_t ram_size, uint64_t pool_base, ui
     return HVC_SUCCESS;
 }
 
+uint64_t HypervisorRamAttributes(uint64_t id_aa64mmfr1)
+{
+    return STAGE2_ATTRIBUTES_NORMAL | ((((id_aa64mmfr1 >> MMFR1_XNX_SHIFT) & 0xF) != 0) ? STAGE2_XN_EL1_ONLY : 0);
+}
+
+//  Every device window lies above the largest image.
+
+static int KernelImageIsRam(const HypervisorKernelImage *kernel, uint64_t ram_size, uint64_t pool_base,
+                            const HypervisorVideoCoreMemory *videocore)
+{
+    if ((kernel->code_size == 0) || (((kernel->code_size | kernel->read_only_data_size) & (STAGE2_PAGE_SIZE - 1)) != 0) ||
+        (kernel->code_size > KERNEL_IMAGE_MAX) || (kernel->read_only_data_size > KERNEL_IMAGE_MAX - kernel->code_size))
+    {
+        return 0;
+    }
+
+    const uint64_t size = kernel->code_size + kernel->read_only_data_size;
+
+    return (KERNEL_LOAD_ADDRESS + size <= ram_size) &&
+           !Overlaps(KERNEL_LOAD_ADDRESS, size, pool_base, HYPERVISOR_POOL_SIZE) &&
+           !Overlaps(KERNEL_LOAD_ADDRESS, size, videocore->base, videocore->size);
+}
+
 int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uint64_t ram_size, uint64_t pool_base,
-                              const HypervisorVideoCoreMemory *videocore, uint64_t pointer_offset)
+                              const HypervisorVideoCoreMemory *videocore, const HypervisorKernelImage *kernel,
+                              uint64_t ram_attributes, uint64_t pointer_offset)
 {
     if ((HypervisorRamSizeCheck(board, ram_size) != HVC_SUCCESS) ||
         (HypervisorDonationCheck(board, pool_base, HYPERVISOR_POOL_SIZE) != HVC_SUCCESS) ||
-        (pool_base + HYPERVISOR_POOL_SIZE > ram_size) || (videocore->size == 0))
+        (pool_base + HYPERVISOR_POOL_SIZE > ram_size) || (videocore->size == 0) ||
+        !KernelImageIsRam(kernel, ram_size, pool_base, videocore))
     {
         return HVC_INVALID_PARAMETER;
     }
@@ -365,7 +387,19 @@ int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uin
 
     if (result == STAGE2_SUCCESS)
     {
-        result = Stage2Map(tables, 0, 0, ram_size, STAGE2_ATTRIBUTES_NORMAL);
+        result = Stage2Map(tables, 0, 0, ram_size, ram_attributes);
+    }
+
+    if (result == STAGE2_SUCCESS)
+    {
+        result = Stage2Map(tables, KERNEL_LOAD_ADDRESS, KERNEL_LOAD_ADDRESS, kernel->code_size, STAGE2_ATTRIBUTES_CODE);
+    }
+
+    if ((result == STAGE2_SUCCESS) && (kernel->read_only_data_size != 0))
+    {
+        const uint64_t read_only_data = KERNEL_LOAD_ADDRESS + kernel->code_size;
+
+        result = Stage2Map(tables, read_only_data, read_only_data, kernel->read_only_data_size, STAGE2_ATTRIBUTES_READ_ONLY_DATA);
     }
 
     //  Before the device windows: the Pi 3's VideoCore memory runs to 1 GB, under its peripherals.
@@ -378,7 +412,7 @@ int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uin
     if ((result == STAGE2_SUCCESS) && (videocore->framebuffer_size != 0))
     {
         result = Stage2Map(tables, videocore->framebuffer_base, videocore->framebuffer_base,
-                           videocore->framebuffer_size, STAGE2_ATTRIBUTES_NORMAL);
+                           videocore->framebuffer_size, ram_attributes);
     }
 
     for (uint32_t i = 0; (i < memory->window_count) && (result == STAGE2_SUCCESS); i++)

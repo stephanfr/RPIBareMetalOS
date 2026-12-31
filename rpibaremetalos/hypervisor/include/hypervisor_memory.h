@@ -95,13 +95,28 @@ extern "C"
                                            uint32_t reply_size, uint64_t framebuffer_base, uint64_t framebuffer_size,
                                            HypervisorVideoCoreMemory *memory);
 
-    //  VM 1's identity map, in the donated pool: RAM [0, ram_size) as Normal write-back, the board's device windows
-    //      blocked over it except for the allowed device pages, Device-nGnRE, and the EL3 firmware, the hypervisor's
-    //      region, the pool, the VideoCore's memory and the mediated devices unmapped.  The pool must lie in RAM.
-    //      Refused, before anything is built, when the VideoCore's memory is unknown.
+    //  The kernel's code, from KERNEL_LOAD_ADDRESS, and the read-only data after it.  Whole pages.
+
+    typedef struct HypervisorKernelImage
+    {
+        uint64_t code_size;
+        uint64_t read_only_data_size;
+    } HypervisorKernelImage;
+
+    //  VM 1's RAM: STAGE2_ATTRIBUTES_NORMAL, and never executed at EL1 where ID_AA64MMFR1_EL1 says stage-2 can tell EL1
+    //      from EL0 (FEAT_XNX: the Pi 5).  Elsewhere the kernel's own tables are all that stops EL1 from executing it.
+
+    uint64_t HypervisorRamAttributes(uint64_t id_aa64mmfr1);
+
+    //  VM 1's identity map, in the donated pool: RAM [0, ram_size) as 'ram_attributes', with the kernel's code and
+    //      read-only data read-only in it, the board's device windows blocked over it except for the allowed device
+    //      pages, Device-nGnRE, and the EL3 firmware, the hypervisor's region, the pool, the VideoCore's memory and the
+    //      mediated devices unmapped.  The pool must lie in RAM.  Refused, before anything is built, when the
+    //      VideoCore's memory is unknown or the kernel's image isn't plain RAM.
 
     int64_t HypervisorStage2Build(volatile Stage2Tables *tables, uint32_t board, uint64_t ram_size, uint64_t pool_base,
-                                  const HypervisorVideoCoreMemory *videocore, uint64_t pointer_offset);
+                                  const HypervisorVideoCoreMemory *videocore, const HypervisorKernelImage *kernel,
+                                  uint64_t ram_attributes, uint64_t pointer_offset);
 
     //  LOCKDOWN's table edit: the board's lockdown ranges, plus [named_base, named_base + named_size) when the size
     //      isn't 0, become read-only.  The named range must lie in the board's region for it, and every page must be

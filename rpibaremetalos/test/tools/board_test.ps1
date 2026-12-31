@@ -239,6 +239,8 @@ function Test-Suite {
             -After 'test cli: the command line is' -Ahead "list filesystems`r" -Name 'test cli, with list filesystems typed ahead')
 
     [void](Test-Command 'test hypervisor' -Expect 'PASS: hypervisor test' -Seconds 300)
+    [void](Test-Command 'test stage2' -Expect 'PASS: stage2 test' -Seconds 300)
+    [void](Test-Command 'test wxn' -Expect 'PASS: wxn test' -Seconds 60)
     [void](Test-Command 'test usertask' -Expect 'PASS: user task test' -Seconds 300)
     [void](Test-Command 'test filesystem' -Expect 'PASS: filesystem test' -Seconds 600)
     [void](Test-Command 'test bootfile' -Expect 'PASS: boot file test' -Seconds 120)

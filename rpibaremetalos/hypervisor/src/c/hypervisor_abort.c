@@ -30,51 +30,31 @@
 #define PAR_F (1ull << 0)
 #define PAR_PA_MASK 0xFFFFFFFFF000ull //  PA[47:12]
 
-uint32_t HypervisorInjectAbort(uint64_t esr_el2, uint64_t spsr_el2, uint64_t vbar_el1, uint64_t sctlr_el1,
-                               HypervisorInjectedAbort *injected)
+//  Everything but the syndrome.  Exception entry to EL1h: everything masked, PAN set unless SCTLR_EL1.SPAN says to leave
+//      it, SSBS from SCTLR_EL1.DSSBS, DIT kept.
+
+static uint32_t EnterEl1(uint64_t spsr_el2, uint64_t vbar_el1, uint64_t sctlr_el1, HypervisorInjectedException *injected,
+                         int *from_el0)
 {
-    const uint64_t ec = (esr_el2 >> ESR_EC_SHIFT) & ESR_EC_MASK;
-
-    if ((ec != ESR_EC_DABT_LOWER) && (ec != ESR_EC_IABT_LOWER))
-    {
-        return 1;
-    }
-
     uint64_t vector_offset;
-    int from_el0;
 
     switch (spsr_el2 & SPSR_M_MASK)
     {
     case SPSR_M_EL0T:
         vector_offset = VECTOR_LOWER_AARCH64;
-        from_el0 = 1;
         break;
 
     case SPSR_M_EL1T:
         vector_offset = VECTOR_CURRENT_SP0;
-        from_el0 = 0;
         break;
 
     case SPSR_M_EL1H:
         vector_offset = VECTOR_CURRENT_SPX;
-        from_el0 = 0;
         break;
 
     default:
         return 1;
     }
-
-    //  The same class as the stage-2 abort, seen from EL1: "lower" only when it came from EL0.
-
-    const uint64_t injected_ec = (ec == ESR_EC_DABT_LOWER) ? (from_el0 ? ESR_EC_DABT_LOWER : ESR_EC_DABT_CURRENT)
-                                                           : (from_el0 ? ESR_EC_IABT_LOWER : ESR_EC_IABT_CURRENT);
-    const uint64_t wnr = (ec == ESR_EC_DABT_LOWER) ? (esr_el2 & ESR_WNR) : 0;
-
-    injected->esr_el1 = (injected_ec << ESR_EC_SHIFT) | (esr_el2 & ESR_IL) | wnr | ESR_FSC_SYNCHRONOUS_EXTERNAL;
-    injected->vector = vbar_el1 + vector_offset;
-
-    //  Exception entry to EL1h: everything masked, PAN set unless SCTLR_EL1.SPAN says to leave it, SSBS from
-    //      SCTLR_EL1.DSSBS, DIT kept.
 
     uint64_t spsr = SPSR_M_EL1H | SPSR_DAIF | (spsr_el2 & SPSR_DIT);
 
@@ -88,9 +68,44 @@ uint32_t HypervisorInjectAbort(uint64_t esr_el2, uint64_t spsr_el2, uint64_t vba
         spsr |= SPSR_SSBS;
     }
 
+    *from_el0 = (vector_offset == VECTOR_LOWER_AARCH64);
+    injected->vector = vbar_el1 + vector_offset;
     injected->spsr_el2 = spsr;
 
     return 0;
+}
+
+uint32_t HypervisorInjectAbort(uint64_t esr_el2, uint64_t spsr_el2, uint64_t vbar_el1, uint64_t sctlr_el1,
+                               HypervisorInjectedException *injected)
+{
+    const uint64_t ec = (esr_el2 >> ESR_EC_SHIFT) & ESR_EC_MASK;
+    int from_el0;
+
+    if (((ec != ESR_EC_DABT_LOWER) && (ec != ESR_EC_IABT_LOWER)) ||
+        (EnterEl1(spsr_el2, vbar_el1, sctlr_el1, injected, &from_el0) != 0))
+    {
+        return 1;
+    }
+
+    //  The same class as the stage-2 abort, seen from EL1: "lower" only when it came from EL0.
+
+    const uint64_t injected_ec = (ec == ESR_EC_DABT_LOWER) ? (from_el0 ? ESR_EC_DABT_LOWER : ESR_EC_DABT_CURRENT)
+                                                           : (from_el0 ? ESR_EC_IABT_LOWER : ESR_EC_IABT_CURRENT);
+    const uint64_t wnr = (ec == ESR_EC_DABT_LOWER) ? (esr_el2 & ESR_WNR) : 0;
+
+    injected->esr_el1 = (injected_ec << ESR_EC_SHIFT) | (esr_el2 & ESR_IL) | wnr | ESR_FSC_SYNCHRONOUS_EXTERNAL;
+
+    return 0;
+}
+
+uint32_t HypervisorInjectUndefined(uint64_t spsr_el2, uint64_t vbar_el1, uint64_t sctlr_el1,
+                                   HypervisorInjectedException *injected)
+{
+    int from_el0;
+
+    injected->esr_el1 = ((uint64_t)ESR_EC_UNKNOWN << ESR_EC_SHIFT) | ESR_IL;
+
+    return EnterEl1(spsr_el2, vbar_el1, sctlr_el1, injected, &from_el0);
 }
 
 uint64_t HypervisorFaultIpa(uint64_t hpfar_el2, uint64_t far_el2)

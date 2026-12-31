@@ -34,8 +34,11 @@ extern "C"
 #define STAGE2_SH_INNER (3ull << 8)
 #define STAGE2_AF (1ull << 10)
 #define STAGE2_XN (1ull << 54)
+#define STAGE2_XN_EL1_ONLY (1ull << 53) //  EL1 may not execute, EL0 may.  Only for a core with FEAT_XNX: HypervisorRamAttributes()
 
 #define STAGE2_ATTRIBUTES_NORMAL (STAGE2_MEMATTR_NORMAL_WB | STAGE2_S2AP_READ | STAGE2_S2AP_WRITE | STAGE2_SH_INNER | STAGE2_AF)
+#define STAGE2_ATTRIBUTES_CODE (STAGE2_ATTRIBUTES_NORMAL & ~STAGE2_S2AP_WRITE)
+#define STAGE2_ATTRIBUTES_READ_ONLY_DATA (STAGE2_ATTRIBUTES_CODE | STAGE2_XN)
 #define STAGE2_ATTRIBUTES_DEVICE (STAGE2_MEMATTR_DEVICE_NGNRE | STAGE2_S2AP_READ | STAGE2_S2AP_WRITE | STAGE2_AF | STAGE2_XN)
 #define STAGE2_ATTRIBUTES_DEVICE_READ_ONLY (STAGE2_ATTRIBUTES_DEVICE & ~STAGE2_S2AP_WRITE)
 
@@ -93,7 +96,7 @@ extern "C"
 
     uint32_t Stage2Translate(const volatile Stage2Tables *tables, uint64_t ipa, Stage2Translation *translation);
 
-    //  1 when every page of [ipa, ipa + size) is mapped identity (PA == IPA) with exactly 'attributes'.
+    //  1 when every page of [ipa, ipa + size) is mapped identity (PA == IPA) with 'attributes', whoever may execute it.
 
     uint32_t Stage2RangeIsIdentity(const volatile Stage2Tables *tables, uint64_t ipa, uint64_t size,
                                    uint64_t attributes);

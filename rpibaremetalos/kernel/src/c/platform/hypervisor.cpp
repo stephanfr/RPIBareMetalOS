@@ -7,6 +7,7 @@
 #include <atomic>
 #include <fixed_string>
 
+#include "asm_globals.h"
 #include "asm_utility.h"
 #include "heaps.h"
 #include "synchronization.h"
@@ -244,7 +245,11 @@ int64_t Hypervisor::MemoryDonate(uint64_t physical_address, uint64_t size)
 
 int64_t Hypervisor::Stage2Enable(uint64_t ram_size, uint64_t framebuffer_physical, uint64_t framebuffer_size)
 {
-    return Call(HVC_FN_STAGE2_ENABLE, {ram_size, framebuffer_physical, framebuffer_size}).x0;
+    const uint64_t code = reinterpret_cast<uint64_t>(&__start);
+    const uint64_t read_only_data = reinterpret_cast<uint64_t>(&__rodata_start);
+    const uint64_t writable = reinterpret_cast<uint64_t>(&__rodata_end);
+
+    return Call(HVC_FN_STAGE2_ENABLE, {ram_size, framebuffer_physical, framebuffer_size, read_only_data - code, writable - read_only_data}).x0;
 }
 
 namespace
@@ -373,6 +378,11 @@ int64_t Hypervisor::Lockdown(uint64_t table_physical, uint64_t table_size)
 int64_t Hypervisor::UsbWindow(uint64_t physical_base, uint64_t size)
 {
     return Call(HVC_FN_USB_WINDOW, {physical_base, size}).x0;
+}
+
+int64_t Hypervisor::WiFiPower(bool on)
+{
+    return Call(HVC_FN_WIFI_POWER, {on ? 1ull : 0ull}).x0;
 }
 
 bool Hypervisor::LockedDown()

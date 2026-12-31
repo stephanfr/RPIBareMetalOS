@@ -8,7 +8,6 @@
 
 #include "hypervisor_internal.h"
 
-#include "hypervisor_abort.h"
 #include "hypervisor_memory.h"
 #include "hypervisor_mmio.h"
 #include "hypervisor_support.h"
@@ -118,7 +117,8 @@ static void ReportVideoCoreMemory(uint32_t board, const HypervisorVideoCoreMemor
 }
 
 //  Core 0's first call builds the tables; every call, on every core, turns them on for that core.  x2 and x3, the
-//      framebuffer, count only on that first call: until stage-2 is on, the kernel could write anything anyway.
+//      framebuffer, and x4 and x5, the sizes of the kernel's code and read-only data, count only on that first call: until
+//      stage-2 is on, the kernel could write anything anyway.
 
 uint64_t HypervisorStage2Enable(HypervisorFrame *frame, uint32_t core)
 {
@@ -149,7 +149,10 @@ uint64_t HypervisorStage2Enable(HypervisorFrame *frame, uint32_t core)
             FindVideoCoreMemory(state, ram_size, frame->x[2], frame->x[3], &videocore);
             ReportVideoCoreMemory(state->board, &videocore);
 
-            result = HypervisorStage2Build(&state->stage2, state->board, ram_size, state->stage2.pool_base, &videocore, 0);
+            const HypervisorKernelImage kernel = {.code_size = frame->x[4], .read_only_data_size = frame->x[5]};
+
+            result = HypervisorStage2Build(&state->stage2, state->board, ram_size, state->stage2.pool_base, &videocore,
+                                           &kernel, HypervisorRamAttributes(READ_SYSREG(ID_AA64MMFR1_EL1)), 0);
         }
 
         if (result == HVC_SUCCESS)
@@ -222,8 +225,10 @@ static void PrintFault(uint32_t board, uint32_t core, uint64_t esr, uint64_t ipa
 {
     HypervisorMmioAccess decoded;
 
+    const char *permission = (((esr >> ESR_EC_SHIFT) & ESR_EC_MASK) == ESR_EC_IABT_LOWER) ? "no-execute" : "read-only";
+
     PrintAccess(board, "\nHYP S2 FAULT core=", core, esr, ipa, far, elr, spsr,
-                (ipa == IPA_UNKNOWN) ? "unknown" : (mapped ? "read-only" : Stage2ReasonName(reason)));
+                (ipa == IPA_UNKNOWN) ? "unknown" : (mapped ? permission : Stage2ReasonName(reason)));
 
     if (access == HYP_ACCESS_DEVICE_FAULT)
     {
@@ -320,19 +325,15 @@ uint64_t HypervisorStage2Fault(HypervisorFrame *frame, uint64_t esr)
     const uint64_t spsr = READ_SYSREG(SPSR_EL2);
     const uint64_t elr = READ_SYSREG(ELR_EL2);
 
-    HypervisorInjectedAbort injected;
+    HypervisorInjectedException injected;
 
     if (HypervisorInjectAbort(esr, spsr, READ_SYSREG(VBAR_EL1), READ_SYSREG(SCTLR_EL1), &injected) != 0)
     {
         HypervisorFatal(frame, HYP_VECTOR_LOWER_AARCH64_SYNC);
     }
 
-    WRITE_SYSREG(ESR_EL1, injected.esr_el1);
     WRITE_SYSREG(FAR_EL1, far);
-    WRITE_SYSREG(ELR_EL1, elr);
-    WRITE_SYSREG(SPSR_EL1, spsr);
-    WRITE_SYSREG(ELR_EL2, injected.vector);
-    WRITE_SYSREG(SPSR_EL2, injected.spsr_el2);
+    HypervisorDeliver(&injected);
 
     if (state->uart_initialized)
     {

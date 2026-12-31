@@ -74,8 +74,9 @@ extern "C"
 
     uint32_t HypCoreIndex(uint64_t mpidr);
 
-    //  MDCR_EL2 with nothing trapped and every one of the core's event counters, PMCR_EL0.N, left to EL1: HPMN = 0
-    //      isn't a safe value.
+    //  MDCR_EL2: the debug, OS lock and debug ROM registers trap, as nothing in VM 1 uses them, and every one of the core's
+    //      event counters, PMCR_EL0.N, is left to EL1: HPMN = 0 isn't a safe value.  Debug exceptions, a brk's among them,
+    //      stay EL1's (TDE clear).
 
     uint64_t HypMonitorDebugConfig(uint64_t pmcr_el0);
 

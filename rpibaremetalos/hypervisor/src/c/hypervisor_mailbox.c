@@ -15,7 +15,8 @@
 
 //  The tags the kernel sends once stage-2 is on, and the harmless reads beside them.  Allocating a framebuffer, and
 //      the settings that can reallocate it, are left out: the framebuffer is mapped once, at boot, and a new one would
-//      land in VideoCore memory, which VM 1 can't reach.
+//      land in VideoCore memory, which VM 1 can't reach.  So is setting a clock's rate: a core run out of its range makes
+//      errors, at EL2 and EL3 too.
 
 static const uint32_t ALLOWED_TAGS[] = {
     0x00000001, //  firmware version
@@ -28,7 +29,6 @@ static const uint32_t ALLOWED_TAGS[] = {
     0x00020001, //  get power state
     0x00028001, //  set power state
     0x00030002, //  get clock rate
-    0x00038002, //  set clock rate
     0x00038041, //  set GPIO state: pin 129 (WL_ON) only
     0x00030048, //  notify reboot
     0x00040003, //  get physical width and height

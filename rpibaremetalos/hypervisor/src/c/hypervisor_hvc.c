@@ -4,6 +4,8 @@
 
 #include "hypervisor_hvc.h"
 
+#include "psci.h"
+
 uint8_t HypConsoleByte(const uint64_t *words, uint32_t index)
 {
     return (uint8_t)(words[index / 8] >> (8 * (index % 8)));
@@ -43,5 +45,23 @@ void HypervisorHvcDispatch(HypervisorFrame *frame, HypConsolePutc putc, void *co
     default:
         frame->x[0] = (uint64_t)(int64_t)HVC_NOT_SUPPORTED;
         break;
+    }
+}
+
+uint32_t HypervisorSmcAllowed(uint32_t function)
+{
+    switch (function)
+    {
+    case PSCI_VERSION:
+    case PSCI_FEATURES:
+    case PSCI_SYSTEM_OFF:
+    case PSCI_SYSTEM_RESET:
+    case SUPERVISOR_SIP_VERSION:
+    case SUPERVISOR_SIP_PM_BASE:
+    case SUPERVISOR_SIP_BOOT_CHECK_TICKS:
+        return 1;
+
+    default:
+        return 0;
     }
 }

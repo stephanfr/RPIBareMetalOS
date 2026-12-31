@@ -306,13 +306,14 @@ uint32_t Stage2RangeIsIdentity(const volatile Stage2Tables *tables, uint64_t ipa
     }
 
     const uint64_t end = ipa + size;
+    const uint64_t compared = DESCRIPTOR_ATTRIBUTE_MASK & ~(STAGE2_XN | STAGE2_XN_EL1_ONLY);
 
     for (uint64_t address = ipa & ~(STAGE2_PAGE_SIZE - 1); address < end;)
     {
         Stage2Translation translation;
 
         if (!Stage2Translate(tables, address, &translation) || (translation.physical_address != address) ||
-            (translation.attributes != (attributes & DESCRIPTOR_ATTRIBUTE_MASK)))
+            ((translation.attributes & compared) != (attributes & compared)))
         {
             return 0;
         }

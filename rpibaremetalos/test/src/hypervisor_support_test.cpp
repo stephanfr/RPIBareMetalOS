@@ -358,12 +358,12 @@ namespace
         STRCMP_EQUAL("unknown board", HypBoardName(0xFF));
     }
 
-    TEST(HypervisorFormatTests, MonitorDebugConfigTrapsNothingAndLeavesEveryCounterToEL1)
+    TEST(HypervisorFormatTests, MonitorDebugConfigTrapsTheDebugRegistersAndLeavesEveryCounterToEL1)
     {
-        CHECK_EQUAL(6ull, HypMonitorDebugConfig(0x41033000ull)); //  A53 and A72: 6 counters
-        CHECK_EQUAL(6ull, HypMonitorDebugConfig(0xFFFFFFFFFFFF37FFull));
-        CHECK_EQUAL(31ull, HypMonitorDebugConfig(UINT64_MAX));
-        CHECK_EQUAL(0ull, HypMonitorDebugConfig(0));
+        CHECK_EQUAL(0xE06ull, HypMonitorDebugConfig(0x41033000ull)); //  A53 and A72: 6 counters
+        CHECK_EQUAL(0xE06ull, HypMonitorDebugConfig(0xFFFFFFFFFFFF37FFull));
+        CHECK_EQUAL(0xE1Full, HypMonitorDebugConfig(UINT64_MAX));
+        CHECK_EQUAL(0xE00ull, HypMonitorDebugConfig(0));
     }
 
     //  A UART that frees up at 'ready_at'; each look at its flag or the counter takes a tick.

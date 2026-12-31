@@ -89,6 +89,7 @@
 #define HVC_FN_LOCKDOWN (HVC_FN_BASE + 9)
 #define HVC_FN_DEVICE_TRANSFER (HVC_FN_BASE + 10)
 #define HVC_FN_USB_WINDOW (HVC_FN_BASE + 11)
+#define HVC_FN_WIFI_POWER (HVC_FN_BASE + 12)
 
 //  USB_WINDOW(base, size): the physical RAM the USB controller may DMA to, replacing any earlier window; size 0
 //      clears it.  base and size 4 KB aligned, size in (2 * HYPERVISOR_USB_MAX_TRANSFER, HYPERVISOR_USB_WINDOW_MAX],
@@ -100,6 +101,9 @@
 #define HYPERVISOR_USB_MAX_PACKET 512
 #define HYPERVISOR_USB_BUS_ALIAS 0xC0000000u //  the Pi 3's DMA alias of RAM (its DTB's dma-ranges)
 #define HYPERVISOR_USB_BUS_LIMIT 0x3F000000u //  RAM the alias reaches
+
+//  WIFI_POWER(on): drives WL_ON, the WiFi chip's power pin, high for 1 or low for 0; the caller waits for it to settle.
+//      HVC_NOT_SUPPORTED but on the Pi 5: elsewhere the firmware drives the pin, asked through MAILBOX_CALL.
 
 #define HVC_SUCCESS 0
 #define HVC_NOT_SUPPORTED (-1)

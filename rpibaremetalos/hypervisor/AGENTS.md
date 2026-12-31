@@ -39,8 +39,14 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
 - **No FP/SIMD.**  EL2 doesn't save the kernel's FP registers.  The build passes `-mgeneral-regs-only`.
 - **Unexpected exceptions are fatal.**  Every vector except a synchronous exception from a lower AArch64 EL saves
   x0-x30 and calls `HypervisorFatal`, which prints one `HYP FATAL` line once core 0 has initialized the UART, then
-  parks the core.  So does any synchronous exception from a lower EL that is neither an `hvc` nor a stage-2 abort.
-  The one exception EL2 recovers from itself is a data abort in `hypervisor_device_access.S`.
+  parks the core.  The one exception EL2 recovers from itself is a data abort in `hypervisor_device_access.S`.
+- **An instruction EL2 traps and won't carry out is undefined to VM 1.**  Anything from EL0 or EL1 that is neither an
+  `hvc`, an allowed `smc` nor a stage-2 abort comes back to EL1 as an Undefined exception at that instruction
+  (`HypervisorInjectUndefined`), with one `HYP TRAP` line: the kernel kills an EL0 task, and EL2 never stops for it.
+- **SMCs are filtered.**  `HCR_EL2.TSC` traps them, and `HypervisorSmcAllowed` lists what goes on to EL3: the version
+  calls, power off, reset, and the supervisor's own queries.  The rest get `NOT_SUPPORTED`.  `CPU_ON` stays out, as the core it
+  starts runs at EL2 from an address the caller chooses.  A trapped `smc` leaves `ELR_EL2` at the instruction, unlike an `hvc`.
+- **Debug registers are trapped** (`MDCR_EL2`), as VM 1 uses none.
 - **Device accesses made for VM 1 go through `hypervisor_device_access.S`** (`HypDeviceLoad`, `HypDeviceStore` and
   the block loops), so a device that faults (its
   clock off, a PCIe link down) comes back to the kernel as an abort instead of parking the core.  EL2's own register
@@ -49,7 +55,7 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   filter (`hypervisor_mediate.c`), and VM 1 resumes after the instruction.  Every other abort from VM 1 is injected
   into EL1 as a synchronous external abort (`hypervisor_stage2.c`), with one `HYP S2 FAULT` line: the kernel kills
   an EL0 task, and reports an EL1 fault or recovers a probe.  So is a mediated or passed-through access whose device
-  faulted; its line ends `device-fault`.  The fault path, the mediation it calls and the device-fault recovery are
+  faulted; its line ends `device-fault`.  The fault path, the mediation it calls, the device-fault recovery and the trapped instructions above are
   the only EL2 code that writes `*_EL1` registers, `ELR_EL2` or `SPSR_EL2`.
 - **HVCs return through the frame.**  A handler in `HypervisorHvcDispatch` edits only `x[0]`-`x[3]` of the
   `HypervisorFrame`; every other register comes back unchanged.  It never reads kernel memory: arguments arrive in
@@ -93,7 +99,7 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   2026-12-02 maps it at `0x1C00000000`.  The cold install adds an outbound PCIe window at the first when it is missing
   (`HypRP1WindowToAdd`), and turns UART0's clock on if it is off, before anything else touches RP1.
 - **All `*_EL1` registers, `ELR_EL2` and `SPSR_EL2`.**  The install never touches them;
-  only the stage-2 fault path does, to inject an abort or to step past an emulated access, and it puts back
+  only the exception path does, to inject an exception or to step past what it emulated, and it puts back
   `PAR_EL1` after the `AT` that finds a permission fault's IPA (`HPFAR_EL2` is UNKNOWN for those).
 - **The VideoCore mailbox, once stage-2 is on.**  `MAILBOX_CALL` sends one message at a time per core, through that
   core's bounce buffer in the pool, and holds the core at EL2 for at most `HVC_MAILBOX_SLICE_MS`: a slow reply is
@@ -119,12 +125,23 @@ and every device included, is Device-nGnRnE, as it was with the MMU off.
   only takes write permission off 4 KB device entries the build already made, so it needs no break-before-make: a
   `tlbi vmalls12e1is` after it is enough.  Any other edit of live tables would need break-before-make, which
   `stage2.c` doesn't do.
+- **The kernel's code and read-only data are read-only here too,** by the sizes the kernel gives the `STAGE2_ENABLE`
+  that builds the tables, so a kernel that remaps itself still can't write them.  Read-only data never executes.  With FEAT_XNX
+  (the Pi 5) no other RAM executes at EL1 either, though it does at EL0 (`HypervisorRamAttributes`).  The Pi 3 and Pi 4 can't
+  tell EL1 from EL0 there, so on them only the kernel's own tables keep it from running other code.  An emulated or
+  mailbox write into those pages is refused like any other that isn't to plain RAM.
 - **VM 1 sees only the device pages its drivers use.**  Each board's device windows are blocked except for the
   allowed and mediated pages listed in `hypervisor_memory.c`.  A kernel driver that touches a new device page needs
   that page added there; until it is, the access faults with `reason=blocked`.  To bring up a board, a hypervisor
   built with `HYP_ALLOW_STAGE2_AUDIT=1` and `stage2=audit` on the kernel's command line make such accesses pass
   through, reported as `HYP S2 AUDIT` lines; it can only be turned on before the tables are built.  The default build
   refuses it with `HVC_NOT_SUPPORTED`.
+- **Pins and clocks belong to the boot.**  The kernel sets them before stage-2 is on, and their pages aren't on the
+  allow-list.  What must change one later asks EL2 for just that: `WIFI_POWER` drives the WiFi chip's power pin on
+  the Pi 5, and the mailbox's filter lets through that pin on the other boards and the USB controller's power.  No message
+  may set a clock's rate or a voltage, as a core run out of its limits can fail at EL2 as well.
+- **Interrupt controllers, timers and RP1's MSI-X config stay EL1's.**  EL2 takes no interrupts, and mediating these would
+  put it on every one.  What decides where RP1 may write is read-only after `LOCKDOWN`.
 - **Mediated pages are unmapped, and every access to them traps.**  A device filter decides each access: the pure
   rules are in `hypervisor_mmio.c` (host-tested), the hardware access in `hypervisor_mediate.c`.  Only single
   general-purpose register loads and stores can be emulated (`ESR_EL2.ISV = 1`); anything else is injected back.

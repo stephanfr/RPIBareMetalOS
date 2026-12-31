@@ -41,6 +41,11 @@ _Static_assert(sizeof(HypervisorFrame) == 256, "hypervisor_vectors.S hard-codes 
 
     void HypervisorHvcDispatch(HypervisorFrame *frame, HypConsolePutc putc, void *context);
 
+    //  1 for the SMCs EL2 passes on to EL3: the version and power calls the kernel makes.  CPU_ON is left out: a core it
+    //      starts runs at EL2, at an address the kernel chooses.
+
+    uint32_t HypervisorSmcAllowed(uint32_t function);
+
 #ifdef __cplusplus
 }
 #endif

@@ -754,7 +754,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 print(f'\nFAIL [test usertask]: missing "{good}"')
                 failures += 1
 
-        # Eight cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22).  Each announces
+        # Nine cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 29).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
         # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
@@ -768,10 +768,13 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                           'case 5: invalid syscall',
                           'case 8: writing above the heap break',
                           'case 9: writing into the guard gap',
-                          'case 22: calling a kernel function'):
+                          'case 22: calling a kernel function',
+                          'case 29: reading a debug register'):
             if output.count(announced) != 1:
                 print(f'\nFAIL [test usertask]: expected exactly one "{announced}"')
                 failures += 1
+
+        check('test usertask', output, 'HYP TRAP core=', ' el=0 esr=0x62')
 
         for bad in ('Failed to move task to user space', 'NOT KILLED', 'FAILED'):
             if bad in output:
@@ -792,10 +795,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('test mutex', timeout=60)
         check('test mutex', output, 'PASS: mutex test')
 
-        # list statistics — the kernel counts every user task a fault killed: the nine test usertask cases
+        # list statistics — the kernel counts every user task a fault killed: the ten test usertask cases
         # above, the case 16 task each of the two test stage2 runs kills, and the three crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 9 + 2 + 3
+        expected_user_faults = 10 + 2 + 3
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 
@@ -1030,7 +1033,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # test wxn -- on every core, writes to kernel code and read-only data fault, and so do calls into kernel data.
         output = send_command('test wxn', timeout=30)
-        check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores')
+        # Then the kernel's own tables are changed to allow them, and stage-2 refuses, but for a call into other memory: no
+        # core here has FEAT_XNX.
+        check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores', "nor could it with its page tables changed",
+              "can't keep EL1 from running other code", 'reason=read-only', 'reason=no-execute')
 
         # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: its sockets, then the NIC's driver killed and breaking the ring protocol under it, and the service killed and
         # swapped: without its state, and with it, under open connections.  Also after the exact statistics.

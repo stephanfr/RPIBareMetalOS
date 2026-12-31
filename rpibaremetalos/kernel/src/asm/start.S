@@ -608,42 +608,6 @@ start_additional_cores:
 
 start_next_core:
 
-    cmp     x20_boardHWId, #RPI_BOARD_ENUM_RPI5
-    b.ne    check_el2_spin_table
-
-    //  EL3 arrival: all cores started by supervisor; fall through to the shared EL3 wait path.
-    //  EL2-only arrival: only core 0 reached EL3; secondary cores are held by firmware and
-    //      need releasing via PSCI CPU_ON below.
-
-    cbnz    x23_arrivedInEL3, check_el2_spin_table      //  EL3: same wait as RPi3/4
-
-    //  EL2-only: secondary cores held by firmware; start via PSCI CPU_ON
-
-    ldr     x0, =0xC4000003
-    lsl     x1, x9, #8                                  //  A76 DynamIQ: target core index in MPIDR Aff1 (bits 15:8)
-    ldr     x2, =running_in_el2                         //  PHYSICAL-ENTRY-POINT: converted to physical just below
-    ldr     x16, =S_KERNEL_VA_BASE
-    sub     x2, x2, x16                                 //  target core starts with its MMU off, so it needs a physical entry (R1)
-    mov     x3, #0                                      //  context_id - unused
-    smc     #0
-    mov     w25, w0                                     //  save the PSCI CPU_ON return status
-    cbnz    w25, next_core
-    mrs     x13, cntpct_el0
-    ldr     x14, =270000000
-    add     x14, x14, x13
-
-rpi5_wait_core_ack:
-
-    GetCoreState x9
-    cmp     w0, #CORE_SPINNING_IN_EL1
-    b.eq    next_core
-    mrs     x13, cntpct_el0
-    cmp     x13, x14
-    b.lo    rpi5_wait_core_ack
-    b       next_core
-
-check_el2_spin_table:
-
     cmp     x23_arrivedInEL3, #1
     b.ne    write_spin_table
     sev                                                 //  wake secondary cores: after BSS clear they re-assert CORE_SPINNING_IN_EL1

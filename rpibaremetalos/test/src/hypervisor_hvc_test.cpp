@@ -5,6 +5,7 @@
 #include "cpputest_support.h"
 
 #include "hypervisor_hvc.h"
+#include "psci.h"
 
 #include "platform/hypervisor.h"
 
@@ -230,6 +231,30 @@ namespace
         for (uint32_t i = 0; i < HVC_CONSOLE_WRITE_WORDS; i++)
         {
             CHECK_EQUAL(0x7878787878787878ull, words[i]);
+        }
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorSmcTests)
+    {};
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorSmcTests, OnlyVersionAndPowerCallsReachEl3)
+    {
+        const uint32_t allowed[] = {PSCI_VERSION, PSCI_FEATURES, PSCI_SYSTEM_OFF, PSCI_SYSTEM_RESET,
+                                    SUPERVISOR_SIP_VERSION, SUPERVISOR_SIP_PM_BASE, SUPERVISOR_SIP_BOOT_CHECK_TICKS};
+        const uint32_t refused[] = {PSCI_CPU_ON_64, PSCI_CPU_ON_64 & ~0x40000000u, PSCI_CPU_OFF, PSCI_CPU_SUSPEND_64, PSCI_AFFINITY_INFO_64,
+                                    SUPERVISOR_SIP_BOOT_CHECK_TICKS + 1, 0, UINT32_MAX};
+
+        for (uint32_t function : allowed)
+        {
+            CHECK_EQUAL(1U, HypervisorSmcAllowed(function));
+        }
+
+        for (uint32_t function : refused)
+        {
+            CHECK_EQUAL(0U, HypervisorSmcAllowed(function));
         }
     }
 }

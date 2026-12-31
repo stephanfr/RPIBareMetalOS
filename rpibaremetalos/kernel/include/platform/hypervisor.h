@@ -59,7 +59,8 @@ public:
     //  Stage-2 protection.  Core 0 calls StartStage2 once, before the task manager starts: it donates the MMU
     //      manager's pool to EL2 and turns stage-2 on for this core.  Every other core calls EnableStage2OnThisCore
     //      before it runs any task.  Both return an HVC result code.  The framebuffer, physical, is the one part of
-    //      the VideoCore's memory that stays mapped; it must be allocated before StartStage2.
+    //      the VideoCore's memory that stays mapped; it must be allocated before StartStage2.  From then on nothing can
+    //      write the kernel's code and read-only data, whatever its own page tables say.
 
     static int64_t StartStage2(uint64_t framebuffer_physical, uint64_t framebuffer_size);
     static int64_t EnableStage2OnThisCore();
@@ -96,7 +97,11 @@ public:
 
     static int64_t UsbWindow(uint64_t physical_base, uint64_t size);
 
-    //  Stage-2 maps only the device pages the kernel uses.  For bringing up a board, Stage2Audit, before
+    //  WIFI_POWER: the WiFi chip's power pin on the Pi 5; HVC_NOT_SUPPORTED on the others.
+
+    static int64_t WiFiPower(bool on);
+
+    //  Stage-2 maps only the device pages the kernel still uses once it is on: pins and clocks are set before.  For bringing up a board, Stage2Audit, before
     //      StartStage2, makes a blocked page pass through with a "HYP S2 AUDIT" line instead of faulting.  Lockdown,
     //      once, after the interrupt controllers are up, makes what routes the Pi 5's RP1 DMA and MSIs read-only:
     //      the root complex, MIP0 and the MSI-X table at [table_physical, + table_size).

@@ -31,6 +31,8 @@
 #include "platform/gpu_mailbox_messages.h"
 #include "platform/address_space.h"
 #include "platform/hypervisor.h"
+#include "kernel_image_config.h"
+#include "psci.h"
 #include "task/mutex.h"
 #include "task/task_impl.h"
 #include "task/wait_queue.h"
@@ -1846,6 +1848,7 @@ namespace cli::commands
             {"case 22 (kernel code)",     22 | (KernelVirtualAddressToPhysical((uint64_t)&OnlyReturns) << 8), "KILLED -- permission fault executing kernel code"},
             {"case 25 (write start page)", 25, "KILLED -- permission fault writing the read-only start information"},
             {"case 28 (management)",      28, "refused -- it has no right to the console's input or to manage the system"},
+            {"case 29 (debug register)",  29, "KILLED -- EL2 traps it, and makes it undefined"},
         };
 
         uint32_t failures = 0;
@@ -4008,6 +4011,7 @@ namespace cli::commands
         constexpr uint32_t MAILBOX_TAG_GET_BOARD_REVISION = 0x00010002;
         constexpr uint32_t MAILBOX_TAG_ALLOCATE_MEMORY = 0x0003000C;
         constexpr uint32_t MAILBOX_TAG_ALLOCATE_FRAMEBUFFER = 0x00040001;
+        constexpr uint32_t MAILBOX_TAG_SET_CLOCK_RATE = 0x00038002;
         constexpr uint32_t MAILBOX_WORDS = 7; //  header, one tag with a 4-byte value, end tag
         constexpr size_t MAILBOX_BUFFER_SIZE = 64;
 
@@ -4090,16 +4094,55 @@ namespace cli::commands
             BuildMailboxMessage(message, MAILBOX_TAG_ALLOCATE_FRAMEBUFFER);
             failures += CheckResult(context, "mailbox call allocating a framebuffer", HVC_INVALID_PARAMETER, SendMailboxMessage(message)) ? 0 : 1;
 
+            BuildMailboxMessage(message, MAILBOX_TAG_SET_CLOCK_RATE);
+            failures += CheckResult(context, "mailbox call setting a clock's rate", HVC_INVALID_PARAMETER, SendMailboxMessage(message)) ? 0 : 1;
+
             BuildMailboxMessage(message, MAILBOX_TAG_GET_BOARD_REVISION);
             failures += CheckResult(context, "mailbox call whose size word disagrees", HVC_INVALID_PARAMETER,
                                     SendMailboxMessage(message, 0, (MAILBOX_WORDS + 1) * 4)) ? 0 : 1;
             failures += CheckResult(context, "mailbox call from a misaligned address", HVC_INVALID_PARAMETER, SendMailboxMessage(message, 4)) ? 0 : 1;
             failures += CheckResult(context, "mailbox call from the hypervisor's pool", HVC_INVALID_PARAMETER,
                                     Hypervisor::MailboxCall(MMUManager::Instance().HypervisorPoolPhysical(), MAILBOX_WORDS * 4)) ? 0 : 1;
+            failures += CheckResult(context, "mailbox call from the kernel's code", HVC_INVALID_PARAMETER,
+                                    Hypervisor::MailboxCall(KERNEL_LOAD_ADDRESS, MAILBOX_WORDS * 4)) ? 0 : 1;
 
             __os_dynamic_heap_resource.deallocate(const_cast<uint32_t *>(message), MAILBOX_BUFFER_SIZE, 64);
 
             return failures;
+        }
+    }
+
+    namespace hypervisor_test
+    {
+        //  EL3 ignores an smc's immediate, so only EL2 can refuse one for it.
+
+        int64_t VersionWithAnImmediate()
+        {
+            register uint64_t x0 asm("x0") = PSCI_VERSION;
+            asm volatile("smc #1" : "+r"(x0) : : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+
+            return static_cast<int64_t>(x0);
+        }
+
+        uint32_t CheckSupervisorCalls(CLISessionContext &context)
+        {
+            uint32_t failures = 0;
+
+            failures += CheckResult(context, "an smc for the PSCI version", PSCI_VERSION_1_1, PSCICall(PSCI_VERSION)) ? 0 : 1;
+            failures += CheckResult(context, "an smc for the supervisor's version", SUPERVISOR_VERSION, PSCICall(SUPERVISOR_SIP_VERSION)) ? 0 : 1;
+            failures += CheckResult(context, "an smc asking for PSCI SYSTEM_RESET", PSCI_RET_SUCCESS, PSCICall(PSCI_FEATURES, PSCI_SYSTEM_RESET)) ? 0 : 1;
+            failures += CheckResult(context, "an smc with an immediate", PSCI_RET_NOT_SUPPORTED, VersionWithAnImmediate()) ? 0 : 1;
+            failures += CheckResult(context, "an smc to start a core", PSCI_RET_NOT_SUPPORTED, PSCICall(PSCI_CPU_ON_64, 1, KERNEL_LOAD_ADDRESS)) ? 0 : 1;
+
+            return failures;
+        }
+
+        uint32_t CheckWiFiPowerArguments(CLISessionContext &context)
+        {
+            const bool pi5 = GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5;
+
+            return CheckResult(context, "a WiFi power state that is neither", pi5 ? HVC_INVALID_PARAMETER : HVC_NOT_SUPPORTED,
+                               Hypervisor::Call(HVC_FN_WIFI_POWER, {2}).x0) ? 0 : 1;
         }
     }
 
@@ -4195,6 +4238,8 @@ namespace cli::commands
         failures += CheckResult(context, "version after the update checks", version.x0, Hypervisor::Call(HVC_FN_VERSION, {}).x0) ? 0 : 1;
 
         failures += CheckMailboxCall(context);
+        failures += CheckSupervisorCalls(context);
+        failures += CheckWiFiPowerArguments(context);
 
         if (failures == 0)
         {
@@ -4713,6 +4758,8 @@ namespace cli::commands
 
             failures += CheckResult(context, "a buffer in EL2's pool", HVC_INVALID_PARAMETER,
                                     Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, MMUManager::Instance().HypervisorPoolPhysical(), 4, HVC_TRANSFER_TO_BUFFER}).x0) ? 0 : 1;
+            failures += CheckResult(context, "a buffer in the kernel's code", HVC_INVALID_PARAMETER,
+                                    Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, KERNEL_LOAD_ADDRESS, 4, HVC_TRANSFER_TO_BUFFER}).x0) ? 0 : 1;
             failures += CheckResult(context, "a register past the test device's", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(MmioTestPage() + HYPERVISOR_MMIO_TEST_SIZE, words, 4, false)) ? 0 : 1;
             failures += CheckResult(context, "an SD controller register that isn't its data port", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(sd_controller + 0x24, words, 4, false)) ? 0 : 1;
             failures += CheckResult(context, "a direction that is neither", HVC_INVALID_PARAMETER,
@@ -4841,6 +4888,23 @@ namespace cli::commands
             }
         }
 
+        //  What sets pins and clocks, which the kernel is done with before stage-2 is on.
+
+        struct PinOrClockPage
+        {
+            RPIBoardType board_;
+            uint64_t physical_;
+        };
+
+        constexpr PinOrClockPage PIN_AND_CLOCK_PAGES[] = {
+            {RPIBoardType::RPI3, 0x3F200000},
+            {RPIBoardType::RPI4, 0xFE200000},
+            {RPIBoardType::RPI5, 0x107D508000},
+            {RPIBoardType::RPI5, 0x1F00018000},
+            {RPIBoardType::RPI5, 0x1F000D0000},
+            {RPIBoardType::RPI5, 0x1F000F0000},
+        };
+
         //  Writes back what the register holds, so nothing changes if the write gets through.
 
         bool RewriteFaults(uint64_t physical_address)
@@ -4884,6 +4948,16 @@ namespace cli::commands
                 context << minstd::format(buffer, "  FAIL: a read of the blocked DMA controller at {:#x} {}\n", BlockedDmaPage(),
                                           audit ? "faulted in audit mode" : "returned data");
                 failures++;
+            }
+
+            for (const PinOrClockPage &page : PIN_AND_CLOCK_PAGES)
+            {
+                if ((page.board_ == GetPlatformInfo().GetBoardType()) && (ReadFaults(page.physical_) == audit))
+                {
+                    context << minstd::format(buffer, "  FAIL: a read of the pin or clock registers at {:#x} {}\n", page.physical_,
+                                              audit ? "faulted in audit mode" : "returned data");
+                    failures++;
+                }
             }
 
             if (!Hypervisor::LockedDown())

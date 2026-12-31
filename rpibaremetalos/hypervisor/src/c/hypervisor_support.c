@@ -16,6 +16,10 @@
 
 #define MPIDR_MT (1ul << 24)
 
+#define MDCR_TDA (1ull << 9)
+#define MDCR_TDOSA (1ull << 10)
+#define MDCR_TDRA (1ull << 11)
+
 #define MAILBOX_TAG_GET_CLOCK_RATE 0x00030002u
 #define MAILBOX_CLOCK_RATE_VALUE_BYTES 8u //  clock id, then rate
 #define MAILBOX_TAG_GET_VC_MEMORY 0x00010006u
@@ -71,7 +75,7 @@ uint32_t HypFormatDecimal(char *buffer, uint64_t value)
 
 uint64_t HypMonitorDebugConfig(uint64_t pmcr_el0)
 {
-    return (pmcr_el0 >> 11) & 0x1F;
+    return MDCR_TDRA | MDCR_TDOSA | MDCR_TDA | ((pmcr_el0 >> 11) & 0x1F);
 }
 
 uint32_t HypWaitWhileBusy(const HypTimedWait *wait, uint64_t limit)

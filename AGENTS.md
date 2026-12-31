@@ -327,8 +327,10 @@ short suite on it.
 Nothing in the kernel is both writable and executable.  Code is read-only, `.rodata` is read-only and never executes, and
 all other memory never executes, on every core (`SCTLR_EL1.WXN`).  A write to a `const` object faults and stops the
 kernel, so don't cast `const` away to write.  A new linker section goes on the right side of `__rodata_start` and
-`__rodata_end` (`kernel/link.template.ld`), as the page tables follow those symbols (`platform_mmu.h`).  `test wxn`
-checks it.
+`__rodata_end` (`kernel/link.template.ld`), as the page tables follow those symbols (`platform_mmu.h`).  Stage-2 holds the
+same for code and `.rodata`, whatever the kernel's own tables say (`hypervisor/AGENTS.md`).  `test wxn` checks both.
+
+Pins and clocks are set in `InitializePlatform()`, before stage-2 is on.  Their registers can't be reached after that.
 
 ## Floating Point and SIMD
 

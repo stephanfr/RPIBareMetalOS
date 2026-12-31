@@ -5,11 +5,19 @@
 #include "cli/test_command.h"
 
 #include <format>
+#include <string.h>
 #include <string_view>
 
 #include "asm_globals.h"
 #include "asm_utility.h"
 #include "heaps.h"
+
+#include "devices/console_proxy.h"
+#include "platform/address_space_layout.h"
+#include "platform/memory_manager.h"
+#include "platform/mmu_manager.h"
+#include "platform/page_buffer.h"
+#include "platform/platform_mmu.h"
 #include "task/runnable.h"
 #include "task/tasks.h"
 
@@ -88,6 +96,131 @@ namespace cli::commands
         };
 
         constexpr uint32_t EXPECTATION_COUNT = sizeof(EXPECTATIONS) / sizeof(EXPECTATIONS[0]);
+
+        //  What a kernel gone wrong could do: map memory as it likes.  Stage-2, which it can't change, has to refuse.
+        //      Nothing else uses this page of read-only data, so its mapping can point elsewhere for a while.
+
+        constexpr uint64_t PAGE_SIZE = MemoryManager::DEFAULT_PAGE_SIZE;
+
+        alignas(PAGE_SIZE) const uint32_t remapped_page[PAGE_SIZE / sizeof(uint32_t)] = {RETURN_INSTRUCTION};
+
+        VMSAv8_64_DESCRIPTOR &PageEntry(uint64_t address)
+        {
+            const uint64_t *table = MMUManager::Instance().KernelPageTableL1();
+
+            for (uint32_t shift = 30; shift > 12; shift -= 9)
+            {
+                VMSAv8_64_DESCRIPTOR entry;
+                entry.Raw64 = table[(address >> shift) & 511];
+                table = reinterpret_cast<const uint64_t *>(PhysicalToKernelVirtualAddress(static_cast<uint64_t>(entry.Address) * PAGE_SIZE));
+            }
+
+            return *reinterpret_cast<VMSAv8_64_DESCRIPTOR *>(const_cast<uint64_t *>(&table[(address >> 12) & 511]));
+        }
+
+        //  Points remapped_page at other memory, and back again at the end.
+
+        class Remapping
+        {
+        public:
+            Remapping(uint64_t physical, Stage2AccessPermission access, bool executable)
+                : entry_(PageEntry(reinterpret_cast<uint64_t>(remapped_page))), original_(entry_)
+            {
+                VMSAv8_64_DESCRIPTOR changed = original_;
+
+                changed.Address = physical / PAGE_SIZE;
+                changed.S2AP = access;
+                changed.PXN = executable ? 0 : 1;
+
+                Replace(changed);
+            }
+
+            ~Remapping()
+            {
+                Replace(original_);
+            }
+
+            Remapping(const Remapping &) = delete;
+            Remapping &operator=(const Remapping &) = delete;
+
+        private:
+            VMSAv8_64_DESCRIPTOR &entry_;
+            const VMSAv8_64_DESCRIPTOR original_;
+
+            static void Invalidate()
+            {
+                asm volatile("dsb ishst\n tlbi vaae1is, %0\n dsb ish\n isb" ::"r"((reinterpret_cast<uint64_t>(remapped_page) >> 12) & 0xFFFFFFFFFFFULL) : "memory");
+            }
+
+            void Replace(VMSAv8_64_DESCRIPTOR descriptor)
+            {
+                volatile uint64_t &entry = entry_.Raw64;
+
+                entry = 0;
+                Invalidate();
+                entry = descriptor.Raw64;
+                Invalidate();
+            }
+        };
+
+        uint32_t CheckRemapped(CLISessionContext &context)
+        {
+            const uint64_t code = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(&__start));
+            const uint64_t read_only_data = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(remapped_page));
+            uint32_t failures = 0;
+
+            FlushConsole();     //  EL2 reports each fault on the UART itself
+
+            const auto expect = [&](const char *access, bool faulted, bool should_fault)
+            {
+                if (faulted != should_fault)
+                {
+                    context << "  FAIL: with the kernel's tables changed, " << access << (faulted ? " faulted\n" : " got through\n");
+                    failures++;
+                }
+            };
+
+            {
+                Remapping writable(code, Stage2AccessPermission::EL1_READ_WRITE, false);
+                expect("a write to code", StoreFaults(remapped_page), true);
+            }
+
+            {
+                Remapping writable(read_only_data, Stage2AccessPermission::EL1_READ_WRITE, false);
+                expect("a write to read-only data", StoreFaults(remapped_page), true);
+            }
+
+            {
+                Remapping executable(read_only_data, Stage2AccessPermission::EL1_READ_ONLY, true);
+                expect("a call into read-only data", CallFaults(remapped_page), true);
+            }
+
+            //  Only a core whose stage-2 tells EL1 from EL0 can keep EL1 from running what a program might.
+
+            uint64_t features;
+            asm volatile("mrs %0, id_aa64mmfr1_el1" : "=r"(features));
+
+            const bool refuses_other_code = ((features >> 28) & 0xF) != 0;
+            const PageBuffer page(PAGE_SIZE);
+
+            if (!page.Allocated())
+            {
+                context << "  FAIL: no memory for a page of code\n";
+                return failures + 1;
+            }
+
+            memcpy(page.Data(), &RETURN_INSTRUCTION, sizeof(RETURN_INSTRUCTION));
+
+            {
+                Remapping executable(KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(page.Data())), Stage2AccessPermission::EL1_READ_ONLY, true);
+                expect("a call into writable memory", CallFaults(remapped_page), refuses_other_code);
+            }
+
+            context << (refuses_other_code ? "  the hypervisor lets EL1 run the kernel's code only\n"
+                                           : "  this core's stage-2 can't keep EL1 from running other code\n");
+
+            return failures;
+        }
 
         class Checker : public Runnable
         {
@@ -191,6 +324,15 @@ namespace cli::commands
         {
             context << minstd::format(buffer, "  code and read-only data refused writes, and data refused calls, on {} cores\n", cores);
         }
+
+        const uint32_t remapped_failures = wxn_test::CheckRemapped(context);
+
+        if (remapped_failures == 0)
+        {
+            context << "  nor could it with its page tables changed\n";
+        }
+
+        failures += remapped_failures;
 
         context << ((failures == 0) ? "PASS: wxn test\n" : "FAIL: wxn test\n");
     }

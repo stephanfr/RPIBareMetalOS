@@ -50,6 +50,7 @@
 //                failure count as case 18 does; with CASE_27_UNTIL_STOPPED also once connected, and then streams until the
 //                gauge is CASE_27_STOP
 //      28 -> asks for the console's input, a halt, a kernel command and the drivers' state, as only the command line may  -> refused
+//      29 -> reads a debug register            -> EL2 traps it, and it is undefined
 
 #include <stdint.h>
 
@@ -2245,6 +2246,18 @@ int main(const StartInformation *start)
                                 (sc_Manage(MANAGEMENT_START_COMMAND, command, sizeof(command) - 1) == SYS_NOT_PERMITTED);
 
             sc_Write(refused ? "case 28: management refused OK\n" : "case 28: FAIL management was not refused\n");
+            break;
+        }
+
+        case 29:
+        {
+            uint64_t status;
+
+            sc_Write("case 29: reading a debug register\n");
+            sc_Sleep(20000);    //  for the line to go out, as EL2's report doesn't wait for it
+            __asm__ volatile("mrs %0, mdccsr_el0" : "=r"(status));
+
+            sc_Write("case 29: NOT KILLED\n");
             break;
         }
 
