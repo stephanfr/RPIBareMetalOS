@@ -21,6 +21,7 @@
 #include "devices/usb_chip.h"
 #include "devices/user_devices.h"
 #include "devices/user_device_registry.h"
+#include "devices/video/screen.h"
 #include "devices/wifi_chip.h"
 #include "heaps.h"
 #include "platform/page_buffer.h"
@@ -147,6 +148,10 @@ namespace
                                     .start_at_boot_ = Always},
                                    CapabilityFor(UserDeviceId::CONSOLE_UART));
 
+    constexpr DeviceDriver VIDEO({.name_ = "video", .file_ = "drivers/video.drv", .bundled_ = "bundle:video", .serves_ = CapabilityFor(ChannelId::VIDEO),
+                                  .argument_ = VideoDriverArgument, .start_at_boot_ = ScreenPresent, .optional_ = true, .background_ = true},
+                                 CapabilityFor(UserDeviceId::FRAMEBUFFER));
+
     constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .serves_ = CapabilityFor(ChannelId::SD_CARD),
                                     .argument_ = SDCardDriverArgument, .start_at_boot_ = Always},
                                    CapabilityFor(UserDeviceId::SD_CARD));
@@ -174,7 +179,7 @@ namespace
 #ifdef WITH_TESTS
         TEST_ECHO, TEST_NIC,
 #endif
-        HW_RNG, CONSOLE, SD_CARD, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
+        HW_RNG, CONSOLE, VIDEO, SD_CARD, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
 
     static_assert(sizeof(PROGRAMS) / sizeof(PROGRAMS[0]) == static_cast<uint32_t>(ProgramId::COUNT), "a definition per program");
 
@@ -710,7 +715,7 @@ namespace
 
                 if (slot.refused_.load(minstd::memory_order_acquire) == process.Id())
                 {
-                    if (!program.OnTheCard())
+                    if (program.Required())
                     {
                         StopForWantOf(program);
                     }
@@ -1332,7 +1337,7 @@ bool AwaitBundlePrograms()
 
     for (const SystemProgram &program : PROGRAMS)
     {
-        while (!program.OnTheCard() && !Serving(program))
+        while (program.Required() && !Serving(program))
         {
             if (waited >= BUNDLE_PROGRAMS_LIMIT)
             {

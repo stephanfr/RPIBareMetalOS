@@ -4,15 +4,18 @@
 
 #include "cpputest_support.h"
 
-#include "devices/video/screen_text.h"
+#include <string_view>
 
-#include "heaps.h"
+#include "../../userland/drivers/video/screen_text.h"
 
 namespace
 {
     using minstd::string_view;
 
-    void Print(ScreenText &screen, string_view text)
+    using SmallScreen = ScreenText<8, 4>;
+
+    template <typename Screen>
+    void Print(Screen &screen, string_view text)
     {
         for (size_t i = 0; i < text.length(); i++)
         {
@@ -20,11 +23,26 @@ namespace
         }
     }
 
-    void CheckRows(const ScreenText &screen, string_view first, string_view second, string_view third)
+    template <typename Screen>
+    bool RowIs(const Screen &screen, uint32_t row, string_view expected)
     {
-        CHECK_TRUE(screen.Row(0) == first);
-        CHECK_TRUE(screen.Row(1) == second);
-        CHECK_TRUE(screen.Row(2) == third);
+        for (uint32_t column = 0; column < screen.Columns(); column++)
+        {
+            if (screen.At(column, row) != expected[column])
+            {
+                return false;
+            }
+        }
+
+        return screen.Columns() == expected.length();
+    }
+
+    template <typename Screen>
+    void CheckRows(const Screen &screen, string_view first, string_view second, string_view third)
+    {
+        CHECK_TRUE(RowIs(screen, 0, first));
+        CHECK_TRUE(RowIs(screen, 1, second));
+        CHECK_TRUE(RowIs(screen, 2, third));
     }
 
 #pragma GCC diagnostic push
@@ -35,19 +53,29 @@ namespace
 
     TEST(ScreenTextTests, StartsBlankAndShowsWhatIsWritten)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 5, 3);
+        SmallScreen screen(5, 3);
 
         CheckRows(screen, "     ", "     ", "     ");
 
         Print(screen, "ab\nc");
 
         CheckRows(screen, "ab   ", "c    ", "     ");
-        CHECK_EQUAL(0, screen.Row(3).length());
+    }
+
+    TEST(ScreenTextTests, PlacesOffTheScreenAreBlank)
+    {
+        SmallScreen screen(5, 3);
+
+        Print(screen, "abcdefghijklmno");
+
+        CHECK_EQUAL(' ', screen.At(5, 0));
+        CHECK_EQUAL(' ', screen.At(0, 3));
+        CHECK_EQUAL(' ', screen.At(0xFFFFFFFF, 0xFFFFFFFF));
     }
 
     TEST(ScreenTextTests, CursorKeysMoveWithoutErasing)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 5, 3);
+        SmallScreen screen(5, 3);
 
         Print(screen, "abc\rX\n\b\bde\bY");
 
@@ -60,7 +88,7 @@ namespace
 
     TEST(ScreenTextTests, FullRowGoesOnInTheNext)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 5, 3);
+        SmallScreen screen(5, 3);
 
         Print(screen, "abcdefg");
 
@@ -69,7 +97,7 @@ namespace
 
     TEST(ScreenTextTests, ScrollsForAsLongAsLinesCome)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 5, 3);
+        SmallScreen screen(5, 3);
 
         Print(screen, "1\n2\n3");
         CheckRows(screen, "1    ", "2    ", "3    ");
@@ -89,19 +117,35 @@ namespace
 
     TEST(ScreenTextTests, CharactersWithoutAGlyphBecomeQuestionMarks)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 5, 3);
+        SmallScreen screen(5, 3);
 
         Print(screen, "\x7F\x80\xFF");
 
         CheckRows(screen, "\x7F??  ", "     ", "     ");
     }
 
+    TEST(ScreenTextTests, AScreenLargerThanTheTextCanBeIsUsedInPart)
+    {
+        SmallScreen screen(100, 100);
+
+        CHECK_EQUAL(8U, screen.Columns());
+        CHECK_EQUAL(4U, screen.Rows());
+
+        Print(screen, "1\n2\n3\n4\n12345678X");
+
+        CheckRows(screen, "3       ", "4       ", "12345678");
+        CHECK_TRUE(RowIs(screen, 3, "X       "));
+    }
+
     TEST(ScreenTextTests, NoScreenTakesNothing)
     {
-        ScreenText screen(__os_dynamic_heap_resource, 0, 0);
+        SmallScreen no_columns(0, 3);
+        SmallScreen no_rows(5, 0);
 
-        Print(screen, "abc\n");
+        Print(no_columns, "abc\n");
+        Print(no_rows, "abc\n");
 
-        CHECK_EQUAL(0, screen.Row(0).length());
+        CHECK_EQUAL(' ', no_columns.At(0, 0));
+        CHECK_EQUAL(' ', no_rows.At(0, 0));
     }
 }

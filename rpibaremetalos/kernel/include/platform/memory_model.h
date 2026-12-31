@@ -36,7 +36,7 @@ struct UserSpaceLayout
     uint64_t device_base;       //  device windows from here to device_top
     uint64_t device_top;
     uint64_t heap_base;         //  sc_Malloc grows up from here
-    uint64_t heap_top;          //  exclusive ceiling for the heap (== guard_bottom)
+    uint64_t heap_top;          //  exclusive ceiling for the heap
     uint64_t guard_bottom;      //  [guard_bottom, stack_bottom) is never mapped
     uint64_t stack_bottom;      //  [stack_bottom, stack_top) is the user stack
     uint64_t stack_top;         //  exclusive; user stack grows down from here

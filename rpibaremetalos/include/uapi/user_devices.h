@@ -82,6 +82,12 @@
 
 #define DEVICE_NAME_USB             "usb"
 
+//  The screen's memory, which the firmware set aside at boot for the resolution that the monitor asked for.  It has no registers:
+//      sc_DeviceOpen gives the address of the first pixel, in memory mapped Normal non-cacheable, so any store will do.  Its shape is
+//      in the driver's argument (video.h).  Without a monitor there may be none.
+
+#define DEVICE_NAME_FRAMEBUFFER     "framebuffer"
+
 //  Device registers take single 32-bit loads and stores, or a byte store where a register needs one.  A load or store pair, or one that writes back its base
 //      register, can't be emulated where EL2 traps the page, so these pin the instruction rather than leave it to the
 //      compiler.

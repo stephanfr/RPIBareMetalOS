@@ -25,6 +25,7 @@ typedef enum class UserDeviceId : uint32_t
     SD_CARD,
     WIFI_SDIO,
     USB,
+    FRAMEBUFFER,
 
     COUNT
 } UserDeviceId;
@@ -47,7 +48,7 @@ struct UserDeviceDescriptor
     UserDeviceId id;
     const char *name;
     uint64_t registers_physical;        //  page aligned
-    uint64_t registers_size;            //  whole pages, at most USER_DEVICE_SLOT
+    uint64_t registers_size;            //  whole pages, at most USER_DEVICE_SLOT, or for the framebuffer USER_FRAMEBUFFER_SIZE
     Interrupts interrupt;               //  NO_SUCH_INTERRUPT when it has none
     uint64_t dma_size = 0;              //  whole pages of memory for its DMA (uapi/user_devices.h)
 };

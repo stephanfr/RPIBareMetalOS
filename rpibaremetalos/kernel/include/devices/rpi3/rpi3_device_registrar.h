@@ -11,7 +11,6 @@
 #include "devices/device_registrar.h"
 #include "devices/gpio.h"
 #include "devices/uart_base.h"
-#include "devices/video/console_video_framebuffer.h"
 
 #include "rpi3_uart0.h"
 #include "rpi3_uart1.h"
@@ -46,16 +45,5 @@ public:
 //        auto uart1 = make_static_unique<RPi3UART1>(BaudRates::BAUD_RATE_9600, "DEBUG", 25000000);
 //        uart1->Initialize();
 //        GetOSEntityRegistry().AddEntity(uart1);
-
-        // Register HDMI framebuffer console
-
-        auto fb_console = make_static_unique<ConsoleVideoFrameBuffer>( "HDMI",
-                                                                       VideoFrameBuffer::PackColor(0x00, 0xFF, 0x00),
-                                                                       VideoFrameBuffer::PackColor(0x00, 0x00, 0x00) );
-
-        if (fb_console->IsAllocated())
-        {
-            GetOSEntityRegistry().AddEntity(fb_console);
-        }
     }
 };

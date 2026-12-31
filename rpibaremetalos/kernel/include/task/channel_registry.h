@@ -20,6 +20,7 @@
 #include "uapi/packet_ring.h"
 #include "uapi/sd_card.h"
 #include "uapi/usb.h"
+#include "uapi/video.h"
 #include "uapi/wifi.h"
 
 typedef enum class ChannelId : uint32_t
@@ -30,6 +31,7 @@ typedef enum class ChannelId : uint32_t
 #endif
     HW_RNG,
     CONSOLE,
+    VIDEO,
     SD_CARD,
     WIFI,
     USB,
@@ -67,6 +69,7 @@ constexpr ChannelDefinition CHANNELS[] = {
 #endif
     {.id_ = ChannelId::HW_RNG, .name_ = CHANNEL_NAME_HW_RNG},
     {.id_ = ChannelId::CONSOLE, .name_ = CHANNEL_NAME_CONSOLE, .data_size_ = CONSOLE_DATA_SIZE},
+    {.id_ = ChannelId::VIDEO, .name_ = CHANNEL_NAME_VIDEO, .data_size_ = VIDEO_DATA_SIZE},
     {.id_ = ChannelId::SD_CARD, .name_ = CHANNEL_NAME_SD_CARD, .data_size_ = SD_CARD_DATA_SIZE},
     {.id_ = ChannelId::WIFI, .name_ = CHANNEL_NAME_WIFI, .data_size_ = PACKET_RING_DATA_SIZE, .packet_rings_ = true},
     {.id_ = ChannelId::USB, .name_ = CHANNEL_NAME_USB, .data_size_ = USB_DATA_SIZE},

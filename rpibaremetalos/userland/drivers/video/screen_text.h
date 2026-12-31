@@ -4,30 +4,27 @@
 
 #pragma once
 
-#include <stddef.h>
 #include <stdint.h>
-#include <string.h>
-
-#include <buffer>
-#include <memory_resource>
-#include <string_view>
 
 //  The characters on a text screen, which scrolls as a line is added at its end.  Nothing here takes long: a scroll clears one
-//      row.  Not locked.
+//      row.
 
+template <uint32_t MAX_COLUMNS, uint32_t MAX_ROWS>
 class ScreenText
 {
 public:
-    ScreenText(minstd::pmr::memory_resource &resource, uint32_t columns, uint32_t rows)
-        : text_(resource, static_cast<size_t>(columns) * rows),
-          columns_(columns),
-          rows_(rows)
+    ScreenText(uint32_t columns, uint32_t rows)
+        : columns_((columns < MAX_COLUMNS) ? columns : MAX_COLUMNS),
+          rows_((rows < MAX_ROWS) ? rows : MAX_ROWS)
     {
         for (uint32_t row = 0; row < rows_; row++)
         {
             ClearRow(row);
         }
     }
+
+    ScreenText(const ScreenText &) = delete;
+    ScreenText &operator=(const ScreenText &) = delete;
 
     uint32_t Columns() const
     {
@@ -41,7 +38,7 @@ public:
 
     void Put(char c)
     {
-        if (text_.buffer_size() == 0)
+        if ((columns_ == 0) || (rows_ == 0))
         {
             return;
         }
@@ -61,7 +58,7 @@ public:
             break;
 
         default:
-            text_.data()[Start(row_) + column_] = (static_cast<uint8_t>(c) < 128) ? c : '?';
+            text_[Place(row_)][column_] = (static_cast<uint8_t>(c) < 128) ? c : '?';
 
             if (++column_ == columns_)
             {
@@ -70,15 +67,14 @@ public:
         }
     }
 
-    //  From the top.  Good until the next Put().
+    //  From the top left.  A space for a place that isn't on the screen.
 
-    minstd::string_view Row(uint32_t row) const
+    char At(uint32_t column, uint32_t row) const
     {
-        return (row < rows_) ? minstd::string_view(text_.data() + Start(row), columns_) : minstd::string_view();
+        return ((column < columns_) && (row < rows_)) ? text_[Place(row)][column] : ' ';
     }
 
 private:
-    minstd::heap_buffer<char> text_;        //  rows in a ring
     const uint32_t columns_;
     const uint32_t rows_;
 
@@ -86,14 +82,19 @@ private:
     uint32_t column_ = 0;
     uint32_t row_ = 0;
 
-    size_t Start(uint32_t row) const
+    char text_[MAX_ROWS][MAX_COLUMNS];      //  rows in a ring
+
+    uint32_t Place(uint32_t row) const
     {
-        return static_cast<size_t>((top_ + row) % rows_) * columns_;
+        return (top_ + row) % rows_;
     }
 
     void ClearRow(uint32_t row)
     {
-        memset(text_.data() + Start(row), ' ', columns_);
+        for (char &c : text_[Place(row)])
+        {
+            c = ' ';
+        }
     }
 
     void NextRow()

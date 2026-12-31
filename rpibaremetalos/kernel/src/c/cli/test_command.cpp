@@ -15,7 +15,7 @@
 #include "devices/usb_chip.h"
 #include "devices/usb_calls.h"
 #include "devices/user_devices.h"
-#include "devices/video/console_video_framebuffer.h"
+#include "devices/video/screen.h"
 #include "devices/rng_entity.h"
 #include "services/program_manager.h"
 #include "signed_image.h"
@@ -27,6 +27,8 @@
 #include "task/runnable.h"
 #include "heaps.h"
 
+#include "platform/gpu_mailbox.h"
+#include "platform/gpu_mailbox_messages.h"
 #include "platform/address_space.h"
 #include "platform/hypervisor.h"
 #include "task/mutex.h"
@@ -4360,8 +4362,8 @@ namespace cli::commands
 
             const uint64_t base = tag.GetBaseAddress() & 0x3FFFFFFF;
             const uint64_t end = base + tag.GetSizeInBytes();
-            const uint64_t framebuffer = VideoFrameBuffer::AllocatedPhysicalBase() & ~(PAGE - 1);
-            const uint64_t framebuffer_end = (VideoFrameBuffer::AllocatedPhysicalBase() + VideoFrameBuffer::AllocatedSizeInBytes() + PAGE - 1) & ~(PAGE - 1);
+            const uint64_t framebuffer = GetVideoFrameBuffer().PhysicalBase() & ~(PAGE - 1);
+            const uint64_t framebuffer_end = (GetVideoFrameBuffer().PhysicalBase() + GetVideoFrameBuffer().SizeInBytes() + PAGE - 1) & ~(PAGE - 1);
 
             context << minstd::format(buffer, "  VideoCore memory {:#x}-{:#x}, framebuffer {:#x}-{:#x}\n", base, end, framebuffer, framebuffer_end);
 
@@ -4397,13 +4399,13 @@ namespace cli::commands
 
             //  Flipping the display changes only the virtual offset, which EL2 lets through.
 
-            auto display = GetOSEntityRegistry().GetEntityByAlias<ConsoleVideoFrameBuffer>("HDMI");
+            VideoFrameBuffer &display = GetVideoFrameBuffer();
 
-            if (display.Successful())
+            if (display.IsAllocated())
             {
-                context << minstd::format(buffer, "  framebuffer: {} buffer(s)\n", display->BufferCount());
+                context << minstd::format(buffer, "  framebuffer: {} buffer(s)\n", display.BufferCount());
 
-                if ((display->BufferCount() > 1) && (!display->Show(1) || (display->ShownBuffer() != 1) || !display->Show(0)))
+                if ((display.BufferCount() > 1) && (!display.Show(1) || (display.ShownBuffer() != 1) || !display.Show(0)))
                 {
                     context << "  FAIL: flipping the framebuffer through EL2 failed\n";
                     failures++;
@@ -6455,6 +6457,114 @@ namespace cli::commands
             return 0;
         }
 
+        //  How many rows of characters on the screen have a pixel that isn't black.
+
+        uint32_t WrittenRows()
+        {
+            constexpr uint32_t CELL_HEIGHT = 8;
+
+            const VideoFrameBuffer &screen = GetVideoFrameBuffer();
+            const uint64_t pixels = PhysicalToKernelVirtualAddress(screen.PhysicalBase());
+
+            uint32_t written = 0;
+
+            for (uint32_t row = 0; row < screen.Height() / CELL_HEIGHT; row++)
+            {
+                const uint64_t start = pixels + (static_cast<uint64_t>(row) * CELL_HEIGHT * screen.Pitch());
+                const uint64_t end = start + (CELL_HEIGHT * screen.Pitch());
+                bool blank = true;
+
+                for (uint64_t pixel = start; blank && (pixel + sizeof(uint32_t) <= end); pixel += sizeof(uint32_t))
+                {
+                    blank = (*reinterpret_cast<const volatile uint32_t *>(pixel) == 0);
+                }
+
+                written += blank ? 0 : 1;
+            }
+
+            return written;
+        }
+
+        //  The video driver swapped, then killed and the screen blanked before it is started again: it draws the text that was there
+        //      before.
+
+        uint32_t CheckVideo(CLISessionContext &context)
+        {
+            //  Rows that may go blank between two looks, as the screen scrolls.
+
+            constexpr uint32_t SCROLLED = 10;
+            constexpr uint32_t ALL_ROWS_POLLS = 200;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            if (!ScreenPresent())
+            {
+                context << "  video: no screen here\n";
+                return 0;
+            }
+
+            const VideoFrameBuffer &screen = GetVideoFrameBuffer();
+            ProgramStatus before = GetProgramStatus(ProgramId::VIDEO);
+            const uint32_t written = WrittenRows();
+
+            if ((before.state != ProgramState::RUNNING) || (UserDeviceOwner(UserDeviceId::FRAMEBUFFER) != before.process_id) || (written == 0))
+            {
+                context << minstd::format(buffer, "  FAIL: the video driver is {}, process {}, and {} row(s) are written\n", ToString(before.state),
+                                          before.process_id, written);
+                return 1;
+            }
+
+            const bool swapped = SwapProgram(ProgramId::VIDEO) && AwaitSwap(ProgramId::VIDEO, before);
+            const ProgramStatus after_swap = GetProgramStatus(ProgramId::VIDEO);
+
+            if (!swapped || (after_swap.kills != before.kills) || (UserDeviceOwner(UserDeviceId::FRAMEBUFFER) != after_swap.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the video driver's swap: swapped {}, process {} then {}, {}\n", swapped, before.process_id,
+                                          after_swap.process_id, after_swap.last_swap_failure);
+                return 1;
+            }
+
+            //  Stopped, not restarted, so that nothing draws while the screen is blanked.
+
+            before = after_swap;
+            StopProgram(ProgramId::VIDEO);
+
+            if (!AwaitStopped(ProgramId::VIDEO))
+            {
+                context << "  FAIL: the video driver did not stop\n";
+                return 1;
+            }
+
+            memset(reinterpret_cast<void *>(PhysicalToKernelVirtualAddress(screen.PhysicalBase())), 0, static_cast<size_t>(screen.Pitch()) * screen.Height());
+
+            StartProgram(ProgramId::VIDEO);
+
+            const uint32_t restarted = AwaitRestart(ProgramId::VIDEO, before.process_id);
+            uint32_t redrawn = 0;
+
+            for (uint32_t poll = 0; (restarted != 0) && (poll < MAX_POLLS) && ((redrawn + SCROLLED < written) || ((redrawn < written) && (poll < ALL_ROWS_POLLS))); poll++)
+            {
+                //  Not a busy wait, as the driver may be on this core, and gives way to it.
+
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
+                redrawn = WrittenRows();
+            }
+
+            const ProgramStatus after = GetProgramStatus(ProgramId::VIDEO);
+
+            if ((restarted == 0) || (redrawn == 0) || (redrawn + SCROLLED < written) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
+            {
+                context << minstd::format(buffer, "  FAIL: the killed video driver: process {}, {} row(s) then {}, {} kill(s), {} start(s)\n", restarted, written,
+                                          redrawn, after.kills - before.kills, after.starts - before.starts);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  video OK: {}x{}, {} rows written, and {} redrawn after its driver was killed\n", screen.Width(), screen.Height(),
+                                      written, redrawn);
+
+            return 0;
+        }
+
         //  The sd-card driver swapped while the card is read: every read succeeds and returns what the card held.
 
         uint32_t CheckSDCardSwap(CLISessionContext &context, const uint8_t *reference, uint8_t *data, uint32_t blocks)
@@ -6897,13 +7007,14 @@ namespace cli::commands
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest drivers: device access, channels, the program manager, and the hw-rng, console, sd-card and usb drivers\n";
+        context << "\ntest drivers: device access, channels, the program manager, and the hw-rng, console, video, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
                                   drivers_test::CheckProgramManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
                                   drivers_test::CheckRollback(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
-                                  drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
+                                  drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckVideo(context) +
+                                  drivers_test::CheckSDCard(context) +
                                   drivers_test::CheckUsb(context) + drivers_test::CheckShortReplies(context);
 
         if (failures == 0)

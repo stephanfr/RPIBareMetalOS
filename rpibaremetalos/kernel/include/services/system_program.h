@@ -30,6 +30,8 @@ struct ProgramDefinition
     ChannelCapabilities calls_ = NO_CHANNEL_CAPABILITIES;
     unsigned long (*argument_)() = nullptr;                     //  null: 0
     bool (*start_at_boot_)() = nullptr;                         //  null: only when asked
+    bool optional_ = false;                                     //  one from the boot bundle that the system can run without
+    bool background_ = false;                                   //  nothing waits for it, so it gives way to what is waited for
 };
 
 class SystemProgram
@@ -68,6 +70,13 @@ public:
     constexpr bool OnTheCard() const
     {
         return definition_.bundled_.empty();
+    }
+
+    //  The system halts without it.
+
+    constexpr bool Required() const
+    {
+        return !OnTheCard() && !definition_.optional_;
     }
 
     constexpr minstd::string_view CardFile() const
@@ -110,6 +119,11 @@ public:
     virtual bool ReassignDevices(uint32_t from_process, uint32_t to_process) const = 0;
 
 protected:
+    constexpr bool Background() const
+    {
+        return definition_.background_;
+    }
+
     constexpr SystemProgram(ProgramKind kind, const ProgramDefinition &definition, const ProgramGrants &most)
         : definition_(definition),
           expected_{.name_ = definition.name_, .kind_ = kind, .most_ = most}
@@ -136,7 +150,7 @@ public:
 
     uint32_t Priority() const override
     {
-        return 4;
+        return Background() ? 1 : 4;
     }
 
     bool HasReset() const override

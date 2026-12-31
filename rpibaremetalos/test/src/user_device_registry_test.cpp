@@ -103,6 +103,20 @@ namespace
         CHECK_FALSE(FindUserDevice(RPIBoardType::RPI5, DEVICE_NAME_USB, descriptor));
     }
 
+    TEST(UserDeviceRegistryTests, EveryBoardMayHaveAFramebufferWhoseAddressIsFilledInAtBoot)
+    {
+        for (const RPIBoardType board : BOARDS)
+        {
+            UserDeviceDescriptor descriptor{};
+
+            CHECK_TRUE(FindUserDevice(board, DEVICE_NAME_FRAMEBUFFER, descriptor));
+            CHECK_EQUAL(static_cast<int>(UserDeviceId::FRAMEBUFFER), static_cast<int>(descriptor.id));
+            CHECK_EQUAL(0ULL, descriptor.registers_physical);
+            CHECK_EQUAL(0ULL, descriptor.registers_size);
+            CHECK_EQUAL(static_cast<int>(Interrupts::NO_SUCH_INTERRUPT), static_cast<int>(descriptor.interrupt));
+        }
+    }
+
     TEST(UserDeviceRegistryTests, LookupByNameAndByIdAgree)
     {
         for (RPIBoardType board : BOARDS)
@@ -137,7 +151,7 @@ namespace
             {
                 UserDeviceDescriptor descriptor{};
 
-                if (!FindUserDevice(board, static_cast<UserDeviceId>(id), descriptor))
+                if (!FindUserDevice(board, static_cast<UserDeviceId>(id), descriptor) || (descriptor.id == UserDeviceId::FRAMEBUFFER))
                 {
                     continue;
                 }

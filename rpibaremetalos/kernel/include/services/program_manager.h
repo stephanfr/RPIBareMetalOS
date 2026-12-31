@@ -20,8 +20,8 @@
 //      A device that a new driver must find reset, the WiFi chip or USB controller, is power-cycled between the two: calls
 //      still wait, but the link or the devices on the bus are lost, and come back as after a restart.
 //
-//  The console's and SD card's drivers, the filesystem service and the command line start from the boot bundle
-//      (services/boot_bundle.h), and the system halts if one is missing or refused.  The others start from their files on
+//  The drivers of the console, the screen and the SD card, the filesystem service and the command line start from the boot bundle
+//      (services/boot_bundle.h), and the system halts if one is missing or refused, but for the screen's.  The others start from their files on
 //      the boot partition, a driver's in /drivers and a service's in /services, and one that is wanted before the partition is mounted waits for it.  The file is kept in memory, for restarts.
 //
 //  A swap reads the file on the boot partition, for the bundle's programs too.  Restarts are then from that one until the program is
@@ -50,6 +50,7 @@ typedef enum class ProgramId : uint32_t
 #endif
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
+    VIDEO,                  //  the screen, on which it draws the console's text; started at boot when there is a framebuffer
     SD_CARD,                //  the SD card; always started at boot, and the filesystem service waits for it
     WIFI,                   //  the WiFi chip on the Pi 4 and Pi 5; started by `wifi start`, its power cycled first
     USB,                    //  the Pi 3's USB host; started at boot where the board has one, its controller power-cycled first
@@ -154,7 +155,7 @@ void NotifyProgramRefused(const task::TaskImpl &task);
 
 void NotifyProgramLoaded();
 
-//  Waits, for a limited time, until the boot bundle's programs serve.  False if one doesn't, which leaves the manager trying to
+//  Waits, for a limited time, until the boot bundle's programs serve, but for the screen's driver.  False if one doesn't, which leaves the manager trying to
 //      restart it.  Doesn't return if one is refused.
 
 bool AwaitBundlePrograms();

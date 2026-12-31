@@ -11,6 +11,7 @@
 #include "asm_utility.h"
 #include "devices/log.h"
 #include "devices/user_device_registry.h"
+#include "devices/video/screen.h"
 #include "platform/address_space_layout.h"
 #include "platform/exception_manager.h"
 #include "platform/hypervisor.h"
@@ -198,7 +199,7 @@ namespace
 
     uint64_t DeviceWindow(UserDeviceId id)
     {
-        return USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
+        return (id == UserDeviceId::FRAMEBUFFER) ? USER_FRAMEBUFFER_BASE : USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
     }
 
     //  Its registers, and its DMA memory if it has some, which is Normal non-cacheable: EL0 has no privilege to do the cache
@@ -208,10 +209,11 @@ namespace
     {
         const UserDeviceDescriptor &descriptor = device.Descriptor();
         const uint64_t registers = DeviceWindow(descriptor.id);
+        const MemoryAttribute attribute = (descriptor.id == UserDeviceId::FRAMEBUFFER) ? MemoryAttribute::NORMAL_NO_CACHING
+                                                                                       : MemoryAttribute::DEVICE_NO_GATHER_NO_REORDER_EARLY_WRITE_ACK;
 
         if (!space.MapPages(registers, descriptor.registers_physical, descriptor.registers_size,
-                            Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false,
-                            MemoryAttribute::DEVICE_NO_GATHER_NO_REORDER_EARLY_WRITE_ACK))
+                            Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, attribute))
         {
             return false;
         }
@@ -276,6 +278,19 @@ void InitializeUserDevices()
         if (descriptor.id == UserDeviceId::SD_CARD)
         {
             descriptor.registers_physical = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
+        }
+
+        if (descriptor.id == UserDeviceId::FRAMEBUFFER)
+        {
+            const VideoFrameBuffer &framebuffer = GetVideoFrameBuffer();
+
+            if (!framebuffer.IsAllocated())
+            {
+                continue;
+            }
+
+            descriptor.registers_physical = framebuffer.PhysicalBase();
+            descriptor.registers_size = framebuffer.ScreenPagesInBytes();
         }
 
         //  Two owners must never share registers.  Under QEMU's raspi4b the SD card takes the controller that is the

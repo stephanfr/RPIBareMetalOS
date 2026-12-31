@@ -348,7 +348,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # stops it again.  Starts and a swap from files the kernel must refuse, and a start from a missing one, come next.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
-        # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
+        # while it restarts goes out through EL2, and every command after this one is typed through its successor.  The video
+        # driver is swapped, then stopped and the screen blanked: the next one draws the text again.  Last,
         # the sd-card driver is killed during a 1 MB read, which fails if the driver held a call of it; the next waits for its successor, and every
         # file read after this goes through it.
         # On raspi3b the usb driver is killed too, 50 ms into back-to-back reads of the stick: a read fails, its
@@ -360,7 +361,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 8 is back',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
-              'console: written after its driver restarted', 'console OK',
+              'console: written after its driver restarted', 'console OK', 'video OK: ',
               'sd-card: a read failed when its driver was killed' if killed_reads else 'sd-card: a read outlived its driver, and was intact',
               'sd-card OK',
               *(['case 18: device interrupts OK', 'hw-rng OK', 'usb OK',
@@ -383,7 +384,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('service swap', output, "'wifi' is a driver: use `driver swap wifi`")
         listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
 
-        if listed == {'drivers': ['test-echo', 'test-nic', 'hw-rng', 'console', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
+        if listed == {'drivers': ['test-echo', 'test-nic', 'hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
             print('\nPASS [list drivers, list services]')
         else:
             print(f'\nFAIL [list drivers, list services]: {listed}')
@@ -814,12 +815,12 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The refused files test started it from two bad files, a missing one and its own, swapped it to a bad one and
         # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
         # It started the console and sd-card drivers at boot and restarted each after test
-        # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
+        # drivers killed it.  It started the video driver at boot too, and again after test drivers killed it to stop it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, had a swap refused after the new process started, swapped it and stopped it, and
         # restarted it after 3 exits: 6 starts, 3 restarts, 3 kills.
         # The filesystem service started at boot, test filesystem killed it twice to restart it and swapped it twice, and killed
         # the sd-card driver once, and test bootfile killed the service once: 7 starts, 4 restarts, 6 kills.
-        # The console and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
+        # The console, video and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
         # test netclient started the test NIC driver, swapped it and restarted it after a kill, then stopped it.  test net
@@ -829,10 +830,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The command line started at boot.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        swapped = 4 + usb_driver
-        for stat_id, name, expected in ((48, 'programs.starts', 10 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
+        swapped = 5 + usb_driver
+        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
                                         (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 6 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
+                                        (50, 'tasks.kills', 7 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -927,8 +928,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # frame or table allocation.  address_spaces is racy in the instant sense (a zombie
         # keeps its space for the reaper's one-second grace), but it must never accumulate:
         # a space not returned once its task is gone is an ASID leak, which no page count
-        # would show.
-        expect_stat(17, 'gauge', 'mmu.address_spaces', lambda v: v <= 8, '<= 8')
+        # would show.  The limit is the raspi3b's 8 drivers and services, and 2 zombies.
+        expect_stat(17, 'gauge', 'mmu.address_spaces', lambda v: v <= 10, '<= 10')
         expect_stat(18, 'counter', 'mmu.demand_page_faults', lambda v: v > 0, '> 0')
         expect_stat(19, 'counter', 'mmu.demand_page_failures', lambda v: v == 0, '== 0')
 
@@ -1147,7 +1148,7 @@ def run_release(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('list tasks', send_command('list tasks'), ('Kernel Main Task', '\ncli '), ('Kernel CLI',))
 
         listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
-        wanted = {'drivers': ['hw-rng', 'console', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}
+        wanted = {'drivers': ['hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}
         check(f'list drivers, list services: {listed}', '', () if listed == wanted else (str(wanted),))
 
         check('list directory', send_command('list directory'), ('KERNEL8.IMG',), ('HELLO.BIN',))
@@ -1220,13 +1221,13 @@ def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
 
 
 def bundle_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
-    """The kernel stops, and says why, if a driver or service in the boot bundle is missing or altered."""
+    """The kernel stops, and says why, if a driver or service in the boot bundle is missing or altered.  Only without the screen's does it go on."""
     import tempfile
 
     with open(bundle, 'rb') as image:
         good = image.read()
 
-    _, (console, console_length), (sd_card, sd_card_length), (filesystem, filesystem_length), \
+    _, (console, console_length), (video, video_length), (sd_card, sd_card_length), (filesystem, filesystem_length), \
         (command_line, command_line_length) = bundled_files(good)
 
     def flipped(offset: int) -> bytes:
@@ -1240,6 +1241,8 @@ def bundle_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
         ('filesystem service missing', good[:filesystem] + good[command_line:], 'filesystem', 'is not in the boot bundle'),
         ('command line altered', flipped(command_line + command_line_length - 1), 'cli', 'is not signed by a key'),
         ('command line missing', good[:command_line] + bytes(0x1000), 'cli', 'is not in the boot bundle'),
+        ('video driver altered', flipped(video + video_length - 1), None, "'bundle:video' is not signed by a key"),
+        ('video driver missing', good[:video] + good[sd_card:], None, "'bundle:video' is not in the boot bundle"),
     )
 
     failures = 0
@@ -1266,10 +1269,12 @@ def bundle_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: 
             finally:
                 child.terminate(force=True)
 
-        if (stopped == 0) and not went_on and (reason in output):
-            print(f'PASS [boot stopped: {label}]')
+        kind = 'stopped' if program is not None else 'went on'
+
+        if (stopped == (0 if program is not None else 1)) and (went_on == (program is None)) and (reason in output):
+            print(f'PASS [boot {kind}: {label}]')
         else:
-            print(f'FAIL [boot stopped: {label}]: outcome {stopped}, output:\n{output}')
+            print(f'FAIL [boot {kind}: {label}]: outcome {stopped}, output:\n{output}')
             failures += 1
 
     return failures

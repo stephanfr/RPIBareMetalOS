@@ -253,10 +253,10 @@ DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RU
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
 #  The EL0 drivers and services: user images like hello.bin, one per userland/drivers/<name>/ or userland/services/<name>/.  Those
-#      needed to reach the SD card's files, and the command line, are in the boot bundle.  All go in /drivers and /services on its boot
+#      needed to reach the SD card's files, the screen's driver and the command line are in the boot bundle.  All go in /drivers and /services on its boot
 #      partition, where `driver swap` and `service swap` find the bundle's too.
 
-BUNDLE_DRIVERS := console sd_card
+BUNDLE_DRIVERS := console video sd_card
 CARD_DRIVERS := hw_rng wifi usb
 
 ifneq ($(RELEASE),1)

@@ -25,8 +25,7 @@
 
 #include "devices/character_io.h"
 #include "devices/power_manager.h"
-#include "devices/video/console_video_framebuffer.h"
-#include "devices/video/video_framebuffer.h"
+#include "devices/video/screen.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
 #include "devices/wifi_proxy.h"
@@ -164,7 +163,7 @@ extern "C" void kernel_main()
     //  Before the task manager starts, so no core runs a task, at EL0 or EL1, without stage-2.
 
     const int64_t stage2_result =
-        Hypervisor::StartStage2(VideoFrameBuffer::AllocatedPhysicalBase(), VideoFrameBuffer::AllocatedSizeInBytes());
+        Hypervisor::StartStage2(GetVideoFrameBuffer().PhysicalBase(), GetVideoFrameBuffer().SizeInBytes());
 
     if (stage2_result != HVC_SUCCESS)
     {
@@ -240,13 +239,6 @@ extern "C" void kernel_main()
     GetSchedulerClock().Start(milliseconds{50});
 
     printf("Interrupts enabled\n");
-
-    auto screen = GetOSEntityRegistry().GetEntityByAlias<ConsoleVideoFrameBuffer>("HDMI");
-
-    if (screen.Successful() && !screen->StartPainting())
-    {
-        printf("Failed to start drawing the screen\n");
-    }
 
     if (!StartProgramManager())
     {

@@ -12,7 +12,7 @@
 //      nothing, so it is sized generously, and it can grow to 256GB (slot 511) without change.  Low to high: the
 //      image is fixed (the flat binary links there, see user/user.template.ld); above it is the page of start
 //      information (start_information.h); a driver's devices are mapped above that, in the device windows, and its
-//      channels' memory above those; the heap grows up to the guard;
+//      channels' memory above those; the heap grows up to the framebuffer's window, which only the screen's driver has something in;
 //      the guard is never mapped, so a wild pointer faults instead of clobbering; the stack grows down from the
 //      top of the window.
 //
@@ -33,7 +33,8 @@
 #define S_USER_CHANNEL_SIZE    0x01000000                                       /* 16MB of channel memory */
 #define S_USER_CHANNEL_SLOT    0x00040000                                       /* 256KB per channel, at its id's slot */
 #define S_USER_HEAP_OFFSET     0x10000000                                       /* 256MB */
-#define S_USER_GUARD_SIZE      0x40000000                                       /* 1GB unmapped gap between heap top and stack bottom */
+#define S_USER_FRAMEBUFFER_SIZE 0x40000000                                      /* 1GB: the VideoCore's memory is all below that */
+#define S_USER_GUARD_SIZE      0x40000000                                       /* 1GB unmapped gap below the stack */
 #define S_USER_STACK_SIZE      0x40000000                                       /* 1GB per-task stack ceiling (demand-paged) */
 
 #define S_USER_SPACE_TOP       (S_USER_SPACE_BASE + S_USER_SPACE_SIZE)
@@ -47,4 +48,5 @@
 #define S_USER_STACK_TOP       S_USER_SPACE_TOP                                 /* the stack grows down from here */
 #define S_USER_STACK_BOTTOM    (S_USER_STACK_TOP - S_USER_STACK_SIZE)
 #define S_USER_GUARD_BOTTOM    (S_USER_STACK_BOTTOM - S_USER_GUARD_SIZE)        /* [guard_bottom, stack_bottom) unmapped */
-#define S_USER_HEAP_TOP        S_USER_GUARD_BOTTOM                              /* exclusive heap ceiling */
+#define S_USER_FRAMEBUFFER_BASE (S_USER_GUARD_BOTTOM - S_USER_FRAMEBUFFER_SIZE) /* sc_DeviceOpen maps the framebuffer here */
+#define S_USER_HEAP_TOP        S_USER_FRAMEBUFFER_BASE                          /* exclusive heap ceiling */

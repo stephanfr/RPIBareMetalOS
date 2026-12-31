@@ -85,7 +85,7 @@ public:
 
 //  Fans output (putc) out to two CharacterIODevices; input (getc) comes
 //      only from the primary device, since a secondary output-only sink
-//      (e.g. ConsoleVideoFrameBuffer) has no way to produce input.
+//      (the screen) has no way to produce input.
 
 class TeeCharacterIODevice : public CharacterIODevice
 {

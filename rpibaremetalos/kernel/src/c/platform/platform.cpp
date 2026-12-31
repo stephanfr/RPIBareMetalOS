@@ -33,7 +33,7 @@
 #include "devices/sd_card_setup.h"
 #include "devices/std_streams.h"
 
-#include "devices/video/console_video_framebuffer.h"
+#include "devices/video/screen.h"
 
 #include "platform/mmu_manager.h"
 
@@ -230,6 +230,7 @@ void InitializePlatform()
     const ConsoleSetting console_setting = KernelCommandLine::Console();
 
     device_registrar->RegisterDevices(console_setting.baud_rate_);
+    RegisterScreen();
 
     //  From here the kernel leaves the hardware RNG, the console UART and the SD card to their EL0 drivers.
 
@@ -275,7 +276,7 @@ void InitializePlatform()
         }
     }
 
-    //  Tee the serial console and framebuffer console together if both are available,
+    //  Tee the serial console and the screen together if both are available,
     //      and set the standard streams to the tee.
 
     auto console_lookup = GetOSEntityRegistry().GetEntityByAlias<CharacterIODevice>("CONSOLE");

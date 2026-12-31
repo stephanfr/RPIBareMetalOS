@@ -182,8 +182,9 @@ that sees only `include/uapi`.  The build signs it, with the record in `userland
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
 A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.c`.  Its file is
 `<name>.svc`, in `/services` (`CARD_SERVICES`), and its commands are `list services` and `service swap NAME`.
-The console's and SD card's drivers, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
-`include/boot_bundle_config.h`), which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused.
+The drivers of the console, the screen and the SD card, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
+`include/boot_bundle_config.h`), which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused,
+unless it is `optional_`, as the screen's is.
 They are in `/drivers` and `/services` as well, for a swap.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
 Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
 `sdhci_clock_test.cpp` do.
@@ -293,6 +294,11 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
 - **A big buffer that the kernel takes often is a `PageBuffer`** (`platform/page_buffer.h`), not a block of its heap: the heap never
   merges freed blocks, and holds back over a hundred on each core before it uses one again.
+- **The screen** is the `video` driver's (`userland/drivers/video/`).  The kernel has the firmware allocate the framebuffer at boot, gives the driver its first
+  screen as the device `framebuffer`, and draws nothing.  It writes the console's text to a ring in the driver's channel (`include/uapi/video.h`)
+  and never waits: a driver that falls behind loses text, and a new one draws the ring's 64 KB again, so it passes on no state.
+- **A driver that nothing waits for** is `background_` in its definition, and has the lowest priority.  One with much to do at a time looks at its channel in
+  between, as a swap waits 500 ms for it.
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
   it then calls `sc_ProgramHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
 - **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
