@@ -43,6 +43,7 @@ namespace
         {"test", "filesystem", TestFilesystem},
         {"test", "net", TestNet},
         {"test", "netservice", TestNetService},
+        {"test", "rights", TestRights},
         {"test", "wifi", TestWiFi},
         {"test", "", RunKernelTest},
 #endif

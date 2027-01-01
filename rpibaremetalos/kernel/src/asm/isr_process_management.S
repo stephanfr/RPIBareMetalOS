@@ -458,16 +458,20 @@ EL0_UserFault:
 
 EL0_SyscallDispatcher:
 
-	adrp	syscall_table_ptr, __system_call_table				//	load syscall table pointer: .rodata is beyond adr's 1 MB
-	add		syscall_table_ptr, syscall_table_ptr, :lo12:__system_call_table
 	uxtw	syscall_number, w8									//	syscall number in w8
 	mov		num_system_calls, #NUMBER_OF_SYSTEM_CALLS
 	cmp     syscall_number, num_system_calls        			//	check upper syscall limit
 	b.hs	EL0_SyscallIndexOutOfRange
 
-	add		x16, syscall_table_ptr, syscall_number, lsl #S_SYSTEM_CALL_ENTRY_SHIFT
-	ldp		x16, x17, [x16]										//	the entry's handler, and whether EL0 may call it
-	cbz		x17, EL0_SyscallNotPermitted
+	mov		x0, syscall_number
+	bl		SystemCallForProgram								//	the handler, or null if this program may not call it
+	cbz		x0, EL0_SyscallNotPermitted
+	mov		x16, x0
+
+	ldp		x0, x1, [sp, #16 * 0]								//	the call's arguments, from the frame
+	ldp		x2, x3, [sp, #16 * 1]
+	ldp		x4, x5, [sp, #16 * 2]
+	ldp		x6, x7, [sp, #16 * 3]
 	blr		x16													//	call system_call routine
 
 EL0_SyscallReturn:

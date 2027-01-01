@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#include "task/plain_text.h"
+#include "task/system_call_needs.h"
 #include "task/system_calls.h"
 #include "task/task_manager_impl.h"
 #include "task/user_access.h"
@@ -23,7 +25,7 @@ namespace syscall
 {
     namespace
     {
-        //  The kernel sees every user statistic.
+        //  The kernel sees every user statistic, and a signed program the public ones of others.
 
         system_stats::UserStatisticReader CurrentStatisticReader()
         {
@@ -34,7 +36,8 @@ namespace syscall
                 return system_stats::UserStatisticReader::Kernel();
             }
 
-            return system_stats::UserStatisticReader::Process(task.ProcessId());
+            return task.Signed() ? system_stats::UserStatisticReader::Process(task.ProcessId())
+                                 : system_stats::UserStatisticReader::OwnOnly(task.ProcessId());
         }
 
         //  The record is copied out only on success, so a failed call leaves the caller's buffer as it was.
@@ -70,7 +73,18 @@ namespace syscall
             return;                                 //  bad pointer: drop the write
         }
 
-        WriteStdout(local, strnlen(local, sizeof(local)));
+        const minstd::string_view text(local, strnlen(local, sizeof(local)));
+        const task::TaskImpl &task = task::TaskImpl::GetTask();
+
+        if (task.TrustedAsKernel() || task.Signed())
+        {
+            WriteStdout(text.data(), text.length());
+            return;
+        }
+
+        const auto plain = PlainText<task::MAX_USER_STRING_LENGTH>(text);
+
+        WriteStdout(plain.data(), plain.length());
     }
     
     int CloneTask( const char* name, MemoryPagePointer stack, task::TaskResultCodes &result_code, UUID &result)
@@ -578,58 +592,50 @@ namespace syscall
     }
 }
 
-//  Indexed by system call number and read by the dispatchers in isr_process_management.S.  EL0 gets SYS_NOT_PERMITTED from
-//      an entry that isn't ANY, one that leaves it out included.
+//  Indexed by system call number.  The EL1 dispatcher in isr_process_management.S reads it too.
 
-typedef enum class SystemCallCallers : uint64_t
-{
-    KERNEL_ONLY = 0,
-    ANY = 1
-} SystemCallCallers;
-
-struct SystemCallEntry
-{
-    void *handler_;
-    SystemCallCallers callers_;
-};
-
-static_assert(sizeof(SystemCallEntry) == (1 << S_SYSTEM_CALL_ENTRY_SHIFT), "the dispatchers index the table by this");
-static_assert(__builtin_offsetof(SystemCallEntry, callers_) == 8, "the EL0 dispatcher loads both fields as a pair");
-
-extern "C" const SystemCallEntry __system_call_table[] = {
-    {(void *)syscall::Write, SystemCallCallers::ANY},
-    {(void *)syscall::Malloc, SystemCallCallers::ANY},
-    {(void *)syscall::CloneTask, SystemCallCallers::KERNEL_ONLY},
-    {(void *)syscall::Exit, SystemCallCallers::ANY},
-    {(void *)syscall::Yield, SystemCallCallers::ANY},
-    {(void *)syscall::FindStatistic, SystemCallCallers::ANY},
-    {(void *)syscall::ReadStatistic, SystemCallCallers::ANY},
-    {(void *)syscall::FindProcess, SystemCallCallers::ANY},
-    {(void *)syscall::Sleep, SystemCallCallers::ANY},
-    {(void *)syscall::DeviceOpen, SystemCallCallers::ANY},
-    {(void *)syscall::InterruptWait, SystemCallCallers::ANY},
-    {(void *)syscall::InterruptAck, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelOpen, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelReceive, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelReply, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelPost, SystemCallCallers::ANY},
-    {(void *)syscall::InterruptRoute, SystemCallCallers::ANY},
-    {(void *)syscall::DeviceTransfer, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelConnect, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelCall, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
-    {(void *)syscall::ProgramTakeOver, SystemCallCallers::ANY},
-    {(void *)syscall::ProgramHandOver, SystemCallCallers::ANY},
-    {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
-    {(void *)syscall::ProgramPassState, SystemCallCallers::ANY},
-    {(void *)syscall::ProgramTakeState, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelNotify, SystemCallCallers::ANY},
-    {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
-    {(void *)syscall::EventWait, SystemCallCallers::ANY},
-    {(void *)syscall::ProgramPassMoreState, SystemCallCallers::ANY},
-    {(void *)syscall::ConsoleRead, SystemCallCallers::ANY},
-    {(void *)syscall::Manage, SystemCallCallers::ANY},
-    {(void *)syscall::Inspect, SystemCallCallers::ANY},
+extern "C" void *const __system_call_table[] = {
+    (void *)syscall::Write,
+    (void *)syscall::Malloc,
+    (void *)syscall::CloneTask,
+    (void *)syscall::Exit,
+    (void *)syscall::Yield,
+    (void *)syscall::FindStatistic,
+    (void *)syscall::ReadStatistic,
+    (void *)syscall::FindProcess,
+    (void *)syscall::Sleep,
+    (void *)syscall::DeviceOpen,
+    (void *)syscall::InterruptWait,
+    (void *)syscall::InterruptAck,
+    (void *)syscall::ChannelOpen,
+    (void *)syscall::ChannelReceive,
+    (void *)syscall::ChannelReply,
+    (void *)syscall::ChannelPost,
+    (void *)syscall::InterruptRoute,
+    (void *)syscall::DeviceTransfer,
+    (void *)syscall::ChannelConnect,
+    (void *)syscall::ChannelCall,
+    (void *)syscall::ChannelReceiveFrom,
+    (void *)syscall::ProgramTakeOver,
+    (void *)syscall::ProgramHandOver,
+    (void *)syscall::ServerRestart,
+    (void *)syscall::ProgramPassState,
+    (void *)syscall::ProgramTakeState,
+    (void *)syscall::ChannelNotify,
+    (void *)syscall::ChannelMapRings,
+    (void *)syscall::EventWait,
+    (void *)syscall::ProgramPassMoreState,
+    (void *)syscall::ConsoleRead,
+    (void *)syscall::Manage,
+    (void *)syscall::Inspect,
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");
+static_assert(sizeof(__system_call_table[0]) == (1 << S_SYSTEM_CALL_ENTRY_SHIFT), "the EL1 dispatcher indexes the table by this");
+
+//  For the EL0 dispatcher, which has checked the number: the call's handler, or null if the current task's program may not make it.
+
+extern "C" void *SystemCallForProgram(uint64_t system_call)
+{
+    return MayCall(task::TaskImpl::GetTask().Holdings(), system_call) ? __system_call_table[system_call] : nullptr;
+}

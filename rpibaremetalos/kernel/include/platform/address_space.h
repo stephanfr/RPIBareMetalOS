@@ -62,15 +62,21 @@ public:
     bool PrepareTables(uint64_t user_va, uint64_t size);
 
     //  Demand paging.  Maps ONE zeroed 4KB frame, RW+XN, at the page containing user_va when
-    //      that page is UNMAPPED and lies in the live heap [heap_base, heap_break) or the stack
-    //      [stack_bottom, stack_top).  Returns false for anything else -- the guard gap, heap
+    //      that page is UNMAPPED and lies in the live heap [heap_base, heap_break_) or the stack
+    //      [stack_bottom_, stack_top).  Returns false for anything else -- the guard gap, heap
     //      above the break, an already-mapped page -- or when a frame/table cannot be
     //      allocated.  The leaf is marked SoftwareDemandPaged and is NOT added to owned_;
     //      ~AddressSpace frees it by walking the tables.
     //
-    //  heap_break comes from the owning TaskImpl; the space itself does not track the break.
+    //  The limits come from the owning TaskImpl; the space itself does not track them.
 
-    bool FaultInUserPage(uint64_t user_va, uint64_t heap_break);
+    struct DemandPagingLimits
+    {
+        uint64_t heap_break_;
+        uint64_t stack_bottom_;
+    };
+
+    bool FaultInUserPage(uint64_t user_va, const DemandPagingLimits &limits);
 
     //  Software walk of THIS space's tables.  Returns false if user_va is unmapped OR
     //      outside [USER_SPACE_BASE, USER_SPACE_TOP).  This is how the kernel reads user

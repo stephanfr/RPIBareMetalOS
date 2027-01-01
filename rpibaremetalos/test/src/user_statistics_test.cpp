@@ -1219,6 +1219,23 @@ namespace
         CHECK_EQUAL(OWNER_PROCESS_ID, record.process_id_);
     }
 
+    TEST(UserStatisticRecordTests, OwnOnlyReaderSeesNoOtherProcessesStatistics)
+    {
+        const UserStatisticHandle cache = ExpectHandle(FindUserStatistic(db, OWNER_PROCESS_ID, "fs", "cache size"));
+
+        //  Not even a public one, unless it is the reader's own.
+
+        const UserStatisticReader other = UserStatisticReader::OwnOnly(OTHER_PROCESS_ID);
+
+        CHECK_DB_RESULT(NOT_FOUND, FindUserStatisticRecord(db, other, OWNER_PROCESS_ID, "fs", "cache size").ResultCode());
+        CHECK_DB_RESULT(NOT_FOUND, ReadUserStatisticRecord(db, other, OWNER_PROCESS_ID, cache.Id()).ResultCode());
+
+        const UserStatisticReader owner = UserStatisticReader::OwnOnly(OWNER_PROCESS_ID);
+
+        CHECK_EQUAL(cache.Id(), ExpectRecord(FindUserStatisticRecord(db, owner, OWNER_PROCESS_ID, "fs", "cache size")).id_);
+        CHECK_EQUAL(OWNER_PROCESS_ID, ExpectRecord(FindUserStatisticRecord(db, owner, OWNER_PROCESS_ID, "fs", "reads")).process_id_);
+    }
+
     TEST(UserStatisticRecordTests, KernelReaderSeesEveryStatistic)
     {
         const UserStatisticReader reader = UserStatisticReader::Kernel();

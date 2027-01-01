@@ -29,6 +29,7 @@
 #include "task/runnable.h"
 #include "task/task_errors.h"
 #include "task/tasks.h"
+#include "task/system_call_needs.h"
 #include "task/system_calls.h"
 #include "task/wait_queue.h"
 
@@ -334,13 +335,14 @@ namespace task
             program_file_offered_.store(true, minstd::memory_order_release);
         }
 
-        //  Before the task reaches EL0.
+        //  Before the task reaches EL0, and only what a signed file asks for.
 
         void Grant(const ProgramGrants &grants)
         {
             device_capabilities_ = grants.devices_;
             channel_grants_ = grants.channels_;
             user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
+            user_stack_bottom_ = USER_STACK_BOTTOM;
             system_rights_ = grants.system_;
         }
 
@@ -452,7 +454,8 @@ namespace task
         minstd::fixed_string<128> binary_path_;                 //  set by ForkUserTask, read by MoveToUserSpace
         unsigned long user_arg_ = 0;                            //  what a user task finds in its start information
         uint64_t user_heap_break_ = USER_HEAP_BASE;
-        uint64_t user_heap_limit_ = USER_HEAP_TOP;              //  a system program's is its record's
+        uint64_t user_heap_limit_ = USER_HEAP_BASE + USER_UNSIGNED_HEAP_SIZE;   //  a signed program's is its record's
+        uint64_t user_stack_bottom_ = USER_UNSIGNED_STACK_BOTTOM;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
         DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
         ChannelGrants channel_grants_;
@@ -484,6 +487,15 @@ namespace task
         //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
         const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        //  Whether the kernel checked its file's signature, which it has by the time the task is at EL0.
+
+        bool Signed() const { return expected_program_.has_value(); }
+
+        ProgramHoldings Holdings() const
+        {
+            return HoldingsOf({.devices_ = device_capabilities_, .channels_ = channel_grants_, .system_ = system_rights_}, Signed());
+        }
 
         //  Of uapi/management.h: whether it has all of 'rights'.
 

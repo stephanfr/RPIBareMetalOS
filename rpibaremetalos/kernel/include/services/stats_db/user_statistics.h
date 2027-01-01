@@ -177,17 +177,32 @@ namespace system_stats
 
     class UserStatisticReader
     {
+    private:
+        enum class Reach : uint32_t
+        {
+            OWN,
+            OWN_AND_PUBLIC,
+            EVERY_STATISTIC,
+        };
+
     public:
         static constexpr UserStatisticReader Kernel()
         {
-            return UserStatisticReader(0, true);
+            return UserStatisticReader(0, Reach::EVERY_STATISTIC);
         }
 
         //  process_id is the caller's user-visible task id.  0 owns nothing: it is never a user task's id.
 
         static constexpr UserStatisticReader Process(uint32_t process_id)
         {
-            return UserStatisticReader(process_id, false);
+            return UserStatisticReader(process_id, Reach::OWN_AND_PUBLIC);
+        }
+
+        //  As far as it can tell, no other process has any.
+
+        static constexpr UserStatisticReader OwnOnly(uint32_t process_id)
+        {
+            return UserStatisticReader(process_id, Reach::OWN);
         }
 
         uint32_t ProcessId() const noexcept
@@ -197,16 +212,17 @@ namespace system_stats
 
         bool CanRead(const UserStatistic &stat) const noexcept
         {
-            return privileged_ || stat.Public() || ((process_id_ != 0) && (stat.ProcessId() == process_id_));
+            return (reach_ == Reach::EVERY_STATISTIC) || ((reach_ == Reach::OWN_AND_PUBLIC) && stat.Public()) ||
+                   ((process_id_ != 0) && (stat.ProcessId() == process_id_));
         }
 
     private:
         uint32_t    process_id_;
-        bool        privileged_;
+        Reach       reach_;
 
-        constexpr UserStatisticReader(uint32_t process_id, bool privileged)
+        constexpr UserStatisticReader(uint32_t process_id, Reach reach)
             : process_id_(process_id),
-              privileged_(privileged)
+              reach_(reach)
         {}
     };
 

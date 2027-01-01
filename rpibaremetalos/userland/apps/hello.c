@@ -51,6 +51,9 @@
 //                gauge is CASE_27_STOP
 //      28 -> asks for the console's input, a halt, a kernel command and the drivers' state, as only the command line may  -> refused
 //      29 -> reads a debug register            -> EL2 traps it, and it is undefined
+//      30 -> an unsigned program without a grant: makes every system call but the safe ones -> refused; then asks for more
+//                heap than it may have, and writes control characters, which are dropped
+//      31 -> an unsigned program: writes the last page of the stack it may have, then the one below it -> translation fault
 
 #include <stdint.h>
 
@@ -201,17 +204,17 @@ static int TestDeviceCalls(unsigned long flags)
     uint64_t registers = 0;
     int failures = 0;
 
+    if (flags & CASE_18_EXPECT_DENIED)
+    {
+        return Check((sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, &registers) == SYS_NOT_PERMITTED) && (registers == 0),
+                     "case 18: FAIL opened without the capability\n");
+    }
+
     failures += Check(sc_DeviceOpen("no-such-device", &timer, &registers) == DEVICE_NOT_FOUND, "case 18: FAIL an unknown device was not refused\n");
     failures += Check(sc_InterruptWait(0, 1000) == DEVICE_INVALID_HANDLE, "case 18: FAIL a wait on an unopened device was not refused\n");
     failures += Check(sc_InterruptAck(0x100) == DEVICE_INVALID_HANDLE, "case 18: FAIL a bad handle was not refused\n");
 
     const int opened = sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, &registers);
-
-    if (flags & CASE_18_EXPECT_DENIED)
-    {
-        failures += Check(opened == DEVICE_NOT_PERMITTED, "case 18: FAIL opened without the capability\n");
-        return failures;
-    }
 
     if (flags & CASE_18_EXPECT_BUSY)
     {
@@ -252,9 +255,11 @@ static int TestDeviceCalls(unsigned long flags)
 
     //  Its own registers, mapped for it to read and write, but not memory the kernel copies through.
 
-    failures += Check(sc_FindProcess(HELLO_BINARY_PATH, 0, (uint32_t *)(registers + TIMER_C3)) == USER_STATISTIC_BAD_ADDRESS,
+    UserStatisticRecord record;
+
+    failures += Check(sc_ReadStatistic(USER_STATISTIC_SELF, HELLO_GAUGE_ID, (UserStatisticRecord *)(registers + TIMER_C3)) == USER_STATISTIC_BAD_ADDRESS,
                       "case 18: FAIL a result into the device's registers was not refused\n");
-    failures += Check(sc_FindProcess((const char *)registers, 0, words) == USER_STATISTIC_INVALID_ARGUMENT,
+    failures += Check(sc_FindStatistic(USER_STATISTIC_SELF, (const char *)registers, "gauge", &record) == USER_STATISTIC_INVALID_ARGUMENT,
                       "case 18: FAIL a string in the device's registers was not refused\n");
     failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)registers, 1, DEVICE_TRANSFER_TO_DEVICE) == DEVICE_BAD_ADDRESS,
                       "case 18: FAIL a transfer from the device's registers was not refused\n");
@@ -330,7 +335,7 @@ static int TestChannelRefused(unsigned long flags)
 
     if (flags & CASE_19_EXPECT_DENIED)
     {
-        return Check(opened == CHANNEL_NOT_PERMITTED, "case 19: FAIL served a channel without the capability\n");
+        return Check(opened == SYS_NOT_PERMITTED, "case 19: FAIL served a channel without the capability\n");
     }
 
     if (flags & CASE_19_EXPECT_CYCLE)
@@ -788,20 +793,15 @@ static int CallEchoChannel(unsigned long flags)
 
     if (flags & CASE_23_EXPECT_DENIED)
     {
-        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) == CHANNEL_NOT_PERMITTED,
+        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) == SYS_NOT_PERMITTED,
                           "case 23: FAIL connected without the capability\n");
         failures += Check(channel == 0xFFFFFFFF, "case 23: FAIL a refused connect wrote a handle\n");
-
-        //  Every handle there could be.
 
         const uint8_t question[1] = {ECHO_OP_ECHO};
         ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = 1000};
 
-        for (uint32_t handle = 0; handle < 32; handle++)
-        {
-            failures += Check(sc_ChannelCall(handle, &call) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called a channel without connecting\n");
-            failures += Check(sc_ServerRestart(handle) == CHANNEL_INVALID_HANDLE, "case 23: FAIL restarted a driver without connecting\n");
-        }
+        failures += Check(sc_ChannelCall(0, &call) == SYS_NOT_PERMITTED, "case 23: FAIL called a channel without the capability\n");
+        failures += Check(sc_ServerRestart(0) == SYS_NOT_PERMITTED, "case 23: FAIL restarted a driver without the capability\n");
 
         return failures;
     }
@@ -814,6 +814,7 @@ static int CallEchoChannel(unsigned long flags)
     for (uint32_t handle = 0; handle < 32; handle++)
     {
         failures += Check(sc_ChannelCall(handle, &unconnected) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called before connecting\n");
+        failures += Check(sc_ServerRestart(handle) == CHANNEL_INVALID_HANDLE, "case 23: FAIL restarted a driver without connecting\n");
     }
 
     failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, (uint32_t *)KERNEL_VA_BASE, &data_size) == CHANNEL_BAD_ADDRESS,
@@ -868,10 +869,10 @@ static int CallEchoChannel(unsigned long flags)
 
     uint64_t page = 0;
 
-    failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &again, &page, &data_size) == CHANNEL_NOT_PERMITTED,
+    failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &again, &page, &data_size) == SYS_NOT_PERMITTED,
                       "case 23: FAIL served a channel it may only call\n");
-    failures += Check(sc_ChannelReceive(channel, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL received from a channel it may only call\n");
-    failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL replied on a channel it may only call\n");
+    failures += Check(sc_ChannelReceive(channel, 1000, 0) == SYS_NOT_PERMITTED, "case 23: FAIL received from a channel it may only call\n");
+    failures += Check(sc_ChannelReply(channel, 0, 0) == SYS_NOT_PERMITTED, "case 23: FAIL replied on a channel it may only call\n");
 
     for (int i = 0; i < 20; i++)
     {
@@ -1697,6 +1698,50 @@ static long long TestFPRegisters(uint64_t seed)
     return (failures < CASE_20_MAX_FAILURES) ? failures : CASE_20_MAX_FAILURES;
 }
 
+static long SystemCall(uint64_t number)
+{
+    register uint64_t x0 __asm__("x0") = 0;
+    register uint64_t x1 __asm__("x1") = 0;
+    register uint64_t x2 __asm__("x2") = 0;
+    register uint64_t x3 __asm__("x3") = 0;
+    register uint64_t x8 __asm__("x8") = number;
+
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory", "cc");
+
+    return (long)x0;
+}
+
+static void TestUnsignedProgram(void)
+{
+    int failures = 0;
+
+    for (uint64_t number = 0; number < NUMBER_OF_SYSTEM_CALLS; number++)
+    {
+        switch (number)
+        {
+            case SYS_WRITE_NUMBER:
+            case SYS_MALLOC_NUMBER:
+            case SYS_EXIT_NUMBER:
+            case SYS_YIELD_NUMBER:
+            case SYS_SLEEP_NUMBER:
+            case SYS_FIND_STATISTIC_NUMBER:
+            case SYS_READ_STATISTIC_NUMBER:
+                break;
+
+            default:
+                failures += Check(SystemCall(number) == SYS_NOT_PERMITTED, "case 30: FAIL a system call was not refused\n");
+                break;
+        }
+    }
+
+    failures += Check((long)sc_Malloc(S_USER_UNSIGNED_HEAP_SIZE + 1) == -1, "case 30: FAIL got more heap than it may have\n");
+    failures += Check(sc_Malloc(S_USER_UNSIGNED_HEAP_SIZE) == S_USER_HEAP_BASE, "case 30: FAIL did not get the heap it may have\n");
+    failures += Check((long)sc_Malloc(1) == -1, "case 30: FAIL got more heap than is left\n");
+
+    sc_Write("case 30: \033[2J" "control\b\007 characters\302\233 dropped\r\n");
+    sc_Write((failures == 0) ? "case 30: only the safe calls OK\n" : "case 30: unsigned program WRONG\n");
+}
+
 //  payload: the board type to expect.
 
 static int TestStartInformation(const StartInformation *start, uint32_t board_type)
@@ -1716,8 +1761,8 @@ static int TestStartInformation(const StartInformation *start, uint32_t board_ty
     failures += Check(start->abi_version_ == USER_ABI_VERSION, "case 24: FAIL wrong ABI version\n");
     failures += Check(start->board_type_ == board_type, "case 24: FAIL wrong board type\n");
     failures += Check(all != 0, "case 24: FAIL no random numbers\n");
-    failures += Check(start->heap_limit_ == S_USER_HEAP_TOP - S_USER_HEAP_BASE, "case 24: FAIL wrong heap limit\n");
-    failures += Check(start->stack_limit_ == S_USER_STACK_SIZE, "case 24: FAIL wrong stack limit\n");
+    failures += Check(start->heap_limit_ == S_USER_UNSIGNED_HEAP_SIZE, "case 24: FAIL wrong heap limit\n");
+    failures += Check(start->stack_limit_ == S_USER_UNSIGNED_STACK_SIZE, "case 24: FAIL wrong stack limit\n");
 
     //  The kernel fills in no more than it says, and leaves nothing of what the page held before.
 
@@ -2005,65 +2050,36 @@ int main(const StartInformation *start)
 
             sc_Write("case 13: own statistic readable\n");
 
-            //  Both processes were loaded from this binary, so both are found by its path, in ascending order.
+            //  Which other processes there are is not for an unsigned program to know.
 
             uint32_t process = 0;
-            uint32_t self_found = 0;
-            uint32_t other_found = 0;
 
-            for (uint32_t after = 0; sc_FindProcess(HELLO_BINARY_PATH, after, &process) == USER_STATISTIC_SUCCESS; after = process)
+            if ((sc_FindProcess(HELLO_BINARY_PATH, 0, &process) != SYS_NOT_PERMITTED) || (process != 0))
             {
-                if (process <= after)
-                {
-                    sc_Write("case 13: FAIL processes were not found in ascending order\n");
-                    return 0;
-                }
-
-                self_found += (process == self) ? 1 : 0;
-                other_found += (process == other) ? 1 : 0;
-            }
-
-            if ((self_found != 1) || (other_found != 1) ||
-                (sc_FindProcess("no-such-binary.bin", 0, &process) != USER_STATISTIC_NOT_FOUND))
-            {
-                sc_Write("case 13: FAIL processes not found by binary\n");
+                sc_Write("case 13: FAIL another process was found\n");
                 return 0;
             }
 
-            sc_Write("case 13: processes found by binary\n");
+            sc_Write("case 13: other processes hidden\n");
 
-            //  The other process's private statistics do not exist as far as this process can tell: not by
+            //  The other process's statistics do not exist as far as this process can tell, the public one included: not by
             //      name and not by id.
 
             if ((sc_FindStatistic(other, "hello", "gauge", &record) != USER_STATISTIC_NOT_FOUND) ||
                 (sc_FindStatistic(other, "hello", "counter", &record) != USER_STATISTIC_NOT_FOUND) ||
-                (sc_ReadStatistic(other, HELLO_GAUGE_ID, &record) != USER_STATISTIC_NOT_FOUND))
+                (sc_FindStatistic(other, "hello", "public", &record) != USER_STATISTIC_NOT_FOUND) ||
+                (sc_ReadStatistic(other, HELLO_GAUGE_ID, &record) != USER_STATISTIC_NOT_FOUND) ||
+                (sc_ReadStatistic(other, HELLO_PUBLIC_ID, &record) != USER_STATISTIC_NOT_FOUND))
             {
-                sc_Write("case 13: FAIL another process's private statistic was returned\n");
+                sc_Write("case 13: FAIL another process's statistic was returned\n");
                 return 0;
             }
 
-            sc_Write("case 13: other process private statistics hidden\n");
-
-            //  Its public statistic is readable, by name and by its fixed id.
-
-            if ((sc_FindStatistic(other, "hello", "public", &record) != USER_STATISTIC_SUCCESS) ||
-                (record.process_id_ != other) || (record.id_ != HELLO_PUBLIC_ID) || (record.value_ != HELLO_PUBLIC_VALUE) ||
-                (sc_ReadStatistic(other, HELLO_PUBLIC_ID, &record) != USER_STATISTIC_SUCCESS) ||
-                (record.process_id_ != other) || (record.value_ != HELLO_PUBLIC_VALUE))
-            {
-                sc_Write("case 13: FAIL another process's public statistic was not returned\n");
-                return 0;
-            }
-
-            sc_Write("case 13: other process public statistic readable\n");
+            sc_Write("case 13: other process statistics hidden\n");
 
             //  Kernel addresses: refused, not dereferenced.
 
             if ((sc_ReadStatistic(USER_STATISTIC_SELF, HELLO_GAUGE_ID, (UserStatisticRecord *)KERNEL_VA_BASE) != USER_STATISTIC_BAD_ADDRESS) ||
-                (sc_FindProcess(HELLO_BINARY_PATH, 0, (uint32_t *)KERNEL_VA_BASE) != USER_STATISTIC_BAD_ADDRESS) ||
-                (sc_FindProcess((const char *)KERNEL_VA_BASE, 0, &process) != USER_STATISTIC_INVALID_ARGUMENT) ||
-                (sc_FindProcess("", 0, &process) != USER_STATISTIC_INVALID_ARGUMENT) ||
                 (sc_FindStatistic(USER_STATISTIC_SELF, (const char *)KERNEL_VA_BASE, "gauge", &record) != USER_STATISTIC_INVALID_ARGUMENT) ||
                 (sc_FindStatistic(USER_STATISTIC_SELF, "hello", "a name longer than any statistic can have", &record) != USER_STATISTIC_INVALID_ARGUMENT))
             {
@@ -2258,6 +2274,21 @@ int main(const StartInformation *start)
             __asm__ volatile("mrs %0, mdccsr_el0" : "=r"(status));
 
             sc_Write("case 29: NOT KILLED\n");
+            break;
+        }
+
+        case 30:
+            TestUnsignedProgram();
+            break;
+
+        case 31:
+        {
+            volatile uint8_t *const stack_bottom = (volatile uint8_t *)(S_USER_STACK_TOP - S_USER_UNSIGNED_STACK_SIZE);
+
+            *stack_bottom = 1;
+            sc_Write("case 31: last page of the stack OK, writing below it\n");
+            *(stack_bottom - 1) = 1;
+            sc_Write("case 31: NOT KILLED\n");
             break;
         }
 

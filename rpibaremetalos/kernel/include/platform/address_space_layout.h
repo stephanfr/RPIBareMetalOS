@@ -51,8 +51,10 @@ constexpr uint64_t USER_CHANNEL_BASE = S_USER_CHANNEL_BASE;                     
 constexpr uint64_t USER_CHANNEL_TOP  = S_USER_CHANNEL_TOP;
 constexpr uint64_t USER_CHANNEL_SLOT = S_USER_CHANNEL_SLOT;
 constexpr uint64_t USER_HEAP_BASE    = S_USER_HEAP_BASE;                                                            //  +256MB  RW+XN, grows up
+constexpr uint64_t USER_UNSIGNED_HEAP_SIZE = S_USER_UNSIGNED_HEAP_SIZE;                                            //  the most an unsigned program gets of it
 constexpr uint64_t USER_STACK_TOP    = S_USER_STACK_TOP;                                                            //  top of window
 constexpr uint64_t USER_STACK_BOTTOM = S_USER_STACK_BOTTOM;                                                         //  stack grows down to here
+constexpr uint64_t USER_UNSIGNED_STACK_BOTTOM = S_USER_STACK_TOP - S_USER_UNSIGNED_STACK_SIZE;                      //  an unsigned program's only to here
 constexpr uint64_t USER_GUARD_BOTTOM = S_USER_GUARD_BOTTOM;                                                         //  [guard_bottom, stack_bottom) unmapped
 constexpr uint64_t USER_HEAP_TOP     = S_USER_HEAP_TOP;                                                             //  exclusive heap ceiling
 constexpr uint64_t USER_FRAMEBUFFER_BASE = S_USER_FRAMEBUFFER_BASE;                                                 //  Normal non-cacheable, up to the guard
@@ -65,10 +67,12 @@ static_assert(USER_CHANNEL_TOP <= USER_HEAP_BASE,      "channel memory must sit 
 static_assert((USER_CHANNEL_BASE % USER_CHANNEL_SLOT) == 0, "channel slots must be slot-aligned");
 static_assert((USER_DEVICE_BASE % USER_DEVICE_SLOT) == 0, "device slots must be slot-aligned");
 static_assert(USER_HEAP_BASE < USER_HEAP_TOP,          "heap region must be non-empty");
+static_assert(USER_HEAP_BASE + USER_UNSIGNED_HEAP_SIZE <= USER_HEAP_TOP, "an unsigned program's heap must fit the heap region");
 static_assert(USER_HEAP_TOP == USER_FRAMEBUFFER_BASE,  "heap ceiling abuts the framebuffer's window");
 static_assert(USER_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE == USER_GUARD_BOTTOM, "the framebuffer's window abuts the guard");
 static_assert(USER_GUARD_BOTTOM < USER_STACK_BOTTOM,   "guard gap must be non-empty");
 static_assert(USER_STACK_BOTTOM < USER_STACK_TOP,      "stack region must be non-empty");
+static_assert((USER_UNSIGNED_STACK_BOTTOM >= USER_STACK_BOTTOM) && (USER_UNSIGNED_STACK_BOTTOM < USER_STACK_TOP), "an unsigned program's stack must fit the stack region");
 static_assert((USER_SPACE_BASE & (BYTES_1G - 1)) == 0, "user window base must be 1GB-aligned");
 static_assert(USER_SPACE_TOP <= (1ULL << 39),          "user window must fit the T0SZ=25 512GB TTBR0 range");
 static_assert(USER_SPACE_L1_INDEX_END >= USER_SPACE_L1_INDEX_START, "L1 slot range sanity");

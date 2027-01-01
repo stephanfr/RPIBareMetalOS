@@ -25,7 +25,7 @@ namespace task
     //      VA of the entry point.  Not an ELF loader by design: a fixed-VA flat image needs no
     //      relocation, and ELF earns its complexity only with shared libraries or PIC.
     //
-    //  The file isn't signed, so only the tests' build loads one: a release returns PROGRAM_REFUSED.
+    //  The file isn't signed, so the program can make only the calls that touch nothing outside it (system_call_needs.h).
     //
     //  For an ordinary user process: the .stats pages are private data like the rest, owned by
     //      address_space, and none of the statistics is registered.

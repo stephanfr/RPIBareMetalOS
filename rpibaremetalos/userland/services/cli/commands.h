@@ -69,6 +69,7 @@ void WiFi(cli::CommandParser &parser, Session &session);
 void TestFilesystem(cli::CommandParser &parser, Session &session);
 void TestNet(cli::CommandParser &parser, Session &session);
 void TestNetService(cli::CommandParser &parser, Session &session);
+void TestRights(cli::CommandParser &parser, Session &session);
 
 //  test wifi [PEER] [NAME]             PEER an address that answers pings, the gateway by default
 

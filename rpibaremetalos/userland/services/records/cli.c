@@ -12,7 +12,7 @@
 PROGRAM_RECORD = {
     PROGRAM_RECORD_HEADER,
     .kind_ = PROGRAM_KIND_SERVICE,
-    .version_ = 7,
+    .version_ = 8,
     .name_ = "cli",
 #ifdef WITH_TESTS
     .calls_ = {CHANNEL_NAME_FILESYSTEM, CHANNEL_NAME_NETWORK, CHANNEL_NAME_USB, CHANNEL_NAME_TEST_NIC},

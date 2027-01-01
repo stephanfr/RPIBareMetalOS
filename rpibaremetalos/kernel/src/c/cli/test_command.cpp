@@ -1181,6 +1181,7 @@ namespace cli::commands
 
         {
             const uint64_t heap_break = USER_HEAP_BASE + BYTES_4K;
+            const AddressSpace::DemandPagingLimits limits = {.heap_break_ = heap_break, .stack_bottom_ = USER_STACK_BOTTOM};
 
             //  Order matters: the "already faulted" row relies on the first row having run.
 
@@ -1198,7 +1199,7 @@ namespace cli::commands
             for (const Expectation &fault : faults)
             {
                 uint64_t physical = 0;
-                const bool mapped = space->FaultInUserPage(fault.va, heap_break) &&
+                const bool mapped = space->FaultInUserPage(fault.va, limits) &&
                                     space->Translate(fault.va, physical);
 
                 if (mapped != fault.expect_mapped)
@@ -1294,11 +1295,12 @@ namespace cli::commands
                     break;
                 }
 
+                const AddressSpace::DemandPagingLimits limits = {.heap_break_ = USER_HEAP_BASE + BYTES_4K, .stack_bottom_ = USER_STACK_BOTTOM};
                 const uint64_t free_before = GetMemoryManager().FreePages();
 
                 faulted = accounting_space->Initialize() &&
-                          accounting_space->FaultInUserPage(USER_HEAP_BASE, USER_HEAP_BASE + BYTES_4K) &&
-                          accounting_space->FaultInUserPage(USER_STACK_TOP - 8, USER_HEAP_BASE + BYTES_4K);
+                          accounting_space->FaultInUserPage(USER_HEAP_BASE, limits) &&
+                          accounting_space->FaultInUserPage(USER_STACK_TOP - 8, limits);
 
                 const uint64_t free_during = GetMemoryManager().FreePages();
 
@@ -1669,8 +1671,8 @@ namespace cli::commands
                 context << "  user statistics read through the kernel mapping\n";
 
                 //  While this process waits, a second one reads statistics through the system calls: its own,
-                //      and this one's -- the private ones must be hidden, the public one readable.  It reports
-                //      on the console.
+                //      and this one's, which must all be hidden from it, as it isn't signed.  It reports on the
+                //      console.
 
                 passed = RunStatisticsSystemCallCase(context, process_id);
 
@@ -1849,6 +1851,8 @@ namespace cli::commands
             {"case 25 (write start page)", 25, "KILLED -- permission fault writing the read-only start information"},
             {"case 28 (management)",      28, "refused -- it has no right to the console's input or to manage the system"},
             {"case 29 (debug register)",  29, "KILLED -- EL2 traps it, and makes it undefined"},
+            {"case 30 (unsigned)",        30, "refused every call but the safe ones, and more than 16 MB of heap"},
+            {"case 31 (unsigned stack)",  31, "KILLED -- touches the last page of its 8 MB of stack, then the one below"},
         };
 
         uint32_t failures = 0;

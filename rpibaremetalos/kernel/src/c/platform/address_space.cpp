@@ -406,7 +406,7 @@ bool AddressSpace::PrepareTables(uint64_t user_va, uint64_t size)
     return true;
 }
 
-bool AddressSpace::FaultInUserPage(uint64_t user_va, uint64_t heap_break)
+bool AddressSpace::FaultInUserPage(uint64_t user_va, const DemandPagingLimits &limits)
 {
     const UserSpaceLayout &layout = MemoryModel::UserSpace();
 
@@ -415,8 +415,8 @@ bool AddressSpace::FaultInUserPage(uint64_t user_va, uint64_t heap_break)
     //  Only the LIVE heap and the stack are demand-paged.  The image is mapped eagerly at
     //      load; heap above the break, the guard gap and everything else must keep faulting.
 
-    const bool in_heap = (page_va >= layout.heap_base) && (page_va < heap_break) && (heap_break <= layout.heap_top);
-    const bool in_stack = (page_va >= layout.stack_bottom) && (page_va < layout.stack_top);
+    const bool in_heap = (page_va >= layout.heap_base) && (page_va < limits.heap_break_) && (limits.heap_break_ <= layout.heap_top);
+    const bool in_stack = (page_va >= limits.stack_bottom_) && (limits.stack_bottom_ >= layout.stack_bottom) && (page_va < layout.stack_top);
 
     if (!in_heap && !in_stack)
     {

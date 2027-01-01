@@ -186,6 +186,11 @@ namespace
 
         CHECK_TRUE(HypervisorParIpa(0x7F000ULL | 0x880, 0x400FFFF123, &ipa));
         CHECK_EQUAL(0x7F123ULL, ipa);
+
+        //  Bits 12 to 15 differ between the two, so an offset wider than a page shows.
+
+        CHECK_TRUE(HypervisorParIpa(0x8400010000ULL, 0xFFFF800012345678ULL, &ipa));
+        CHECK_EQUAL(0x8400010678ULL, ipa);
     }
 
     TEST(HypervisorFaultIpaTests, AFailedTranslationGivesNoIpa)

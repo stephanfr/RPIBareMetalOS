@@ -48,7 +48,7 @@
 
 #define NUMBER_OF_SYSTEM_CALLS 33
 
-#define SYS_NOT_PERMITTED           -1
+#define SYS_NOT_PERMITTED           -1                      /* from any call: the program was given nothing that the call needs */
 
 #ifndef __ASSEMBLER__
 

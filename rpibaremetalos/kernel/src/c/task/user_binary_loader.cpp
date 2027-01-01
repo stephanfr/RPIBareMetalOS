@@ -300,7 +300,6 @@ namespace task
         using EntryResult = ValueResult<TaskResultCodes, uint64_t>;
     }
 
-#ifdef WITH_TESTS
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path, AddressSpace &address_space)
     {
         return WithImage<EntryResult>(path, [&](minstd::byte_view image)
@@ -317,24 +316,6 @@ namespace task
         return WithImage<EntryResult>(path, [&](minstd::byte_view image)
                                       { return MapImage(path, image.data(), image.length(), address_space, process_id, &statistics); });
     }
-#else
-    ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path, AddressSpace &)
-    {
-        LogError("LoadUserBinary: '%s' refused: a release runs only signed programs\n", path.c_str());
-
-        return ValueResult<TaskResultCodes, uint64_t>::Failure(TaskResultCodes::PROGRAM_REFUSED);
-    }
-
-    ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path,
-                                                          AddressSpace &address_space,
-                                                          uint32_t,
-                                                          system_stats::UserStatisticsRegion *&statistics)
-    {
-        statistics = nullptr;
-
-        return LoadUserBinary(path, address_space);
-    }
-#endif
 
     ProgramFileReadResult ReadProgramFile(const minstd::string &path)
     {

@@ -288,6 +288,11 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
   with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
   hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
+- **Each system call names what a program must hold to make it,** in `NeededFor()` (`task/system_call_needs.h`), and the kernel checks that
+  before the call's handler runs: `SYS_NOT_PERMITTED`.  A call missing there is refused to all, so add a new one.
+- **What a program may do never depends on the build.**  An unsigned one runs in every build, with the safe calls only: it writes text
+  without control characters, has at most 16 MB of heap and 8 MB of stack, exits, yields, sleeps, and reads its own statistics.  Only the kernel's own tests give
+  one a device or a channel, and with it that one's calls.
 - **What a program asks for and must wait on,** such as a WiFi scan, runs on a kernel task (`RequestTask`, `task/request_task.h`).
   `EVENT_COMMAND_FINISHED` tells of the end, and `sc_Inspect()` gives the result.
 - **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,
@@ -326,7 +331,7 @@ empties it first, so it is never a mixture of two builds.
 short suite on it.
 
 - **A release has no tests, and nothing that only they need:** no `test` command, test driver, test device, `hello.bin` or right to
-  reach them, and it runs no unsigned program.
+  reach them.
 - **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
   `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
 - **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.

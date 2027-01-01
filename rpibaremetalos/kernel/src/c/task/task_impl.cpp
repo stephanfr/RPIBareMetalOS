@@ -218,7 +218,7 @@ namespace task
 
     bool TaskImpl::FaultInUserPage(uint64_t user_va)
     {
-        return (address_space_ != nullptr) && address_space_->FaultInUserPage(user_va, user_heap_break_);
+        return (address_space_ != nullptr) && address_space_->FaultInUserPage(user_va, {.heap_break_ = user_heap_break_, .stack_bottom_ = user_stack_bottom_});
     }
 
     TaskResultCodes TaskImpl::MoveToUserSpace(unsigned long arg)
@@ -244,7 +244,7 @@ namespace task
             return entry.ResultCode();
         }
 
-        const TaskResultCodes start_information = MapStartInformation(*address_space_, arg, user_heap_limit_ - USER_HEAP_BASE);
+        const TaskResultCodes start_information = MapStartInformation(*address_space_, arg, {.heap_ = MaxUserHeap(), .stack_ = USER_STACK_TOP - user_stack_bottom_});
 
         if (start_information != Result::SUCCESS)
         {
@@ -256,8 +256,8 @@ namespace task
         regs.pstate = PSR_MODE_EL0t;
 
         //  USER stack: nothing is mapped.  SP starts at USER_STACK_TOP and the first push
-        //      faults in the top page; FaultInUserPage covers [USER_STACK_BOTTOM, USER_STACK_TOP),
-        //      and below that is the guard gap.  stack_size_in_bytes_ sizes the KERNEL stack
+        //      faults in the top page; FaultInUserPage covers [user_stack_bottom_, USER_STACK_TOP),
+        //      and nothing below that is ever mapped.  stack_size_in_bytes_ sizes the KERNEL stack
         //      (stack_) only -- SP_EL1 for this task's syscalls and interrupts.
 
         regs.sp = (void *)USER_STACK_TOP;                       //  KernelExit EL0 restores this into SP_EL0

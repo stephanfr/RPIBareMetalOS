@@ -721,14 +721,13 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
               'user statistics removed and freed after the task was reaped')
 
         # Case 13: a second process, run while case 12 waits, uses the statistics system calls.
-        # It reads its own statistics, finds both processes by binary path, cannot see the other
-        # process's private statistics, can read its public one, and has kernel pointers refused.
+        # It reads its own statistics, sees neither the other process nor any of its statistics, as
+        # it isn't signed, and has kernel pointers refused.
         # Any failure prints "case 13: FAIL".
         check('test usertask', output,
               'case 13: own statistic readable',
-              'case 13: processes found by binary',
-              'case 13: other process private statistics hidden',
-              'case 13: other process public statistic readable',
+              'case 13: other processes hidden',
+              'case 13: other process statistics hidden',
               'case 13: bad arguments refused')
 
         if 'case 13: FAIL' in output:
@@ -752,6 +751,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # Case 28: the console's input, a halt and a kernel command, refused to a program without the rights.
         check('test usertask', output, 'case 28: management refused OK')
 
+        # Case 30: an unsigned program gets only the safe calls and 16 MB of heap, and can't write control characters.
+        check('test usertask', output, 'case 30: [2Jcontrol characters dropped', 'case 30: only the safe calls OK')
+
         # The demand-paging cases must report OK in every pass.
         # Cases 8 and 9 (wild heap pointer, guard gap) are caught by the 'NOT KILLED' scan below.
         for good in ('case 7: demand paging OK',
@@ -761,7 +763,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 print(f'\nFAIL [test usertask]: missing "{good}"')
                 failures += 1
 
-        # Nine cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 29).  Each announces
+        # Ten cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 29, 31).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
         # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
@@ -776,7 +778,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                           'case 8: writing above the heap break',
                           'case 9: writing into the guard gap',
                           'case 22: calling a kernel function',
-                          'case 29: reading a debug register'):
+                          'case 29: reading a debug register',
+                          'case 31: last page of the stack OK, writing below it'):
             if output.count(announced) != 1:
                 print(f'\nFAIL [test usertask]: expected exactly one "{announced}"')
                 failures += 1
@@ -802,10 +805,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('test mutex', timeout=60)
         check('test mutex', output, 'PASS: mutex test')
 
-        # list statistics — the kernel counts every user task a fault killed: the ten test usertask cases
+        # list statistics — the kernel counts every user task a fault killed: the eleven test usertask cases
         # above, the case 16 task each of the two test stage2 runs kills, and the three crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 10 + 2 + 3
+        expected_user_faults = 11 + 2 + 3
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 
@@ -1037,6 +1040,10 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # test signature -- the SHA-512 and Ed25519 code signed images rely on, built as EL2 and EL3 will build it.
         output = send_command('test signature', timeout=60)
         check('test signature', output, 'PASS: signature test', '20 of 20 valid signatures accepted')
+
+        # test rights -- what a signed program with the right to inspect sees of others, which the unsigned hello.bin doesn't.
+        output = send_command('test rights', timeout=30)
+        check('test rights', output, 'PASS: rights test', 'public statistic read')
 
         # test wxn -- on every core, writes to kernel code and read-only data fault, and so do calls into kernel data.
         output = send_command('test wxn', timeout=30)

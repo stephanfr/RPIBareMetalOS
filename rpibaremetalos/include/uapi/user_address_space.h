@@ -33,9 +33,11 @@
 #define S_USER_CHANNEL_SIZE    0x01000000                                       /* 16MB of channel memory */
 #define S_USER_CHANNEL_SLOT    0x00040000                                       /* 256KB per channel, at its id's slot */
 #define S_USER_HEAP_OFFSET     0x10000000                                       /* 256MB */
+#define S_USER_UNSIGNED_HEAP_SIZE 0x01000000                                    /* 16MB: the most heap of a program without a signature */
 #define S_USER_FRAMEBUFFER_SIZE 0x40000000                                      /* 1GB: the VideoCore's memory is all below that */
 #define S_USER_GUARD_SIZE      0x40000000                                       /* 1GB unmapped gap below the stack */
 #define S_USER_STACK_SIZE      0x40000000                                       /* 1GB per-task stack ceiling (demand-paged) */
+#define S_USER_UNSIGNED_STACK_SIZE 0x00800000                                   /* 8MB: as for the heap */
 
 #define S_USER_SPACE_TOP       (S_USER_SPACE_BASE + S_USER_SPACE_SIZE)
 #define S_USER_IMAGE_BASE      (S_USER_SPACE_BASE + S_USER_IMAGE_OFFSET)        /* header+text RO+X, then .stats, data+bss RW+XN */
