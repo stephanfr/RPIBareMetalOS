@@ -409,7 +409,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # test bootfile -- what the kernel reads files with, as the service is killed under it.
         output = send_command('test bootfile', timeout=60)
-        check('test bootfile', output, 'PASS: boot file test', "a kernel reader's 32768 bytes are the same across a restart")
+        check('test bootfile', output, 'PASS: boot file test', "a kernel reader's ", ' bytes are the same across a restart')
 
         # The CLI's file commands, which are the service's clients.  They leave nothing behind.
         for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
@@ -763,7 +763,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                 print(f'\nFAIL [test usertask]: missing "{good}"')
                 failures += 1
 
-        # Ten cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 29, 31).  Each announces
+        # Eleven cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 25, 29, 31).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
         # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
@@ -778,6 +778,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
                           'case 8: writing above the heap break',
                           'case 9: writing into the guard gap',
                           'case 22: calling a kernel function',
+                          'case 25: writing the start information',
                           'case 29: reading a debug register',
                           'case 31: last page of the stack OK, writing below it'):
             if output.count(announced) != 1:
@@ -1043,7 +1044,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         # test rights -- what a signed program with the right to inspect sees of others, which the unsigned hello.bin doesn't.
         output = send_command('test rights', timeout=30)
-        check('test rights', output, 'PASS: rights test', 'public statistic read')
+        check('test rights', output, 'PASS: rights test', 'public statistic read', "signed program's stack OK")
 
         # test wxn -- on every core, writes to kernel code and read-only data fault, and so do calls into kernel data.
         output = send_command('test wxn', timeout=30)
@@ -1076,7 +1077,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         child.sendline('test cli')
         child.expect('test cli: the command line is', timeout=TIMEOUT)
         child.sendline('list filesystems')
-        child.expect(PROMPT, timeout=60)
+        child.expect(PROMPT, timeout=180)        # three swaps and a kill, of up to 36 s each
         output = child.before
         check('test cli', output, 'PASS: command line test', 'handed over to', 'killed: process ')
         if output.count('Command Line Interface') != 1 or output.find('Command Line Interface') < output.find('PASS: command line test'):

@@ -57,6 +57,7 @@
 
 #include <stdint.h>
 
+#include "console.h"
 #include "network.h"
 #include "packet_ring.h"
 #include "start_information.h"
@@ -211,6 +212,8 @@ static int TestDeviceCalls(unsigned long flags)
     }
 
     failures += Check(sc_DeviceOpen("no-such-device", &timer, &registers) == DEVICE_NOT_FOUND, "case 18: FAIL an unknown device was not refused\n");
+    failures += Check((sc_DeviceOpen(DEVICE_NAME_CONSOLE_UART, &timer, &registers) == DEVICE_NOT_PERMITTED) && (registers == 0),
+                      "case 18: FAIL opened a device it wasn't given\n");
     failures += Check(sc_InterruptWait(0, 1000) == DEVICE_INVALID_HANDLE, "case 18: FAIL a wait on an unopened device was not refused\n");
     failures += Check(sc_InterruptAck(0x100) == DEVICE_INVALID_HANDLE, "case 18: FAIL a bad handle was not refused\n");
 
@@ -486,6 +489,8 @@ static void ServeEchoChannel(unsigned long flags)
     //  Before it takes over: from then on it serves the channel, opened or not.
 
     failures += Check(sc_ChannelOpen("no-such-channel", &channel, &page, &data_size) == CHANNEL_NOT_FOUND, "case 19: FAIL an unknown channel was not refused\n");
+    failures += Check((sc_ChannelOpen(CHANNEL_NAME_CONSOLE, &channel, &page, &data_size) == CHANNEL_NOT_PERMITTED) && (page == 0),
+                      "case 19: FAIL served a channel it wasn't given\n");
     failures += Check(sc_ChannelReceive(0, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a receive on an unopened channel was not refused\n");
     failures += Check(sc_ChannelReply(0x100, 0, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a bad handle was not refused\n");
 
@@ -807,6 +812,8 @@ static int CallEchoChannel(unsigned long flags)
     }
 
     failures += Check(sc_ChannelConnect("no-such-channel", &channel, &data_size) == CHANNEL_NOT_FOUND, "case 23: FAIL an unknown channel was not refused\n");
+    failures += Check((sc_ChannelConnect(CHANNEL_NAME_CONSOLE, &channel, &data_size) == CHANNEL_NOT_PERMITTED) && (channel == 0xFFFFFFFF),
+                      "case 23: FAIL connected to a channel it wasn't given\n");
 
     const uint8_t early[1] = {ECHO_OP_ECHO};
     ChannelClientCall unconnected = {.request = early, .request_length = sizeof(early), .timeout_microseconds = 1000};
@@ -2287,6 +2294,10 @@ int main(const StartInformation *start)
 
             *stack_bottom = 1;
             sc_Write("case 31: last page of the stack OK, writing below it\n");
+
+            //  Had the kernel's own copy mapped the page, the write after it would survive.
+
+            sc_Write((const char *)(stack_bottom - 1));
             *(stack_bottom - 1) = 1;
             sc_Write("case 31: NOT KILLED\n");
             break;

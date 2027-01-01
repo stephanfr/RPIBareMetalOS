@@ -22,7 +22,10 @@ namespace cli::commands
         using minstd::chrono::milliseconds;
 
         constexpr milliseconds POLL(10);
-        constexpr milliseconds LIMIT(10000);
+
+        //  Longer than the program manager gives a swap, 30 s of it to load the file.
+
+        constexpr milliseconds LIMIT(36000);
 
         //  The time it took, or a negative one if it didn't happen.
 

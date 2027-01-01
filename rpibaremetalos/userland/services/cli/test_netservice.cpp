@@ -965,5 +965,10 @@ void TestNetService(cli::CommandParser &, Session &session)
     DeconfigureNetworkInterface(INTERFACE_NAME);
     run.Check(StopProgram("test-nic") && Await([]() { return ProgramNow("test-nic").process_id_ == 0; }), "the test NIC driver didn't stop");
 
+    if (run.Failures() > 0)
+    {
+        run << "  the last swap of the service that failed: '" << TextOf(ProgramNow("network").last_swap_failure_) << "'\n";
+    }
+
     run.End("network service test");
 }
