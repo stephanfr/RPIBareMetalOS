@@ -231,6 +231,13 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         else:
             print(f'\nPASS [boot]: found "{speed.group(0)}"')
 
+        screen = re.search(r'Screen: [1-9]\d*x[1-9]\d*, (16|32) bits per pixel', boot_output)
+        if screen is None:
+            print('\nFAIL [boot]: no line with the size of the screen')
+            failures += 1
+        else:
+            print(f'\nPASS [boot]: found "{screen.group(0)}"')
+
         # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The
         # driver is read from the SD card once that is mounted, so its lines come around or after the CLI's first prompt.
         if machine == 'raspi3b':

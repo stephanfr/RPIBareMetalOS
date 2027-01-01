@@ -20,10 +20,14 @@ initramfs boot_bundle.bin 0x8000000
 kernel_address=0x80000
 
 core_freq_min=500
-hdmi_force_hotplug=1
 
 #  The Pi 3's SDHOST runs from SOC_CORE, which scales with load; fixed so the driver's dividers are stable.
 [pi3]
 core_freq=400
 core_freq_min=400
+hdmi_force_hotplug=1
+
+#  Not for the Pi 4: it would claim a monitor on HDMI 0, and one on HDMI 1 alone would show nothing.
+[pi5]
+hdmi_force_hotplug=1
 [all]

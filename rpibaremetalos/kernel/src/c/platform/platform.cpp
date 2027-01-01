@@ -122,6 +122,19 @@ static void ReportConsoleSetting(const ConsoleSetting &setting, uint32_t line_sp
     printf("Console speed: %u baud (%u requested)\n", line_speed, static_cast<uint32_t>(setting.baud_rate_));
 }
 
+static void ReportScreen()
+{
+    if (!ScreenPresent())
+    {
+        printf("Screen: none, the firmware gave no framebuffer\n");
+        return;
+    }
+
+    const VideoFrameBuffer &screen = GetVideoFrameBuffer();
+
+    printf("Screen: %ux%u, %u bits per pixel\n", screen.Width(), screen.Height(), screen.BytesPerPixel() * 8);
+}
+
 //  Function to setup platform specific code
 //      Declare it as 'extern "C"' so that it is not mangled and we can call it from the startup assembly code.
 
@@ -301,6 +314,7 @@ void InitializePlatform()
     }
 
     ReportConsoleSetting(console_setting, console_lookup.Failed() ? 0 : console_lookup->LineSpeed());
+    ReportScreen();
 
     //  Initialize the memory manager
 
