@@ -9,8 +9,7 @@
 
 #include <stdint.h>
 
-#include "services/program_file.h"
-#include "uapi/management.h"
+#include "task/grant_table.h"
 #include "uapi/system_calls.h"
 
 //  One or more of these: a program needs to hold only one of those a call names.
@@ -24,19 +23,21 @@ constexpr ProgramHoldings HOLDS_CHANNEL_TO_SERVE = 1 << 2;
 constexpr ProgramHoldings HOLDS_CHANNEL_TO_CALL = 1 << 3;
 constexpr ProgramHoldings HOLDS_SIGNED_PROGRAM = 1 << 4;        //  the kernel checked its file's signature
 constexpr ProgramHoldings HOLDS_CONSOLE_INPUT = 1 << 5;
-constexpr ProgramHoldings HOLDS_CONTROL = 1 << 6;
+constexpr ProgramHoldings HOLDS_MANAGEMENT = 1 << 6;             //  a group of sc_Manage()'s operations: Manage() checks which
 constexpr ProgramHoldings HOLDS_INSPECTION = 1 << 7;
 
-constexpr ProgramHoldings HoldingsOf(const ProgramGrants &grants, bool signed_program)
+constexpr ProgramHoldings HoldingsOf(const GrantTable &grants, bool signed_program)
 {
+    const bool manages = !grants.System().ForEach([](SystemGroup group) { return !MANAGEMENT_GROUPS.Contains(group); });
+
     return HOLDS_PROCESS |
-           ((grants.devices_ != NO_DEVICE_CAPABILITIES) ? HOLDS_DEVICE : HOLDS_NOTHING) |
-           ((grants.channels_.serves_ != NO_CHANNEL_CAPABILITIES) ? HOLDS_CHANNEL_TO_SERVE : HOLDS_NOTHING) |
-           ((grants.channels_.calls_ != NO_CHANNEL_CAPABILITIES) ? HOLDS_CHANNEL_TO_CALL : HOLDS_NOTHING) |
+           (!grants.Devices().empty() ? HOLDS_DEVICE : HOLDS_NOTHING) |
+           (!grants.Served().Empty() ? HOLDS_CHANNEL_TO_SERVE : HOLDS_NOTHING) |
+           (!grants.Called().Empty() ? HOLDS_CHANNEL_TO_CALL : HOLDS_NOTHING) |
            (signed_program ? HOLDS_SIGNED_PROGRAM : HOLDS_NOTHING) |
-           (((grants.system_ & SYSTEM_CONSOLE_INPUT) != 0) ? HOLDS_CONSOLE_INPUT : HOLDS_NOTHING) |
-           (((grants.system_ & SYSTEM_CONTROL) != 0) ? HOLDS_CONTROL : HOLDS_NOTHING) |
-           (((grants.system_ & SYSTEM_INSPECT) != 0) ? HOLDS_INSPECTION : HOLDS_NOTHING);
+           (grants.Allows(SystemGroup::CONSOLE_INPUT) ? HOLDS_CONSOLE_INPUT : HOLDS_NOTHING) |
+           (manages ? HOLDS_MANAGEMENT : HOLDS_NOTHING) |
+           (grants.Allows(SystemGroup::INSPECT) ? HOLDS_INSPECTION : HOLDS_NOTHING);
 }
 
 //  HOLDS_NOTHING for a call that no program may make, one that is missing here included.
@@ -95,7 +96,7 @@ constexpr ProgramHoldings NeededFor(uint64_t system_call)
         return HOLDS_CONSOLE_INPUT;
 
     case SYS_MANAGE_NUMBER:
-        return HOLDS_CONTROL;
+        return HOLDS_MANAGEMENT;
 
     case SYS_INSPECT_NUMBER:
     case SYS_FIND_PROCESS_NUMBER:

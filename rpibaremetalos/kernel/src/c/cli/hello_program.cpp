@@ -30,14 +30,13 @@ namespace cli::commands
         }
     } // namespace
 
-    HelloProgram::HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const ChannelGrants &channels)
+    HelloProgram::HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const GrantTable &grants)
         : context_(context),
           report_(ReportOf(test_case))
     {
         minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
 
-        auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (payload << 8), task::TaskDefinition{name.data()}, NO_DEVICE_CAPABILITIES,
-                                                            channels);
+        auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (payload << 8), task::TaskDefinition{name.data()}, grants);
 
         if (!forked.Successful())
         {

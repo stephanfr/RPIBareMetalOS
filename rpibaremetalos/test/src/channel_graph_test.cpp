@@ -12,7 +12,12 @@ namespace
     constexpr ChannelId B = static_cast<ChannelId>(1);
     constexpr ChannelId C = static_cast<ChannelId>(2);
 
-    void SetCalls(ChannelCallGraph &graph, ChannelId server, ChannelCapabilities calls)
+    ChannelSet Only(ChannelId id)
+    {
+        return ChannelSet{id};
+    }
+
+    void SetCalls(ChannelCallGraph &graph, ChannelId server, const ChannelSet &calls)
     {
         graph[static_cast<size_t>(server)] = calls;
     }
@@ -27,38 +32,59 @@ namespace
     {
         ChannelCallGraph graph = {};
 
-        CHECK_EQUAL(NO_CHANNEL_CAPABILITIES, ReachableChannels(graph, NO_CHANNEL_CAPABILITIES));
-        CHECK_EQUAL(CapabilityFor(A), ReachableChannels(graph, CapabilityFor(A)));
+        CHECK_TRUE(ReachableChannels(graph, ChannelSet()) == ChannelSet());
+        CHECK_TRUE(ReachableChannels(graph, Only(A)) == Only(A));
 
-        SetCalls(graph, A, CapabilityFor(B));
-        SetCalls(graph, B, CapabilityFor(C));
+        SetCalls(graph, A, Only(B));
+        SetCalls(graph, B, Only(C));
 
-        CHECK_EQUAL(CapabilityFor(A) | CapabilityFor(B) | CapabilityFor(C), ReachableChannels(graph, CapabilityFor(A)));
-        CHECK_EQUAL(CapabilityFor(B) | CapabilityFor(C), ReachableChannels(graph, CapabilityFor(B)));
+        CHECK_TRUE(ReachableChannels(graph, Only(A)) == (Only(A) | Only(B) | Only(C)));
+        CHECK_TRUE(ReachableChannels(graph, Only(B)) == (Only(B) | Only(C)));
+        CHECK_TRUE(ReachableChannels(graph, Only(C)) == Only(C));
     }
 
     TEST(ChannelGraphTests, AServerThatWouldCallItselfIsACycle)
     {
         ChannelCallGraph graph = {};
 
-        CHECK_TRUE(WouldFormCycle(graph, A, CapabilityFor(A)));
+        CHECK_TRUE(WouldFormCycle(graph, Only(A), Only(A)));
 
-        SetCalls(graph, A, CapabilityFor(B));
-        SetCalls(graph, B, CapabilityFor(C));
+        SetCalls(graph, A, Only(B));
+        SetCalls(graph, B, Only(C));
 
-        CHECK_TRUE(WouldFormCycle(graph, C, CapabilityFor(A)));
-        CHECK_TRUE(WouldFormCycle(graph, C, CapabilityFor(B)));
-        CHECK_TRUE(WouldFormCycle(graph, B, CapabilityFor(A)));
+        CHECK_TRUE(WouldFormCycle(graph, Only(C), Only(A)));
+        CHECK_TRUE(WouldFormCycle(graph, Only(C), Only(B)));
+        CHECK_TRUE(WouldFormCycle(graph, Only(B), Only(A)));
     }
 
     TEST(ChannelGraphTests, SharedServersAreNotACycle)
     {
         ChannelCallGraph graph = {};
 
-        SetCalls(graph, A, CapabilityFor(C));
+        SetCalls(graph, A, Only(C));
 
-        CHECK_FALSE(WouldFormCycle(graph, C, NO_CHANNEL_CAPABILITIES));
-        CHECK_FALSE(WouldFormCycle(graph, B, CapabilityFor(C)));
-        CHECK_FALSE(WouldFormCycle(graph, B, CapabilityFor(A) | CapabilityFor(C)));
+        CHECK_FALSE(WouldFormCycle(graph, Only(C), ChannelSet()));
+        CHECK_FALSE(WouldFormCycle(graph, Only(B), Only(C)));
+        CHECK_FALSE(WouldFormCycle(graph, Only(B), Only(A) | Only(C)));
+    }
+
+    TEST(ChannelGraphTests, AProcessThatServesTwoChannelsIsACycleIfEitherIsReached)
+    {
+        const ChannelId D = static_cast<ChannelId>(3);
+        ChannelCallGraph graph = {};
+
+        SetCalls(graph, A, Only(B));
+        SetCalls(graph, D, Only(B));
+
+        const ChannelSet served{A, C};
+
+        CHECK_FALSE(WouldFormCycle(graph, served, ChannelSet()));
+        CHECK_FALSE(WouldFormCycle(graph, served, Only(B)));
+        CHECK_FALSE(WouldFormCycle(graph, served, Only(D)));
+        CHECK_FALSE(WouldFormCycle(graph, served, Only(B) | Only(D)));
+        CHECK_TRUE(WouldFormCycle(graph, served, Only(A)));
+        CHECK_TRUE(WouldFormCycle(graph, served, Only(C)));
+        CHECK_TRUE(WouldFormCycle(graph, served, Only(B) | Only(C)));
+        CHECK_TRUE(WouldFormCycle(graph, served, Only(A) | Only(C) | Only(D)));
     }
 }

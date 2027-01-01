@@ -83,7 +83,7 @@ namespace
     }
 
 #ifdef WITH_TESTS
-    constexpr ChannelCapabilities TEST_NIC_CHANNEL = CapabilityFor(ChannelId::TEST_NIC);
+    constexpr ChannelSet TEST_NIC_CHANNEL = ChannelId::TEST_NIC;
     constexpr unsigned long TEST_NIC_ARGUMENT = NETWORK_ARGUMENT_TEST_NIC;
 
     minstd::atomic<unsigned long> test_echo_flags{0};
@@ -94,7 +94,7 @@ namespace
     }
 
     constexpr minstd::string_view TEST_ECHO_FILES[] = {"drivers/test_echo.drv", "drivers/test_echo_altered.drv", "drivers/hw_rng.drv",
-                                                       "drivers/no_such_file.drv", "drivers/test_echo_failing.drv"};
+                                                       "drivers/no_such_file.drv", "drivers/test_echo_failing.drv", "drivers/test_echo_no_device.drv", "drivers/test_echo_no_channel.drv"};
 
     minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
 
@@ -107,7 +107,7 @@ namespace
         return (test_file != 0) ? TEST_ECHO_FILES[test_file] : path;
     }
 #else
-    constexpr ChannelCapabilities TEST_NIC_CHANNEL = NO_CHANNEL_CAPABILITIES;
+    constexpr ChannelSet TEST_NIC_CHANNEL;
     constexpr unsigned long TEST_NIC_ARGUMENT = 0;
 
     minstd::string_view FileToRead(uint32_t, minstd::string_view path)
@@ -132,46 +132,47 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    constexpr ChannelCapabilities CLI_CALLS = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB) | TEST_NIC_CHANNEL;
+    constexpr ChannelSet CLI_CALLS = ChannelSet(ChannelId::FILESYSTEM, ChannelId::NETWORK, ChannelId::USB) | TEST_NIC_CHANNEL;
+    constexpr SystemGroups CLI_SYSTEM = MANAGEMENT_GROUPS | SystemGroups(SystemGroup::INSPECT, SystemGroup::CONSOLE_INPUT);
 
 #ifdef WITH_TESTS
-    constexpr DeviceDriver TEST_ECHO({.name_ = "test-echo", .file_ = TEST_ECHO_FILES[0], .serves_ = CapabilityFor(ChannelId::TEST_ECHO), .argument_ = EchoDriverCase},
-                                     NO_DEVICE_CAPABILITIES);
+    constexpr DeviceDriver TEST_ECHO({.name_ = "test-echo", .file_ = TEST_ECHO_FILES[0], .serves_ = ChannelId::TEST_ECHO, .argument_ = EchoDriverCase},
+                                     UserDeviceId::TEST_TIMER);
 
-    constexpr DeviceDriver TEST_NIC({.name_ = "test-nic", .file_ = "drivers/test_nic.drv", .serves_ = CapabilityFor(ChannelId::TEST_NIC)}, NO_DEVICE_CAPABILITIES);
+    constexpr DeviceDriver TEST_NIC({.name_ = "test-nic", .file_ = "drivers/test_nic.drv", .serves_ = ChannelId::TEST_NIC}, {});
 #endif
 
-    constexpr DeviceDriver HW_RNG({.name_ = "hw-rng", .file_ = "drivers/hw_rng.drv", .serves_ = CapabilityFor(ChannelId::HW_RNG), .start_at_boot_ = HardwareRNGPresent},
-                                  CapabilityFor(UserDeviceId::HW_RNG));
+    constexpr DeviceDriver HW_RNG({.name_ = "hw-rng", .file_ = "drivers/hw_rng.drv", .serves_ = ChannelId::HW_RNG, .start_at_boot_ = HardwareRNGPresent},
+                                  UserDeviceId::HW_RNG);
 
-    constexpr DeviceDriver CONSOLE({.name_ = "console", .file_ = "drivers/console.drv", .bundled_ = "bundle:console", .serves_ = CapabilityFor(ChannelId::CONSOLE),
+    constexpr DeviceDriver CONSOLE({.name_ = "console", .file_ = "drivers/console.drv", .bundled_ = "bundle:console", .serves_ = ChannelId::CONSOLE,
                                     .start_at_boot_ = Always},
-                                   CapabilityFor(UserDeviceId::CONSOLE_UART));
+                                   UserDeviceId::CONSOLE_UART);
 
-    constexpr DeviceDriver VIDEO({.name_ = "video", .file_ = "drivers/video.drv", .bundled_ = "bundle:video", .serves_ = CapabilityFor(ChannelId::VIDEO),
+    constexpr DeviceDriver VIDEO({.name_ = "video", .file_ = "drivers/video.drv", .bundled_ = "bundle:video", .serves_ = ChannelId::VIDEO,
                                   .argument_ = VideoDriverArgument, .start_at_boot_ = ScreenPresent, .optional_ = true, .background_ = true},
-                                 CapabilityFor(UserDeviceId::FRAMEBUFFER));
+                                 UserDeviceId::FRAMEBUFFER);
 
-    constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .serves_ = CapabilityFor(ChannelId::SD_CARD),
+    constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .serves_ = ChannelId::SD_CARD,
                                     .argument_ = SDCardDriverArgument, .start_at_boot_ = Always},
-                                   CapabilityFor(UserDeviceId::SD_CARD));
+                                   UserDeviceId::SD_CARD);
 
-    constexpr DeviceDriver WIFI({.name_ = "wifi", .file_ = "drivers/wifi.drv", .serves_ = CapabilityFor(ChannelId::WIFI), .argument_ = WiFiDriverArgument},
-                                CapabilityFor(UserDeviceId::WIFI_SDIO), CycleWiFiPower);
+    constexpr DeviceDriver WIFI({.name_ = "wifi", .file_ = "drivers/wifi.drv", .serves_ = ChannelId::WIFI, .argument_ = WiFiDriverArgument},
+                                UserDeviceId::WIFI_SDIO, CycleWiFiPower);
 
-    constexpr DeviceDriver USB({.name_ = "usb", .file_ = "drivers/usb.drv", .serves_ = CapabilityFor(ChannelId::USB), .argument_ = UsbDriverArgument,
+    constexpr DeviceDriver USB({.name_ = "usb", .file_ = "drivers/usb.drv", .serves_ = ChannelId::USB, .argument_ = UsbDriverArgument,
                                 .start_at_boot_ = UsbPresent},
-                               CapabilityFor(UserDeviceId::USB), CycleUsbPower);
+                               UserDeviceId::USB, CycleUsbPower);
 
     constexpr Service FILESYSTEM({.name_ = "filesystem", .file_ = "services/filesystem.svc", .bundled_ = "bundle:filesystem",
-                                  .serves_ = CapabilityFor(ChannelId::FILESYSTEM), .calls_ = CapabilityFor(ChannelId::SD_CARD), .start_at_boot_ = Always},
+                                  .serves_ = ChannelId::FILESYSTEM, .calls_ = ChannelId::SD_CARD, .start_at_boot_ = Always},
                                  FILESYSTEM_MAX_HEAP);
 
-    constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .serves_ = CapabilityFor(ChannelId::NETWORK),
-                               .calls_ = TEST_NIC_CHANNEL | CapabilityFor(ChannelId::WIFI), .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
+    constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .serves_ = ChannelId::NETWORK,
+                               .calls_ = TEST_NIC_CHANNEL | ChannelId::WIFI, .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
                               NETWORK_MAX_HEAP);
 
-    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, SYSTEM_RIGHTS);
+    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, CLI_SYSTEM);
 
     //  In ProgramId's order
 
@@ -196,18 +197,16 @@ namespace
 
         for (const SystemProgram &program : PROGRAMS)
         {
-            for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
-            {
-                if ((program.Channels().serves_ & CapabilityFor(static_cast<ChannelId>(id))) != 0)
-                {
-                    calls[id] = program.Channels().calls_;
-                }
-            }
+            program.Served().ForEach([&calls, &program](ChannelId id)
+                                     {
+                                         calls[static_cast<size_t>(id)] = program.Called();
+                                         return true;
+                                     });
         }
 
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
+        for (const SystemProgram &program : PROGRAMS)
         {
-            if (WouldFormCycle(calls, static_cast<ChannelId>(id), calls[id]))
+            if (WouldFormCycle(calls, program.Served(), program.Called()))
             {
                 return true;
             }
@@ -459,6 +458,12 @@ namespace
         time_point<nanoseconds> park_deadline_;     //  while parking_
         bool parking_ = false;
         bool dropping_ = false;
+        ChannelSet awaited_channels_;               //  from QUIESCING: those the new process is to serve, whose callers are parked
+
+        //  What the old process had when it handed over, written before the phase that says so.
+
+        ChannelSet handed_channels_;
+        UserDeviceSet handed_devices_;
 
         ProgramHandover handover_;
 
@@ -754,7 +759,7 @@ namespace
 
         static void SetDown(uint32_t id, ProgramState state)
         {
-            ParkCallersWhenServerExits(ProgramOf(id).Channels().serves_, milliseconds(0));
+            ParkCallersWhenServerExits(ProgramOf(id).Served(), milliseconds(0));
 
             if (ProgramOf(id).OnTheCard())
             {
@@ -877,11 +882,41 @@ namespace
                         break;
                     }
 
-                    slot.swap_deadline_ = now + QUIESCE_LIMIT;
-                    slot.park_deadline_ = now + PARK_LIMIT;
+                    const auto successor = task::GetTaskManager().FindTask(other.task_id_);
+
+                    if (!successor.has_value())
+                    {
+                        FailSwap(id, "the new process exited");
+                        break;
+                    }
+
+                    //  It is waiting to take over, so they are final.
+
+                    const GrantTable &grants = static_cast<const task::TaskImpl &>(*successor).Grants();
+
+                    if (!grants.Covers(ChannelsServedBy(slot.Serving().Id()), DevicesOwnedBy(slot.Serving().Id())))
+                    {
+                        FailSwap(id, "the new version may not use a channel or device that the running one has");
+                        break;
+                    }
+
+                    if (ServerWouldCallItself(grants.Served(), grants.Called()))
+                    {
+                        FailSwap(id, "the new version would call itself");
+                        break;
+                    }
+
+                    slot.awaited_channels_ = grants.Served();
+
+                    //  Of the old process's time, none is lost to the checks.
+
+                    const auto asked = PhysicalTimer::Now();
+
+                    slot.swap_deadline_ = asked + QUIESCE_LIMIT;
+                    slot.park_deadline_ = asked + PARK_LIMIT;
                     slot.parking_ = true;
                     slot.SetPhase(SwapPhase::QUIESCING);
-                    CloseChannelAdmission(program.Channels().serves_, PARK_LIMIT);
+                    CloseChannelAdmission(slot.awaited_channels_, PARK_LIMIT);
 
                     //  A server's receive tells it.
 
@@ -895,7 +930,7 @@ namespace
             case SwapPhase::QUIESCING:
                 if ((other.Released() || (now >= slot.swap_deadline_)) && slot.ChangePhase(SwapPhase::QUIESCING, SwapPhase::NONE))
                 {
-                    OpenChannelAdmission(program.Channels().serves_);
+                    OpenChannelAdmission(slot.awaited_channels_);
                     FailSwap(id, other.Released() ? "the new process exited" : "the old process did not hand over in time");
                 }
                 break;
@@ -906,12 +941,11 @@ namespace
             case SwapPhase::HANDED_OVER:
                 if (program.HasReset() && !other.Released())
                 {
-                    NotifyChannelsReset(program.Channels().serves_);
+                    NotifyChannelsReset(slot.handed_channels_);
                     program.Reset();
                 }
 
-                if (other.Released() || !program.ReassignDevices(slot.Serving().Id(), other.Id()) ||
-                    !RebindChannels(program.Channels().serves_, slot.Serving().Id(), other.Id()))
+                if (!GiveToSuccessor(slot))
                 {
                     FailSwap(id, "the new process could not be given its devices and channels");
                     Kill(id, true);
@@ -933,7 +967,7 @@ namespace
                 break;
 
             case SwapPhase::ADOPTING:
-                if (!ChannelAdmissionClosed(program.Channels().serves_))
+                if (!ChannelAdmissionClosed(slot.awaited_channels_))
                 {
                     LogInfo("%s '%s' swapped: process %u took over from %u\n", ToString(program.Kind()).data(), program.Name().data(), slot.Serving().Id(), other.Id());
                     slot.SetPhase(SwapPhase::NONE);
@@ -950,12 +984,32 @@ namespace
             }
         }
 
+        //  The old process's devices and channels to the new one.  It may have opened one since the swap began, so what the new one may
+        //      have is checked once more.
+
+        static bool GiveToSuccessor(ProgramSlot &slot)
+        {
+            const uint32_t from = slot.Serving().Id();
+            const uint32_t to = slot.Other().Id();
+            const auto successor = task::GetTaskManager().FindTask(slot.Other().task_id_);
+
+            if (slot.Other().Released() || !successor.has_value())
+            {
+                return false;
+            }
+
+            const GrantTable &grants = static_cast<const task::TaskImpl &>(*successor).Grants();
+
+            return grants.Covers(slot.handed_channels_, slot.handed_devices_) && ReassignUserDevices(slot.handed_devices_, from, to) &&
+                   RebindChannels(slot.handed_channels_, grants.Called(), from, to);
+        }
+
         //  Callers wait for the program that serves next, but no longer than their limit, nor for one that isn't coming.
 
         static void StepParking(uint32_t id, time_point<nanoseconds> now)
         {
             ProgramSlot &slot = slots[id];
-            const ChannelCapabilities channels = ProgramOf(id).Channels().serves_;
+            const ChannelSet &channels = ProgramOf(id).Served();
 
             if (slot.Phase() != SwapPhase::NONE)
             {
@@ -991,7 +1045,7 @@ namespace
 
         static void ParkThroughRestart(uint32_t id)
         {
-            ParkCallersWhenServerExits(ProgramOf(id).Channels().serves_, (slots[id].next_delay_ < MAX_PARKED_DELAY) ? RESTART_PARK_LIMIT : milliseconds(0));
+            ParkCallersWhenServerExits(ProgramOf(id).Served(), (slots[id].next_delay_ < MAX_PARKED_DELAY) ? RESTART_PARK_LIMIT : milliseconds(0));
         }
 
         //  Discards the swap's other process.  Admission stays as it is.
@@ -1049,7 +1103,7 @@ namespace
             }
             else
             {
-                ParkCallersWhenServerExits(ProgramOf(id).Channels().serves_, milliseconds(0));
+                ParkCallersWhenServerExits(ProgramOf(id).Served(), milliseconds(0));
                 LogInfo("%s '%s' (process %u) killed to stop it\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), process.Id());
             }
 
@@ -1074,7 +1128,7 @@ namespace
             ProgramSlot &slot = slots[id];
 
             ParkThroughRestart(id);
-            CloseChannelAdmissionUntilServed(ProgramOf(id).Channels().serves_, RESTART_PARK_LIMIT);
+            CloseChannelAdmissionUntilServed(ProgramOf(id).Served(), RESTART_PARK_LIMIT);
 
             ProgramOf(id).Reset();
 
@@ -1140,17 +1194,7 @@ namespace
 
     bool Serving(const SystemProgram &program)
     {
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
-        {
-            const ChannelId channel = static_cast<ChannelId>(id);
-
-            if (((program.Channels().serves_ & CapabilityFor(channel)) != 0) && (GetChannel(channel).Server() == 0))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return program.Served().ForEach([](ChannelId id) { return GetChannel(id).Server() != 0; });
     }
 
     //  The slot of the program 'task' runs.
@@ -1190,7 +1234,7 @@ void StartProgram(ProgramId id)
 
         //  After 'wanted_', or the manager could let the callers go for a program that isn't coming.
 
-        CloseChannelAdmissionUntilServed(ProgramOf(static_cast<uint32_t>(id)).Channels().serves_, RESTART_PARK_LIMIT);
+        CloseChannelAdmissionUntilServed(ProgramOf(static_cast<uint32_t>(id)).Served(), RESTART_PARK_LIMIT);
         manager_doorbell.Ring();
     }
 }
@@ -1217,7 +1261,7 @@ void RestartServer(ChannelId channel)
 {
     for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
     {
-        if ((ProgramOf(id).Channels().serves_ & CapabilityFor(channel)) != 0)
+        if (ProgramOf(id).Served().Contains(channel))
         {
             RestartProgram(static_cast<ProgramId>(id));
         }
@@ -1428,6 +1472,9 @@ int HandOverProgram(task::TaskImpl &task)
     {
         return PROGRAM_NO_SWAP;
     }
+
+    slot.handed_channels_ = ChannelsServedBy(task.ProcessId());
+    slot.handed_devices_ = DevicesOwnedBy(task.ProcessId());
 
     SurrenderUserDevices(task);
     SurrenderChannels(task);

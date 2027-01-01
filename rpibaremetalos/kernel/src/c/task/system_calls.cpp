@@ -522,7 +522,7 @@ namespace syscall
     {
         const task::TaskImpl &task = task::TaskImpl::GetTask();
 
-        if (!task.HasSystemRights(SYSTEM_CONSOLE_INPUT))
+        if (!task.Grants().Allows(SystemGroup::CONSOLE_INPUT))
         {
             return SYS_NOT_PERMITTED;
         }

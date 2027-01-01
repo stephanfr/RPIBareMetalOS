@@ -12,6 +12,7 @@
 #include <optional>
 #include <string_view>
 
+#include "task/id_set.h"
 #include "uapi/channels.h"
 #include "uapi/console.h"
 #include "uapi/filesystem.h"
@@ -41,18 +42,7 @@ typedef enum class ChannelId : uint32_t
     COUNT
 } ChannelId;
 
-//  A bit per ChannelId.
-
-using ChannelCapabilities = uint32_t;
-
-static_assert(static_cast<uint32_t>(ChannelId::COUNT) <= 32, "one capability bit per channel");
-
-constexpr ChannelCapabilities NO_CHANNEL_CAPABILITIES = 0;
-
-constexpr ChannelCapabilities CapabilityFor(ChannelId id)
-{
-    return ChannelCapabilities{1} << static_cast<uint32_t>(id);
-}
+using ChannelSet = IdSet<ChannelId>;
 
 struct ChannelDefinition
 {
@@ -111,19 +101,6 @@ constexpr minstd::optional<ChannelId> FindChannel(minstd::string_view name)
 
     return minstd::nullopt;
 }
-
-//  What a service task may do with channels.  Set before it reaches EL0, held until it exits.
-
-struct ChannelGrants
-{
-    ChannelCapabilities serves_ = NO_CHANNEL_CAPABILITIES;
-    ChannelCapabilities calls_ = NO_CHANNEL_CAPABILITIES;
-
-    constexpr bool Any() const
-    {
-        return (serves_ | calls_) != NO_CHANNEL_CAPABILITIES;
-    }
-};
 
 constexpr bool HasPacketRings(ChannelId id)
 {

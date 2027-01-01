@@ -214,7 +214,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   - its record, a text file that names its kind, the devices it opens (`device`), the channels it serves (`serve`) and calls (`channel`), and for a
     service its rights to the system (`system`, below) and its heap (`memory`) if it uses `sc_Malloc()`.  Raise its version with each change, and
     add its rights to `test/src/program_records_test.cpp`, which holds every record against what its program is meant to have;
-  - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for.  The kernel refuses a file that asks
+  - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for (`ProgramLimits`).  The kernel refuses a file that asks
     for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
   - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
     before every start, restarts and swaps included (the WiFi chip's power cycle).
@@ -233,7 +233,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
-  driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.
+  driver restarted with `sc_ServerRestart`, if its `channel` line has `restart-server`; one that has the driver's packet rings can at any time.
 - **A reply that doesn't fit ends the call:** both sides get `CHANNEL_TOO_LONG`, the client gets none of it, and the server can receive
   the next request.  The request was carried out all the same.
 - **A bus master's DMA memory belongs to its device,** not to a channel: `dma_size` in its row of `user_device_registry.cpp`.  The
@@ -269,7 +269,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   into it.
 - **The kernel and the command line ask the service with the same functions,** `net/network_calls.h`: plain code, over the
   `AskNetwork()` that each has of its own (`net/network_client.h`).  Only the kernel configures interfaces and traces their
-  frames (`net/network.h`).  A program with the right to control asks it to, with `sc_Manage()`.
+  frames (`net/network.h`).  A program with `system network` asks it to, with `sc_Manage()`.
 - **The kernel keeps each interface's settings** (`net/network.cpp`), as given to `ConfigureNetworkInterface()` and the like, and
   tells them to every new service process.  One that took over the old one's state ignores those it already has, so
   addresses and leases stay.  Sockets survive a swap; a handle is stale after an exit, or a swap that drops the state.
@@ -287,10 +287,18 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   or `hello.bin` as a second program, is in the kernel (`kernel/src/c/cli/`): a `test` that the program doesn't have goes there as text
   (`cli/kernel_commands.h`).  The kernel runs one at a time on a task of its own, so it goes on if the command line is replaced meanwhile.
 - **What a program may ask of the system is a `system` line in its record** (`include/uapi/management.h`): the console's input
-  with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
-  hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
+  (`console-input`) with `sc_ConsoleRead()`, the kernel's state (`inspect`) with `sc_Inspect()`, and with `sc_Manage()` the operations of the
+  groups `power`, `programs`, `update`, `network` and `modules`.  They don't wait, but for the
+  hypervisor's update and for a driver or service to answer: an event tells the program when to call again.  A new operation gets its group in
+  `GroupOfOperation()` (`task/system_groups.h`), and without one is refused to all.
+- **What a process may do is its `GrantTable`** (`task/grant_table.h`), made from its signed file before it runs, and never changed.  A handle is
+  an index into it, so it means nothing in another process.  The kernel takes the channel or device from the grant
+  (`Channel(handle)`, `Device(handle)`), and never makes an id of a handle.  `ChannelSet` and `UserDeviceSet` are for bookkeeping, and grant nothing.
+- **A swap goes by the new version's own grants:** it is refused unless they cover each channel the old one serves and each device
+  it has open, and the old one goes on.  `list grants [NAME]` shows what each running program has.
 - **A record's entries only allow, and the kernel refuses a file with anything in it that it doesn't know,** as that may be a limit: another
-  type of entry, name or attribute.  No server enforces an attribute yet (`path /etc`), so for now each of them is refused.  `userland/tools/program_record.py`
+  type of entry, name or attribute.  The kernel enforces two attributes, both on a `channel` line: `rings`, to map the channel's packet rings, and `restart-server`, for `sc_ServerRestart()`.
+  No server enforces one yet (`path /etc`), so for now all others are refused.  `userland/tools/program_record.py`
   makes the record, and its `show` prints that of a signed file.
 - **Each system call names what a program must hold to make it,** in `NeededFor()` (`task/system_call_needs.h`), and the kernel checks that
   before the call's handler runs: `SYS_NOT_PERMITTED`.  A call missing there is refused to all, so add a new one.

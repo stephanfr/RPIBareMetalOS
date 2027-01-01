@@ -52,6 +52,23 @@ namespace
         }
     }
 
+    string_view WordOf(uint32_t type)
+    {
+        switch (type)
+        {
+        case PROGRAM_ENTRY_DEVICE:
+            return "device";
+        case PROGRAM_ENTRY_SERVE:
+            return "serve";
+        case PROGRAM_ENTRY_CHANNEL:
+            return "channel";
+        case PROGRAM_ENTRY_SYSTEM:
+            return "system";
+        default:
+            return "?";
+        }
+    }
+
     //  A swap of this program ends it in one of the waits below.  Its successor prompts.
 
     void Swap(const Kind &kind, CommandParser &parser, Session &session)
@@ -127,6 +144,49 @@ void ListDrivers(CommandParser &, Session &session)
 void ListServices(CommandParser &, Session &session)
 {
     List(SERVICE, session);
+}
+
+//  Of one program or of all that run, as the lines of their records.
+
+void ListGrants(CommandParser &parser, Session &session)
+{
+    line_buffer line;
+
+    const char *name = parser.NextToken();
+    bool found = false;
+
+    const bool listed = InspectEach<GrantInformation>(INSPECT_GRANTS, [&](const GrantInformation &grant)
+    {
+        if ((name != nullptr) && (TextOf(grant.program_) != string_view(name)))
+        {
+            return;
+        }
+
+        found = true;
+
+        if (grant.type_ == GRANT_INFORMATION_PROGRAM)
+        {
+            session << minstd::format(line, "{} (process {})\n", TextOf(grant.program_), grant.process_id_);
+
+            if (grant.max_heap_ != 0)
+            {
+                session << minstd::format(line, "  memory   {} KB\n", grant.max_heap_ / 1024);
+            }
+
+            return;
+        }
+
+        session << minstd::format(line, "  {:<8} {}{}{}\n", WordOf(grant.type_), TextOf(grant.name_), TextOf(grant.attributes_).empty() ? "" : " ", TextOf(grant.attributes_));
+    });
+
+    if (!listed)
+    {
+        session << "The kernel did not give the programs' grants\n";
+    }
+    else if (!found)
+    {
+        session << minstd::format(line, "No driver or service '{}' is running\n", name);
+    }
 }
 
 void SwapDriver(CommandParser &parser, Session &session)

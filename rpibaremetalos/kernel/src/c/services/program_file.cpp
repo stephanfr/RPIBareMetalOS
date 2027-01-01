@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #include "services/record_entries.h"
-#include "uapi/management.h"
+#include "task/system_groups.h"
 #include "uapi/program_record.h"
 #include "uapi/user_devices.h"
 
@@ -54,47 +54,91 @@ namespace
         }
     }
 
-    minstd::optional<uint32_t> FindSystemRight(string_view name)
+    //  The attributes of a channel that the kernel enforces itself.  No server enforces any yet, so another is refused, as is any on
+    //      a grant of another type.
+
+    Code ReadAttributes(const RecordEntry &entry, ChannelGrant &grant)
     {
-        struct Right
+        for (AttributeReader reader(entry.attributes_); !reader.Done();)
         {
-            string_view name_;
-            uint32_t right_;
-        };
+            const AttributeReader::Result attribute = reader.Next();
 
-        constexpr Right RIGHTS[] = {{.name_ = SYSTEM_NAME_CONTROL, .right_ = SYSTEM_CONTROL},
-                                    {.name_ = SYSTEM_NAME_CONSOLE_INPUT, .right_ = SYSTEM_CONSOLE_INPUT},
-                                    {.name_ = SYSTEM_NAME_INSPECT, .right_ = SYSTEM_INSPECT}};
-
-        static_assert((RIGHTS[0].right_ | RIGHTS[1].right_ | RIGHTS[2].right_) == SYSTEM_RIGHTS, "a name for every right");
-
-        for (const Right &right : RIGHTS)
-        {
-            if (right.name_ == name)
+            if (!attribute)
             {
-                return right.right_;
+                return Code::MALFORMED;
+            }
+
+            if ((entry.type_ != PROGRAM_ENTRY_CHANNEL) || (attribute->value_type_ != PROGRAM_VALUE_NONE))
+            {
+                return Code::UNKNOWN_ATTRIBUTE;
+            }
+
+            if (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_RINGS))
+            {
+                grant.rings_ = true;
+            }
+            else if (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_RESTART_SERVER))
+            {
+                grant.restart_server_ = true;
+            }
+            else
+            {
+                return Code::UNKNOWN_ATTRIBUTE;
             }
         }
 
-        return {};
+        return Code::SUCCESS;
     }
 
-    //  Adds to 'set' the capability that 'id' stands for, if the kernel found one.
+    //  What the entry asks for, added to 'table'.
 
-    template <typename Id>
-    bool Add(uint32_t &set, const minstd::optional<Id> &id)
+    Code AddGrant(GrantTable &table, const RecordEntry &entry, ProgramKind kind)
     {
-        if (!id)
+        minstd::optional<UserDeviceId> device;
+        minstd::optional<ChannelId> channel;
+        minstd::optional<SystemGroup> group;
+
+        switch (entry.type_)
         {
-            return false;
+        case PROGRAM_ENTRY_DEVICE:
+            device = FindUserDeviceId(entry.name_);
+            break;
+        case PROGRAM_ENTRY_SERVE:
+        case PROGRAM_ENTRY_CHANNEL:
+            channel = FindChannel(entry.name_);
+            break;
+        case PROGRAM_ENTRY_SYSTEM:
+            group = FindSystemGroup(entry.name_);
+            break;
         }
 
-        set |= CapabilityFor(*id);
+        if (!device && !channel && !group)
+        {
+            return Code::UNKNOWN_GRANT;
+        }
 
-        return true;
+        if (!KindMayHave(kind, entry.type_))
+        {
+            return Code::GRANT_NOT_ALLOWED;
+        }
+
+        ChannelGrant grant = {.channel_ = channel ? *channel : ChannelId::COUNT, .serves_ = (entry.type_ == PROGRAM_ENTRY_SERVE)};
+
+        if (const Code read = ReadAttributes(entry, grant); read != Code::SUCCESS)
+        {
+            return read;
+        }
+
+        if (group)
+        {
+            table.Add(*group);
+            return Code::SUCCESS;
+        }
+
+        return (device ? table.Add(*device) : table.Add(grant)) ? Code::SUCCESS : Code::GRANT_NOT_ALLOWED;
     }
 
-    //  Of the grants, what the entries give.  No channel's server enforces an attribute yet, so one that has any is refused.
+    //  Of the grants, what the entries give.
 
     ProgramGrantsResult GrantsOf(byte_view entries, ProgramKind kind)
     {
@@ -110,50 +154,26 @@ namespace
                 return minstd::unexpected(Code::MALFORMED);
             }
 
-            bool known = false;
-
-            switch (entry->type_)
+            if (const Code added = AddGrant(grants.table_, *entry, kind); added != Code::SUCCESS)
             {
-            case PROGRAM_ENTRY_DEVICE:
-                known = Add(grants.devices_, FindUserDeviceId(entry->name_));
-                break;
-            case PROGRAM_ENTRY_SERVE:
-                known = Add(grants.channels_.serves_, FindChannel(entry->name_));
-                break;
-            case PROGRAM_ENTRY_CHANNEL:
-                known = Add(grants.channels_.calls_, FindChannel(entry->name_));
-                break;
-            case PROGRAM_ENTRY_SYSTEM:
-                if (const minstd::optional<uint32_t> right = FindSystemRight(entry->name_))
-                {
-                    grants.system_ |= *right;
-                    known = true;
-                }
-                break;
-            }
-
-            if (!known)
-            {
-                return minstd::unexpected(Code::UNKNOWN_GRANT);
-            }
-
-            if (!KindMayHave(kind, entry->type_))
-            {
-                return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
-            }
-
-            if (!entry->attributes_.empty())
-            {
-                return minstd::unexpected(Code::UNKNOWN_ATTRIBUTE);
+                return minstd::unexpected(added);
             }
         }
 
         return grants;
     }
 
-    constexpr bool Within(uint32_t asked, uint32_t most)
+    bool Within(const GrantTable &asked, const ProgramLimits &most)
     {
-        return (asked & ~most) == 0;
+        for (const UserDeviceId device : asked.Devices())
+        {
+            if (!most.devices_.Contains(device))
+            {
+                return false;
+            }
+        }
+
+        return most.serves_.Contains(asked.Served()) && most.calls_.Contains(asked.Called()) && most.system_.Contains(asked.System());
     }
 
     Code FromSignedImageResult(SignedImageResult result)
@@ -248,7 +268,7 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
     }
 
     ProgramGrants grants = *asked;
-    const ProgramGrants &most = expected.most_;
+    const ProgramLimits &most = expected.most_;
 
     grants.max_heap_ = record.le64(offsetof(ProgramRecord, max_heap_));
 
@@ -257,8 +277,8 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    if (((expected.kind_ == ProgramKind::DRIVER) && (grants.max_heap_ != 0)) || (grants.max_heap_ > most.max_heap_) || !Within(grants.system_, most.system_) ||
-        !Within(grants.devices_, most.devices_) || !Within(grants.channels_.serves_, most.channels_.serves_) || !Within(grants.channels_.calls_, most.channels_.calls_))
+    if (((expected.kind_ == ProgramKind::DRIVER) && (grants.max_heap_ != 0)) || (grants.max_heap_ > most.max_heap_) ||
+        !Within(grants.table_, most))
     {
         return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
     }

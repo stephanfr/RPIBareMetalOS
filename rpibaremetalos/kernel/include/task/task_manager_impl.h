@@ -150,8 +150,7 @@ namespace task
         ValueResult<TaskResultCodes, UUID> ForkKernelTask(Runnable *runnable, const TaskDefinition& task_definition) override;
         ValueResult<TaskResultCodes, UUID> ForkUserTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition) override;
         ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition,
-                                                           DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
-                                                           const ChannelGrants &channels = {}) override;
+                                                           const GrantTable &grants = {}) override;
         ValueResult<TaskResultCodes, UUID> ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
                                                            const ExpectedProgram &expected, minstd::byte_view kept = {}) override;
 
@@ -266,8 +265,7 @@ namespace task
                                                                    const minstd::string *user_binary_path = nullptr,
                                                                    unsigned long user_arg = 0,
                                                                    bool service = false,
-                                                                   DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
-                                                                   const ChannelGrants &channels = {},
+                                                                   const GrantTable &grants = {},
                                                                    minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program = minstd::nullopt,
                                                                    minstd::byte_view kept_program_file = {});
     };

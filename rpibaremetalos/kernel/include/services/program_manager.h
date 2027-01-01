@@ -5,7 +5,7 @@
 #pragma once
 
 //  The program manager: a kernel task that runs the system's EL0 programs, its drivers and services (services/system_program.h), each
-//      as a process with its capabilities.  It restarts one that exits, after a delay that doubles with each exit in quick succession.  A program is never
+//      as a process with the grants of its signed file.  It restarts one that exits, after a delay that doubles with each exit in quick succession.  A program is never
 //      expected to exit, so every exit is logged as an error.  The call it held fails.  Others wait for its successor, up
 //      to 4 s, unless its delay has grown to 1 s or more: then they fail.  Calls to a program that is starting for the
 //      first time wait in the same way.
@@ -133,6 +133,8 @@ typedef enum class TestEchoFile : uint32_t
     ANOTHER_DRIVERS,        //  genuine, but the hw-rng driver's
     MISSING,
     FAILING,                //  another version, which exits soon after it has taken over
+    NO_DEVICE,              //  may not use the test timer
+    NO_CHANNEL,             //  may not serve test-echo
 } TestEchoFile;
 
 void SetTestEchoFile(TestEchoFile file);

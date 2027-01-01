@@ -14,6 +14,7 @@
 
 #include "isr/isr.h"
 #include "platform/board_type.h"
+#include "task/id_set.h"
 
 typedef enum class UserDeviceId : uint32_t
 {
@@ -30,18 +31,7 @@ typedef enum class UserDeviceId : uint32_t
     COUNT
 } UserDeviceId;
 
-//  A bit per UserDeviceId.  A service task gets its set before it reaches EL0, and holds it until it exits.
-
-using DeviceCapabilities = uint32_t;
-
-static_assert(static_cast<uint32_t>(UserDeviceId::COUNT) <= 32, "one capability bit per device");
-
-constexpr DeviceCapabilities NO_DEVICE_CAPABILITIES = 0;
-
-constexpr DeviceCapabilities CapabilityFor(UserDeviceId id)
-{
-    return DeviceCapabilities{1} << static_cast<uint32_t>(id);
-}
+using UserDeviceSet = IdSet<UserDeviceId>;
 
 struct UserDeviceDescriptor
 {
@@ -62,3 +52,7 @@ bool FindUserDevice(RPIBoardType board, UserDeviceId id, UserDeviceDescriptor &d
 //  By its name on any board: the hardware RNG has one name on the Pi 3 and another on the rest.
 
 minstd::optional<UserDeviceId> FindUserDeviceId(minstd::string_view name);
+
+//  Its name on 'board', or if that has none, on another.
+
+minstd::string_view UserDeviceName(RPIBoardType board, UserDeviceId id);

@@ -6,7 +6,7 @@
 
 //  Devices, as a driver process sees them.  Part of the user ABI (include/uapi): plain C, also included by the kernel.
 //
-//  sc_DeviceOpen(name, &handle, &registers) gives the calling process a device its capabilities name, for as long
+//  sc_DeviceOpen(name, &handle, &registers) gives the calling process a device its record grants it, for as long
 //      as the process lives, and maps its registers at 'registers': Device-nGnRE, read-write, never executable.  A
 //      device has one owner at a time; opening it again from the owner returns the same handle and mapping.
 //
@@ -32,7 +32,7 @@
 
 #define DEVICE_SUCCESS              0
 #define DEVICE_NOT_FOUND            -1      /* no device of that name on this board */
-#define DEVICE_NOT_PERMITTED        -2      /* not in the caller's capabilities */
+#define DEVICE_NOT_PERMITTED        -2      /* not granted to the caller */
 #define DEVICE_BUSY                 -3      /* another process owns it */
 #define DEVICE_BAD_ADDRESS          -4
 #define DEVICE_INVALID_HANDLE       -5      /* not a device the caller owns, or a channel it serves */

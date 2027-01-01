@@ -15,7 +15,6 @@
 #include <string_view>
 
 #include "devices/user_device_registry.h"
-#include "devices/user_devices.h"
 #include "services/program_file.h"
 #include "task/channel_registry.h"
 
@@ -26,8 +25,8 @@ struct ProgramDefinition
     minstd::string_view name_;
     minstd::string_view file_;                                  //  on the boot partition
     minstd::string_view bundled_;                               //  "bundle:<name>" for one that starts from the boot bundle, else empty
-    ChannelCapabilities serves_ = NO_CHANNEL_CAPABILITIES;
-    ChannelCapabilities calls_ = NO_CHANNEL_CAPABILITIES;
+    ChannelSet serves_;
+    ChannelSet calls_;
     unsigned long (*argument_)() = nullptr;                     //  null: 0
     bool (*start_at_boot_)() = nullptr;                         //  null: only when asked
     bool optional_ = false;                                     //  one from the boot bundle that the system can run without
@@ -57,14 +56,21 @@ public:
         return expected_.kind_;
     }
 
-    constexpr const ChannelGrants &Channels() const
+    //  What its callers wait for when it isn't running.  What a process of it may serve and call is in that one's GrantTable.
+
+    constexpr const ChannelSet &Served() const
     {
-        return expected_.most_.channels_;
+        return expected_.most_.serves_;
+    }
+
+    constexpr const ChannelSet &Called() const
+    {
+        return expected_.most_.calls_;
     }
 
     constexpr bool Serves() const
     {
-        return Channels().serves_ != NO_CHANNEL_CAPABILITIES;
+        return !Served().Empty();
     }
 
     constexpr bool OnTheCard() const
@@ -114,17 +120,13 @@ public:
     {
     }
 
-    //  In a swap, once the old process has given its devices up.
-
-    virtual bool ReassignDevices(uint32_t from_process, uint32_t to_process) const = 0;
-
 protected:
     constexpr bool Background() const
     {
         return definition_.background_;
     }
 
-    constexpr SystemProgram(ProgramKind kind, const ProgramDefinition &definition, const ProgramGrants &most)
+    constexpr SystemProgram(ProgramKind kind, const ProgramDefinition &definition, const ProgramLimits &most)
         : definition_(definition),
           expected_{.name_ = definition.name_, .kind_ = kind, .most_ = most}
     {
@@ -140,8 +142,8 @@ private:
 class DeviceDriver final : public SystemProgram
 {
 public:
-    constexpr DeviceDriver(const ProgramDefinition &definition, DeviceCapabilities devices, void (*reset)() = nullptr)
-        : SystemProgram(ProgramKind::DRIVER, definition, {.devices_ = devices, .channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}}),
+    constexpr DeviceDriver(const ProgramDefinition &definition, const UserDeviceSet &devices, void (*reset)() = nullptr)
+        : SystemProgram(ProgramKind::DRIVER, definition, {.devices_ = devices, .serves_ = definition.serves_, .calls_ = definition.calls_}),
           reset_(reset)
     {
     }
@@ -166,11 +168,6 @@ public:
         }
     }
 
-    bool ReassignDevices(uint32_t from_process, uint32_t to_process) const override
-    {
-        return ReassignUserDevices(Expected().most_.devices_, from_process, to_process);
-    }
-
 private:
     void (*const reset_)();
 };
@@ -178,8 +175,8 @@ private:
 class Service final : public SystemProgram
 {
 public:
-    constexpr Service(const ProgramDefinition &definition, uint64_t max_heap, uint32_t system_rights = 0)
-        : SystemProgram(ProgramKind::SERVICE, definition, {.channels_ = {.serves_ = definition.serves_, .calls_ = definition.calls_}, .max_heap_ = max_heap, .system_ = system_rights})
+    constexpr Service(const ProgramDefinition &definition, uint64_t max_heap, const SystemGroups &system = {})
+        : SystemProgram(ProgramKind::SERVICE, definition, {.serves_ = definition.serves_, .calls_ = definition.calls_, .max_heap_ = max_heap, .system_ = system})
     {
     }
 
@@ -188,10 +185,5 @@ public:
     uint32_t Priority() const override
     {
         return Serves() ? 3 : 1;
-    }
-
-    bool ReassignDevices(uint32_t, uint32_t) const override
-    {
-        return true;
     }
 };

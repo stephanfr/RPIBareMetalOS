@@ -169,18 +169,24 @@ namespace
 
     UserDevice user_devices[static_cast<uint32_t>(UserDeviceId::COUNT)];
 
-    //  The device 'handle' names, if the caller owns it.  Tasks that were never forked have process id 0, the same as
+    UserDevice &DeviceOf(UserDeviceId id)
+    {
+        return user_devices[static_cast<uint32_t>(id)];
+    }
+
+    //  The device that the caller's handle stands for, if it owns it.  Tasks that were never forked have process id 0, the same as
     //      NO_OWNER.
 
     UserDevice *OwnedDevice(const task::TaskImpl &task, uint32_t handle)
     {
-        if ((handle >= static_cast<uint32_t>(UserDeviceId::COUNT)) || !user_devices[handle].Present() || (task.ProcessId() == NO_OWNER) ||
-            !user_devices[handle].OwnedBy(task.ProcessId()))
+        const minstd::optional<UserDeviceId> id = task.Grants().Device(handle);
+
+        if (!id || !DeviceOf(*id).Present() || (task.ProcessId() == NO_OWNER) || !DeviceOf(*id).OwnedBy(task.ProcessId()))
         {
             return nullptr;
         }
 
-        return &user_devices[handle];
+        return &DeviceOf(*id);
     }
 
     bool OverlapsPresentDevice(const UserDeviceDescriptor &descriptor)
@@ -197,18 +203,19 @@ namespace
         return false;
     }
 
-    uint64_t DeviceWindow(UserDeviceId id)
+    //  Where a process has the device that its 'handle' stands for.
+
+    uint64_t DeviceWindow(UserDeviceId id, uint32_t handle)
     {
-        return (id == UserDeviceId::FRAMEBUFFER) ? USER_FRAMEBUFFER_BASE : USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
+        return (id == UserDeviceId::FRAMEBUFFER) ? USER_FRAMEBUFFER_BASE : USER_DEVICE_BASE + (static_cast<uint64_t>(handle) * USER_DEVICE_SLOT);
     }
 
     //  Its registers, and its DMA memory if it has some, which is Normal non-cacheable: EL0 has no privilege to do the cache
     //      maintenance that the device's writes would otherwise need.
 
-    bool MapDevice(AddressSpace &space, const UserDevice &device)
+    bool MapDevice(AddressSpace &space, const UserDevice &device, uint64_t registers)
     {
         const UserDeviceDescriptor &descriptor = device.Descriptor();
-        const uint64_t registers = DeviceWindow(descriptor.id);
         const MemoryAttribute attribute = (descriptor.id == UserDeviceId::FRAMEBUFFER) ? MemoryAttribute::NORMAL_NO_CACHING
                                                                                        : MemoryAttribute::DEVICE_NO_GATHER_NO_REORDER_EARLY_WRITE_ACK;
 
@@ -229,10 +236,8 @@ namespace
         return true;
     }
 
-    void UnmapDevice(AddressSpace &space, const UserDeviceDescriptor &descriptor)
+    void UnmapDevice(AddressSpace &space, const UserDeviceDescriptor &descriptor, uint64_t registers)
     {
-        const uint64_t registers = DeviceWindow(descriptor.id);
-
         space.UnmapPages(registers, descriptor.registers_size);
 
         if (descriptor.dma_size != 0)
@@ -341,33 +346,36 @@ int OpenUserDevice(task::TaskImpl &task, const char *name, uint32_t &handle, uin
 
     descriptor = user_devices[static_cast<uint32_t>(descriptor.id)].Descriptor();
 
-    if ((task.GrantedDevices() & CapabilityFor(descriptor.id)) == 0)
+    const minstd::optional<uint32_t> granted = task.Grants().HandleOf(descriptor.id);
+
+    if (!granted)
     {
         return DEVICE_NOT_PERMITTED;
     }
 
-    UserDevice &device = user_devices[static_cast<uint32_t>(descriptor.id)];
+    UserDevice &device = DeviceOf(descriptor.id);
+    const uint64_t window = DeviceWindow(descriptor.id, *granted);
     const uint32_t process_id = task.ProcessId();
     AddressSpace *space = task.UserAddressSpace();
 
     //  Owned but not mapped: given to it in a driver swap.
 
-    const bool reopened = device.OwnedBy(process_id) && (space != nullptr) && space->IsMapped(DeviceWindow(descriptor.id));
+    const bool reopened = device.OwnedBy(process_id) && (space != nullptr) && space->IsMapped(window);
 
     if (!device.Claim(process_id))
     {
         return DEVICE_BUSY;
     }
 
-    handle = static_cast<uint32_t>(descriptor.id);
-    registers = DeviceWindow(descriptor.id);
+    handle = *granted;
+    registers = window;
 
     if (reopened)
     {
         return DEVICE_SUCCESS;
     }
 
-    if ((space == nullptr) || !MapDevice(*space, device))
+    if ((space == nullptr) || !MapDevice(*space, device, window))
     {
         device.Release(process_id);
         return DEVICE_NO_MEMORY;
@@ -431,8 +439,9 @@ int AcknowledgeUserDeviceInterrupt(task::TaskImpl &task, uint32_t handle)
 int RouteUserDeviceInterrupt(task::TaskImpl &task, uint32_t device_handle, uint32_t channel_handle)
 {
     UserDevice *device = OwnedDevice(task, device_handle);
+    const minstd::optional<ChannelId> channel = ServedChannel(task, channel_handle);
 
-    if ((device == nullptr) || !ServesChannel(task, channel_handle))
+    if ((device == nullptr) || !channel)
     {
         return DEVICE_INVALID_HANDLE;
     }
@@ -442,7 +451,7 @@ int RouteUserDeviceInterrupt(task::TaskImpl &task, uint32_t device_handle, uint3
         return DEVICE_NO_INTERRUPT;
     }
 
-    device->RouteTo(static_cast<ChannelId>(channel_handle));
+    device->RouteTo(*channel);
 
     return DEVICE_SUCCESS;
 }
@@ -501,15 +510,17 @@ bool PrepareUserDevices(task::TaskImpl &task)
 {
     AddressSpace *space = task.UserAddressSpace();
 
-    for (const UserDevice &device : user_devices)
+    for (uint32_t handle = 0; handle < task.Grants().Devices().size(); handle++)
     {
-        if (!device.Present() || ((task.GrantedDevices() & CapabilityFor(device.Descriptor().id)) == 0))
+        const UserDevice &device = DeviceOf(*task.Grants().Device(handle));
+
+        if (!device.Present())
         {
             continue;
         }
 
         const UserDeviceDescriptor &descriptor = device.Descriptor();
-        const uint64_t registers = DeviceWindow(descriptor.id);
+        const uint64_t registers = DeviceWindow(descriptor.id, handle);
 
         if ((space == nullptr) || !space->PrepareTables(registers, descriptor.registers_size) ||
             ((descriptor.dma_size != 0) && !space->PrepareTables(registers + DEVICE_DMA_OFFSET, descriptor.dma_size)))
@@ -523,36 +534,28 @@ bool PrepareUserDevices(task::TaskImpl &task)
 
 void SurrenderUserDevices(task::TaskImpl &task)
 {
-    for (UserDevice &device : user_devices)
+    for (uint32_t handle = 0; handle < task.Grants().Devices().size(); handle++)
     {
-        if (!device.Present() || (task.ProcessId() == NO_OWNER) || !device.OwnedBy(task.ProcessId()))
+        UserDevice *device = OwnedDevice(task, handle);
+
+        if (device == nullptr)
         {
             continue;
         }
 
-        if (device.HasInterrupt())
+        if (device->HasInterrupt())
         {
-            device.MaskInterrupt();
+            device->MaskInterrupt();
         }
 
-        device.ClearRoute();
-        UnmapDevice(*task.UserAddressSpace(), device.Descriptor());
+        device->ClearRoute();
+        UnmapDevice(*task.UserAddressSpace(), device->Descriptor(), DeviceWindow(device->Descriptor().id, handle));
     }
 }
 
-bool ReassignUserDevices(DeviceCapabilities devices, uint32_t from, uint32_t to)
+bool ReassignUserDevices(const UserDeviceSet &devices, uint32_t from, uint32_t to)
 {
-    bool reassigned = true;
-
-    for (UserDevice &device : user_devices)
-    {
-        if (device.Present() && ((devices & CapabilityFor(device.Descriptor().id)) != 0) && !device.Reassign(from, to))
-        {
-            reassigned = false;
-        }
-    }
-
-    return reassigned;
+    return devices.ForEach([from, to](UserDeviceId id) { return DeviceOf(id).Reassign(from, to); });
 }
 
 void ReleaseUserDevices(uint32_t process_id)
@@ -581,4 +584,19 @@ uint64_t UserDeviceDmaPhysical(UserDeviceId id)
 uint32_t UserDeviceOwner(UserDeviceId id)
 {
     return (id < UserDeviceId::COUNT) ? user_devices[static_cast<uint32_t>(id)].Owner() : 0;
+}
+
+UserDeviceSet DevicesOwnedBy(uint32_t process_id)
+{
+    UserDeviceSet owned;
+
+    for (const UserDevice &device : user_devices)
+    {
+        if (device.Present() && (process_id != NO_OWNER) && device.OwnedBy(process_id))
+        {
+            owned.Add(device.Descriptor().id);
+        }
+    }
+
+    return owned;
 }

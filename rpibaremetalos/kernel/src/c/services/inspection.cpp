@@ -306,6 +306,80 @@ namespace
         return page.Send();
     }
 
+    //  False once there is room for no more.
+
+    bool AddGrants(EntryPage<GrantInformation> &page, const task::TaskImpl &task, const GrantTable &grants)
+    {
+        const auto add = [&page, &task](uint32_t type, string_view name, string_view attributes = {}, uint64_t max_heap = 0)
+        {
+            return page.Add([&](GrantInformation &entry)
+            {
+                SetText(entry.program_, task.ProgramName());
+                SetText(entry.name_, name);
+                SetText(entry.attributes_, attributes);
+                entry.process_id_ = task.ProcessId();
+                entry.type_ = type;
+                entry.max_heap_ = max_heap;
+            });
+        };
+
+        if (!add(GRANT_INFORMATION_PROGRAM, {}, {}, task.MaxUserHeap()))
+        {
+            return false;
+        }
+
+        for (const UserDeviceId device : grants.Devices())
+        {
+            if (!add(PROGRAM_ENTRY_DEVICE, UserDeviceName(GetPlatformInfo().GetBoardType(), device)))
+            {
+                return false;
+            }
+        }
+
+        for (const ChannelGrant &channel : grants.Channels())
+        {
+            minstd::fixed_string<sizeof(GrantInformation::attributes_)> attributes;
+
+            if (channel.rings_)
+            {
+                attributes += PROGRAM_ATTRIBUTE_RINGS;
+            }
+
+            if (channel.restart_server_)
+            {
+                attributes += attributes.empty() ? "" : " ";
+                attributes += PROGRAM_ATTRIBUTE_RESTART_SERVER;
+            }
+
+            if (!add(channel.serves_ ? PROGRAM_ENTRY_SERVE : PROGRAM_ENTRY_CHANNEL, ChannelName(channel.channel_), attributes))
+            {
+                return false;
+            }
+        }
+
+        return grants.System().ForEach([&add](SystemGroup group) { return add(PROGRAM_ENTRY_SYSTEM, SystemGroupName(group)); });
+    }
+
+    int InspectGrants(const Destination &destination)
+    {
+        EntryPage<GrantInformation> page(destination);
+
+        task::GetTaskManager().VisitTaskList([&page](const task::Task &visited) -> task::TaskListVisitorCallbackStatus
+        {
+            const task::TaskImpl &task = static_cast<const task::TaskImpl &>(visited);
+            const auto grants = task.FinalGrants();
+
+            if (!grants || task.ProgramName().empty() || (task.State() == task::Task::ExecutionState::ZOMBIE))
+            {
+                return task::TaskListVisitorCallbackStatus::NEXT;
+            }
+
+            return AddGrants(page, task, grants->get()) ? task::TaskListVisitorCallbackStatus::NEXT : task::TaskListVisitorCallbackStatus::FINISHED;
+        });
+
+        return page.Send();
+    }
+
     template <typename Value>
     bool AddStatistic(EntryPage<StatisticInformation> &page, const system_stats::SystemStatistic &statistic, uint32_t index, uint32_t flags, const Value &value)
     {
@@ -481,7 +555,7 @@ namespace
 
 int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64_t reply, uint64_t length)
 {
-    if (!task.HasSystemRights(SYSTEM_INSPECT))
+    if (!task.Grants().Allows(SystemGroup::INSPECT))
     {
         return SYS_NOT_PERMITTED;
     }
@@ -498,6 +572,9 @@ int Inspect(const task::TaskImpl &task, uint32_t subject, uint64_t first, uint64
 
     case INSPECT_PROGRAMS:
         return InspectPrograms(destination);
+
+    case INSPECT_GRANTS:
+        return InspectGrants(destination);
 
     case INSPECT_STATISTICS:
         return InspectStatistics(destination);

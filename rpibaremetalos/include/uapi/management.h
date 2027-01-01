@@ -20,14 +20,13 @@
 #include "network.h"
 #include "wifi.h"
 
-#define SYSTEM_CONTROL                  1       /* sc_Manage's operations */
-#define SYSTEM_CONSOLE_INPUT            2       /* sc_ConsoleRead */
-#define SYSTEM_INSPECT                  4       /* sc_Inspect */
-#define SYSTEM_RIGHTS                   (SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT)
-
-#define SYSTEM_NAME_CONTROL             "control"
-#define SYSTEM_NAME_CONSOLE_INPUT       "console-input"
-#define SYSTEM_NAME_INSPECT             "inspect"
+#define SYSTEM_NAME_POWER               "power"         /* sc_Manage: halt and reboot */
+#define SYSTEM_NAME_PROGRAMS            "programs"      /* sc_Manage: start, stop and swap drivers and services */
+#define SYSTEM_NAME_UPDATE              "update"        /* sc_Manage: replace the hypervisor */
+#define SYSTEM_NAME_NETWORK             "network"       /* sc_Manage: configure interfaces, trace their frames, and join WiFi networks */
+#define SYSTEM_NAME_MODULES             "modules"       /* sc_Manage: run the kernel's own tests */
+#define SYSTEM_NAME_CONSOLE_INPUT       "console-input" /* sc_ConsoleRead */
+#define SYSTEM_NAME_INSPECT             "inspect"       /* sc_Inspect and sc_FindProcess */
 
 #define EVENT_HAND_OVER                 (1ULL << 63)    /* call sc_ProgramHandOver (program_swap.h) */
 #define EVENT_CONSOLE_INPUT             (1ULL << 62)

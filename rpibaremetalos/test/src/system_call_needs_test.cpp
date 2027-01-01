@@ -26,7 +26,7 @@ namespace
 
     //  The calls that 'grants' adds to the safe ones, one bit for each number.
 
-    uint64_t CallsAdded(const ProgramGrants &grants, bool signed_program = false)
+    uint64_t CallsAdded(const GrantTable &grants, bool signed_program = false)
     {
         const ProgramHoldings held = HoldingsOf(grants, signed_program);
         uint64_t calls = 0;
@@ -56,7 +56,7 @@ namespace
 
     TEST(SystemCallNeedsTests, UnsignedProgramWithoutGrantsMakesOnlyTheSafeCalls)
     {
-        const ProgramHoldings held = HoldingsOf(ProgramGrants{}, false);
+        const ProgramHoldings held = HoldingsOf(GrantTable{}, false);
 
         for (uint64_t number = 0; number < NUMBER_OF_SYSTEM_CALLS; number++)
         {
@@ -66,13 +66,12 @@ namespace
 
     TEST(SystemCallNeedsTests, SignatureAddsOnlySwapsAndEvents)
     {
-        CHECK_EQUAL(SWAP_CALLS | Calls(SYS_EVENT_WAIT_NUMBER), CallsAdded(ProgramGrants{}, true));
+        CHECK_EQUAL(SWAP_CALLS | Calls(SYS_EVENT_WAIT_NUMBER), CallsAdded(GrantTable{}, true));
     }
 
     TEST(SystemCallNeedsTests, DeviceAddsOnlyDeviceCalls)
     {
-        ProgramGrants grants;
-        grants.devices_ = 1;
+        const GrantTable grants = GrantTable::Of(UserDeviceId::TEST_TIMER);
 
         CHECK_EQUAL(Calls(SYS_DEVICE_OPEN_NUMBER, SYS_DEVICE_TRANSFER_NUMBER, SYS_INTERRUPT_WAIT_NUMBER, SYS_INTERRUPT_ACK_NUMBER,
                           SYS_INTERRUPT_ROUTE_NUMBER),
@@ -81,15 +80,13 @@ namespace
 
     TEST(SystemCallNeedsTests, ChannelAddsOnlyTheCallsOfItsSide)
     {
-        ProgramGrants server;
-        server.channels_.serves_ = 1;
+        const GrantTable server = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .serves_ = true});
 
         CHECK_EQUAL(SWAP_CALLS | Calls(SYS_CHANNEL_OPEN_NUMBER, SYS_CHANNEL_RECEIVE_NUMBER, SYS_CHANNEL_RECEIVE_FROM_NUMBER,
                                        SYS_CHANNEL_REPLY_NUMBER, SYS_CHANNEL_POST_NUMBER, SYS_CHANNEL_NOTIFY_NUMBER, SYS_EVENT_WAIT_NUMBER),
                     CallsAdded(server));
 
-        ProgramGrants client;
-        client.channels_.calls_ = 1;
+        const GrantTable client = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::WIFI, .serves_ = false});
 
         CHECK_EQUAL(Calls(SYS_CHANNEL_CONNECT_NUMBER, SYS_CHANNEL_CALL_NUMBER, SYS_CHANNEL_MAP_RINGS_NUMBER, SYS_SERVER_RESTART_NUMBER,
                           SYS_CHANNEL_NOTIFY_NUMBER, SYS_EVENT_WAIT_NUMBER),
@@ -98,16 +95,16 @@ namespace
 
     TEST(SystemCallNeedsTests, EachRightToTheSystemAddsOnlyItsOwnCalls)
     {
-        ProgramGrants grants;
+        //  Every group a program may manage with, one at a time, and only sc_Manage().
 
-        grants.system_ = SYSTEM_CONSOLE_INPUT;
-        CHECK_EQUAL(Calls(SYS_CONSOLE_READ_NUMBER), CallsAdded(grants));
+        MANAGEMENT_GROUPS.ForEach([](SystemGroup group)
+                                  {
+                                      CHECK_EQUAL(Calls(SYS_MANAGE_NUMBER), CallsAdded(GrantTable::Of(group)));
+                                      return true;
+                                  });
 
-        grants.system_ = SYSTEM_CONTROL;
-        CHECK_EQUAL(Calls(SYS_MANAGE_NUMBER), CallsAdded(grants));
-
-        grants.system_ = SYSTEM_INSPECT;
-        CHECK_EQUAL(Calls(SYS_INSPECT_NUMBER, SYS_FIND_PROCESS_NUMBER), CallsAdded(grants));
+        CHECK_EQUAL(Calls(SYS_CONSOLE_READ_NUMBER), CallsAdded(GrantTable::Of(SystemGroup::CONSOLE_INPUT)));
+        CHECK_EQUAL(Calls(SYS_INSPECT_NUMBER, SYS_FIND_PROCESS_NUMBER), CallsAdded(GrantTable::Of(SystemGroup::INSPECT)));
     }
 
     TEST(SystemCallNeedsTests, CloneAndUnknownNumbersAreRefusedWhateverIsHeld)

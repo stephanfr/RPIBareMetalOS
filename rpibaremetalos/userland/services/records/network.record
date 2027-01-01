@@ -1,7 +1,7 @@
-program network service version 7
+program network service version 8
 memory  5 MB                    # 4 MB of it for TCP's buffers on a Pi 4 or 5
 state-layout 1                  # NETWORK_STATE_LAYOUT
 serve   network
-channel wifi
+channel wifi rings restart-server
 
-with-tests channel test-nic
+with-tests channel test-nic rings restart-server

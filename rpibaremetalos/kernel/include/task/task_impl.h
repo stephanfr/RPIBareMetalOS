@@ -16,6 +16,7 @@
 #include "devices/user_devices.h"
 #include "task/kernel_trust.h"
 #include "task/channels.h"
+#include "task/grant_table.h"
 #include "services/program_manager.h"
 #include "services/kept_program_file.h"
 
@@ -280,12 +281,12 @@ namespace task
 
             //  After the address space: nothing maps the process's pages any more.
 
-            if (device_capabilities_ != NO_DEVICE_CAPABILITIES)
+            if (!grants_.Devices().empty())
             {
                 ReleaseUserDevices(user_visible_id_);
             }
 
-            if (channel_grants_.Any())
+            if (!grants_.Channels().empty())
             {
                 ReleaseChannels(*this);
             }
@@ -339,14 +340,21 @@ namespace task
 
         void Grant(const ProgramGrants &grants)
         {
-            device_capabilities_ = grants.devices_;
-            channel_grants_ = grants.channels_;
             user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
             user_stack_bottom_ = USER_STACK_BOTTOM;
-            system_rights_ = grants.system_;
+            SetGrants(grants.table_);
         }
 
     private:
+        //  Once, before the task reaches EL0.  The last step is what lets other tasks read them.
+
+        void SetGrants(const GrantTable &grants)
+        {
+            grants_ = grants;
+            holdings_ = HoldingsOf(grants_, Signed());
+            granted_.store(true, minstd::memory_order_release);
+        }
+
         //  Overridden by ServiceTaskImpl.  Loads the binary into address_space for MoveToUserSpace().
 
         virtual ValueResult<TaskResultCodes, uint64_t> LoadBinary(const minstd::string &path, AddressSpace &address_space);
@@ -457,9 +465,9 @@ namespace task
         uint64_t user_heap_limit_ = USER_HEAP_BASE + USER_UNSIGNED_HEAP_SIZE;   //  a signed program's is its record's
         uint64_t user_stack_bottom_ = USER_UNSIGNED_STACK_BOTTOM;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
-        DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
-        ChannelGrants channel_grants_;
-        uint32_t system_rights_ = 0;
+        GrantTable grants_;                                     //  never changes once granted_ is set
+        ProgramHoldings holdings_ = HoldingsOf(GrantTable(), false);    //  the kinds of grant in it
+        minstd::atomic<bool> granted_{false};
         minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program_;  //  empty: not a system program
         minstd::byte_view kept_program_file_;                   //  what a program loads from; empty: binary_path_
         KeptProgramFilePointer read_program_file_;              //  the taker's once program_file_offered_ is set
@@ -480,26 +488,26 @@ namespace task
 
         uint32_t ProcessId() const { return user_visible_id_; }
 
-        //  The devices it may open with sc_DeviceOpen.
+        //  What its program may use.  For the task's own system calls, and for the reaper.
 
-        DeviceCapabilities GrantedDevices() const { return device_capabilities_; }
+        const GrantTable &Grants() const { return grants_; }
 
-        //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
+        //  The same for any other task, which must hold on to this one.  Empty until they are final.
 
-        const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+        minstd::optional<minstd::reference_wrapper<const GrantTable>> FinalGrants() const
+        {
+            return granted_.load(minstd::memory_order_acquire) ? minstd::optional<minstd::reference_wrapper<const GrantTable>>(grants_) : minstd::nullopt;
+        }
+
+        //  The name of the system's program that it runs, or empty.
+
+        minstd::string_view ProgramName() const { return expected_program_.has_value() ? expected_program_->get().name_ : minstd::string_view(); }
 
         //  Whether the kernel checked its file's signature, which it has by the time the task is at EL0.
 
         bool Signed() const { return expected_program_.has_value(); }
 
-        ProgramHoldings Holdings() const
-        {
-            return HoldingsOf({.devices_ = device_capabilities_, .channels_ = channel_grants_, .system_ = system_rights_}, Signed());
-        }
-
-        //  Of uapi/management.h: whether it has all of 'rights'.
-
-        bool HasSystemRights(uint32_t rights) const { return (system_rights_ & rights) == rights; }
+        ProgramHoldings Holdings() const { return holdings_; }
 
         //  For the program manager alone.  Empty if it has read none yet, or loaded from a kept one.
 

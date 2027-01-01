@@ -13,9 +13,8 @@
 #include <map>
 
 #include "os_entity.h"
-#include "devices/user_device_registry.h"
 #include "services/program_file.h"
-#include "task/channel_registry.h"
+#include "task/grant_table.h"
 
 #include "platform/memory_manager.h"
 
@@ -371,12 +370,10 @@ namespace task
 
         virtual ValueResult<TaskResultCodes, UUID> ForkKernelTask(Runnable *runnable, const TaskDefinition& task_definition) = 0;
         virtual ValueResult<TaskResultCodes, UUID> ForkUserTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition) = 0;
-        //  'devices' are the devices it may open (devices/user_device_registry.h), 'channels' the channels it may serve
-        //      and call (task/channel_registry.h).
+        //  For the kernel's tests: 'grants' come from no signed file.
 
         virtual ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition,
-                                                                   DeviceCapabilities devices = NO_DEVICE_CAPABILITIES,
-                                                                   const ChannelGrants &channels = {}) = 0;
+                                                                   const GrantTable &grants = {}) = 0;
 
         //  A service task from a program's file, with the devices and channels its record asks for.  'expected' must outlive
         //      the task.  The file is 'kept', which must stay until it has loaded, or if that is empty read from 'path'.

@@ -28,10 +28,10 @@
 #define S_USER_START_OFFSET    0x0BE00000                                       /* 190MB: the image ends below it */
 #define S_USER_DEVICE_OFFSET   0x0C000000                                       /* 192MB */
 #define S_USER_DEVICE_SIZE     0x02000000                                       /* 32MB of device windows */
-#define S_USER_DEVICE_SLOT     0x00100000                                       /* 1MB per device, at its id's slot */
+#define S_USER_DEVICE_SLOT     0x00100000                                       /* 1MB per device, at its handle's slot */
 #define S_USER_CHANNEL_OFFSET  0x0E000000                                       /* 224MB: above the device windows */
 #define S_USER_CHANNEL_SIZE    0x01000000                                       /* 16MB of channel memory */
-#define S_USER_CHANNEL_SLOT    0x00040000                                       /* 256KB per channel, at its id's slot */
+#define S_USER_CHANNEL_SLOT    0x00040000                                       /* 256KB per channel, at its handle's slot */
 #define S_USER_HEAP_OFFSET     0x10000000                                       /* 256MB */
 #define S_USER_UNSIGNED_HEAP_SIZE 0x01000000                                    /* 16MB: the most heap of a program without a signature */
 #define S_USER_FRAMEBUFFER_SIZE 0x40000000                                      /* 1GB: the VideoCore's memory is all below that */

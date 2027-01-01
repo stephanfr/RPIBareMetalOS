@@ -16,6 +16,7 @@
 #include "devices/user_device_registry.h"
 #include "signed_image.h"
 #include "task/channel_registry.h"
+#include "task/grant_table.h"
 #include "uapi/program_record.h"
 
 typedef enum class ProgramFileResultCodes : uint32_t
@@ -43,10 +44,17 @@ typedef enum class ProgramKind : uint32_t
 
 struct ProgramGrants
 {
-    DeviceCapabilities devices_ = NO_DEVICE_CAPABILITIES;
-    ChannelGrants channels_;
+    GrantTable table_;
     uint64_t max_heap_ = 0;
-    uint32_t system_ = 0;           //  SYSTEM_* rights (uapi/management.h)
+};
+
+struct ProgramLimits
+{
+    UserDeviceSet devices_;
+    ChannelSet serves_;
+    ChannelSet calls_;
+    uint64_t max_heap_ = 0;
+    SystemGroups system_;
 };
 
 //  'most_' is the most its record may ask for.
@@ -56,7 +64,7 @@ struct ExpectedProgram
     minstd::string_view name_;
     ProgramKind kind_ = ProgramKind::DRIVER;
     uint32_t minimum_version_ = 1;
-    ProgramGrants most_;
+    ProgramLimits most_;
 };
 
 struct TrustedKeys

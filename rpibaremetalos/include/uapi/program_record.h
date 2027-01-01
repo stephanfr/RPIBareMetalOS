@@ -46,6 +46,11 @@
 
 #define PROGRAM_ATTRIBUTE_NAME_LENGTH   16      /* including the terminating NUL */
 
+//  The kernel's own, of a PROGRAM_ENTRY_CHANNEL, and without a value.
+
+#define PROGRAM_ATTRIBUTE_RINGS             "rings"             /* sc_ChannelMapRings, and signalling the server */
+#define PROGRAM_ATTRIBUTE_RESTART_SERVER    "restart-server"    /* sc_ServerRestart */
+
 #define PROGRAM_RECORD_MAX_ENTRIES  64
 #define PROGRAM_RECORD_FIXED_SIZE   64
 #define PROGRAM_RECORD_ENTRIES_SIZE (PROGRAM_FILE_IMAGE_OFFSET - PROGRAM_FILE_RECORD_OFFSET - PROGRAM_RECORD_FIXED_SIZE)

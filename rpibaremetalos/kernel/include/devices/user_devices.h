@@ -36,7 +36,7 @@ int TransferUserDevice(task::TaskImpl &task, uint32_t handle, uint64_t offset, u
 
 bool PrepareUserDevices(task::TaskImpl &task);
 void SurrenderUserDevices(task::TaskImpl &task);
-bool ReassignUserDevices(DeviceCapabilities devices, uint32_t from, uint32_t to);
+bool ReassignUserDevices(const UserDeviceSet &devices, uint32_t from, uint32_t to);
 
 //  Gives back every device 'process_id' owns, its interrupt masked.  Only once its address space is gone, so the
 //      next owner is the only process mapping the registers.  Repeating it is harmless.
@@ -50,3 +50,5 @@ uint64_t UserDeviceDmaPhysical(UserDeviceId id);
 //  The process that owns the device, or 0.
 
 uint32_t UserDeviceOwner(UserDeviceId id);
+
+UserDeviceSet DevicesOwnedBy(uint32_t process_id);

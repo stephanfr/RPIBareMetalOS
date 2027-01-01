@@ -1,3 +1,4 @@
-program test-echo driver version 8
+program test-echo driver version 9
 state-layout 1
+device  test-timer              # only when a test has it open that
 serve   test-echo

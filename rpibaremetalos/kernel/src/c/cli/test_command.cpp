@@ -5090,6 +5090,13 @@ namespace cli::commands
         constexpr unsigned long CASE_23_HUNG = 0x8;
         constexpr int64_t CASE_23_REPORT = 0x2300;
 
+        constexpr unsigned long CASE_19_OPENS_TIMER = 0x100;
+        constexpr unsigned long CASE_23_HUNG_WITHOUT_RIGHT = 0x10;
+
+        constexpr ChannelGrant SERVES_ECHO = {.channel_ = ChannelId::TEST_ECHO, .serves_ = true};
+        constexpr ChannelGrant CALLS_ECHO = {.channel_ = ChannelId::TEST_ECHO};
+        constexpr ChannelGrant CALLS_AND_RESTARTS_ECHO = {.channel_ = ChannelId::TEST_ECHO, .restart_server_ = true};
+
         constexpr uint8_t ECHO_OP_ECHO = 1;
         constexpr uint8_t ECHO_OP_SLOW = 2;
         constexpr uint8_t ECHO_OP_STATUS = 3;
@@ -5123,8 +5130,7 @@ namespace cli::commands
             int64_t failures = -1;
         };
 
-        bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags,
-                   DeviceCapabilities devices, const ChannelGrants &channels = {})
+        bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags, const GrantTable &grants)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
@@ -5132,7 +5138,7 @@ namespace cli::commands
             hello.test_case = test_case;
             hello.report = (test_case == CASE_18) ? CASE_18_REPORT : (test_case == CASE_23) ? CASE_23_REPORT : CASE_19_REPORT;
 
-            auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, grants);
 
             if (forked.Failed())
             {
@@ -5213,12 +5219,12 @@ namespace cli::commands
 
         //  A case that only checks it is refused: forked, its report awaited, then let go.
 
-        uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, DeviceCapabilities devices,
-                            const ChannelGrants &channels, const char *label)
+        uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, const GrantTable &grants,
+                            const char *label)
         {
             HelloCase hello;
 
-            if (!Start(context, hello, test_case, flags, devices, channels))
+            if (!Start(context, hello, test_case, flags, grants))
             {
                 return 1;
             }
@@ -5246,7 +5252,7 @@ namespace cli::commands
             return false;
         }
 
-        //  An owner, a second process that finds the device busy, then one without the capability.
+        //  An owner, a second process that finds the device busy, then one without the grant.
 
         uint32_t CheckDeviceCalls(CLISessionContext &context)
         {
@@ -5264,14 +5270,14 @@ namespace cli::commands
                 context << "  the test timer's interrupt is not checked: QEMU doesn't route it to the GIC\n";
             }
 
-            if (!Start(context, owner, CASE_18, interrupts ? 0 : CASE_18_NO_INTERRUPTS, CapabilityFor(UserDeviceId::TEST_TIMER)))
+            if (!Start(context, owner, CASE_18, interrupts ? 0 : CASE_18_NO_INTERRUPTS, GrantTable::Of(UserDeviceId::TEST_TIMER, CALLS_ECHO)))
             {
                 return 1;
             }
 
             AwaitReport(owner);
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, CapabilityFor(UserDeviceId::TEST_TIMER), {},
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, GrantTable::Of(UserDeviceId::TEST_TIMER),
                                    "a second owner");
 
             Finish(context, owner);
@@ -5283,8 +5289,8 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
-                                   "a process without the capability");
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, {},
+                                   "a process without the grant");
 
             return failures;
         }
@@ -5448,12 +5454,11 @@ namespace cli::commands
             return false;
         }
 
-        //  hello.bin case 23 calls the channel: a client that checks its calls, one without the capability, and one killed
+        //  hello.bin case 23 calls the channel: a client that checks its calls, one without the grant, and one killed
         //      in a call.  The driver is told of the two that connected.
 
         uint32_t CheckChannelClients(CLISessionContext &context)
         {
-            const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
             uint32_t failures = 0;
             uint32_t sender = 1;
             uint32_t unused = 0;
@@ -5466,7 +5471,7 @@ namespace cli::commands
 
             HelloCase client;
 
-            if (!Start(context, client, CASE_23, 0, NO_DEVICE_CAPABILITIES, calls_echo))
+            if (!Start(context, client, CASE_23, 0, GrantTable::Of(CALLS_AND_RESTARTS_ECHO)))
             {
                 return failures + 1;
             }
@@ -5481,13 +5486,13 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {}, "a client without the capability");
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, {}, "a client without the grant");
 
             //  Killed 100 ms into a call the driver takes 2 s over.  Its exit must not wait for the reply.
 
             HelloCase held;
 
-            if (!Start(context, held, CASE_23, CASE_23_HOLD, NO_DEVICE_CAPABILITIES, calls_echo))
+            if (!Start(context, held, CASE_23, CASE_23_HOLD, GrantTable::Of(CALLS_ECHO)))
             {
                 return failures + 1;
             }
@@ -5555,7 +5560,7 @@ namespace cli::commands
 
             HelloCase driver;
 
-            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}))
+            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, GrantTable::Of(SERVES_ECHO)))
             {
                 return failures + 1;
             }
@@ -5572,7 +5577,7 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)},
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, GrantTable::Of(SERVES_ECHO),
                                    "a second driver");
 
             const size_t lengths[] = {1, 2, 3, 64, 511, 512, CHANNEL_MESSAGE_MAX - 1, CHANNEL_MESSAGE_MAX};
@@ -5647,13 +5652,12 @@ namespace cli::commands
                 context << "  channel calls OK\n";
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
-                                   "a driver without the capability");
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, NO_DEVICE_CAPABILITIES,
-                                   {.serves_ = CapabilityFor(ChannelId::TEST_ECHO), .calls_ = CapabilityFor(ChannelId::TEST_ECHO)},
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, {},
+                                   "a driver without the grant");
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, GrantTable::Of(SERVES_ECHO, CALLS_ECHO),
                                    "a driver that may call itself");
-            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, NO_DEVICE_CAPABILITIES,
-                                   {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)}, "a client with no driver");
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, GrantTable::Of(CALLS_ECHO),
+                                   "a client with no driver");
 
             return failures;
         }
@@ -5792,10 +5796,16 @@ namespace cli::commands
             //  Hung: spinning at EL0, so only a kill ends it.  hello.bin case 23, its client, waits 10 s and has it restarted.
 
             {
-                const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
+                HelloCase without_right;
                 HelloCase client;
 
-                if (Start(context, client, CASE_23, CASE_23_HUNG, NO_DEVICE_CAPABILITIES, calls_echo))
+                //  It hangs the driver first, so that its own call has timed out when the other client's restart comes.
+
+                const bool started = Start(context, without_right, CASE_23, CASE_23_HUNG_WITHOUT_RIGHT, GrantTable::Of(CALLS_ECHO));
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
+
+                if (Start(context, client, CASE_23, CASE_23_HUNG, GrantTable::Of(CALLS_AND_RESTARTS_ECHO)))
                 {
                     PhysicalTimer::Wait(minstd::chrono::seconds(10));
                     AwaitReport(client);
@@ -5806,6 +5816,17 @@ namespace cli::commands
                 {
                     failures++;
                     RestartProgram(ProgramId::TEST_ECHO);
+                }
+
+                if (started)
+                {
+                    AwaitReport(without_right);
+                    Finish(context, without_right);
+                    failures += Failures(context, without_right, "a client that may not restart a hung driver");
+                }
+                else
+                {
+                    failures++;
                 }
             }
 
@@ -6018,8 +6039,8 @@ namespace cli::commands
             if (!asked || (swapped != expected) || (after.failed_swaps != before.failed_swaps + (expected ? 0 : 1)) ||
                 ((after.process_id == before.process_id) != same_process))
             {
-                context << minstd::format(buffer, "  FAIL: {}: asked {}, swapped {}, process {} then {}\n", label, asked, swapped, before.process_id,
-                                          after.process_id);
+                context << minstd::format(buffer, "  FAIL: {}: asked {}, swapped {}, process {} then {}, last failure: {}\n", label, asked, swapped, before.process_id,
+                                          after.process_id, after.last_swap_failure);
                 return 1;
             }
 
@@ -6247,6 +6268,64 @@ namespace cli::commands
             if (failures == 0)
             {
                 context << "  refused files OK\n";
+            }
+
+            return failures;
+        }
+
+        //  A swap to a version that may not use what the running one has is refused, and the running one goes on.  One that the running
+        //      driver doesn't use makes no difference.
+
+        uint32_t CheckSwapRights(CLISessionContext &context)
+        {
+            uint32_t failures = 0;
+
+            const auto owns_timer = []() { return UserDeviceOwner(UserDeviceId::TEST_TIMER) == GetProgramStatus(ProgramId::TEST_ECHO).process_id; };
+
+            const auto check = [&context, &failures](bool passed, const char *what)
+            {
+                if (!passed)
+                {
+                    context << "  FAIL: " << what << "\n";
+                    failures++;
+                }
+            };
+
+            const auto check_refused = [&](TestEchoFile file, const char *label)
+            {
+                SetTestEchoFile(file);
+                failures += CheckSwap(context, 0, false, true, label);
+                check(GetProgramStatus(ProgramId::TEST_ECHO).last_swap_failure == "the new version may not use a channel or device that the running one has", label);
+                failures += CheckEcho(context, 16);
+            };
+
+            SetTestEchoFlags(CASE_19_OPENS_TIMER);
+            StartProgram(ProgramId::TEST_ECHO);
+            failures += CheckEcho(context, 16);
+            check(owns_timer(), "the driver did not open the test timer");
+
+            check_refused(TestEchoFile::NO_CHANNEL, "a swap to a version that may not serve the channel");
+            check_refused(TestEchoFile::NO_DEVICE, "a swap to a version that may not open the device");
+            check(owns_timer(), "the driver lost the test timer in a refused swap");
+
+            failures += CheckSwap(context, 0, true, false, "a swap with an open device");
+            failures += CheckEcho(context, 16);
+            check(owns_timer(), "the device was not passed on in a swap");
+
+            StopProgram(ProgramId::TEST_ECHO);
+            check(AwaitStopped(ProgramId::TEST_ECHO) && AwaitRelease(UserDeviceId::TEST_TIMER), "the driver did not stop and give its device back");
+
+            StartProgram(ProgramId::TEST_ECHO);
+            failures += CheckEcho(context, 16);
+            SetTestEchoFile(TestEchoFile::NO_DEVICE);
+            failures += CheckSwap(context, 0, true, false, "a swap to a version without a device that isn't open");
+            failures += CheckEcho(context, 16);
+            StopProgram(ProgramId::TEST_ECHO);
+            check(AwaitStopped(ProgramId::TEST_ECHO), "the driver did not stop");
+
+            if (failures == 0)
+            {
+                context << "  swaps by rights OK\n";
             }
 
             return failures;
@@ -7090,7 +7169,7 @@ namespace cli::commands
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
                                   drivers_test::CheckProgramManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
-                                  drivers_test::CheckRollback(context) +
+                                  drivers_test::CheckSwapRights(context) + drivers_test::CheckRollback(context) +
                                   drivers_test::CheckRandomNumberGenerator(context) +
                                   drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckVideo(context) +
                                   drivers_test::CheckSDCard(context) +

@@ -1,10 +1,14 @@
-program cli service version 8
+program cli service version 9
 memory  4 MB
-channel filesystem
-channel network
-channel usb
-system  control
-system  console-input
+channel filesystem restart-server
+channel network restart-server
+channel usb restart-server
+system  power
+system  programs
+system  update
+system  network
 system  inspect
+system  console-input
 
 with-tests channel test-nic
+with-tests system modules       # the kernel's tests

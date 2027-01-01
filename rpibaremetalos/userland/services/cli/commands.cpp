@@ -28,6 +28,7 @@ namespace
         {"list", "directory", ListDirectory},
         {"list", "drivers", ListDrivers},
         {"list", "filesystems", ListFilesystems},
+        {"list", "grants", ListGrants},
         {"list", "services", ListServices},
         {"list", "statistics", ListStatistics},
         {"list", "tasks", ListTasks},

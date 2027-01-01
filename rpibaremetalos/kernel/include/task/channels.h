@@ -14,6 +14,7 @@
 #include "task/basic_channel.h"
 #include "task/basic_event_set.h"
 #include "task/channel_registry.h"
+#include "task/grant_table.h"
 #include "task/wait_queue.h"
 
 namespace task
@@ -22,9 +23,9 @@ namespace task
 
     using Channel = BasicChannel<KernelWaitPolicy>;
 
-    //  A task's, by ChannelId: empty where it isn't connected.
+    //  A task's, by its handles: empty where it isn't connected.
 
-    using ChannelConnections = minstd::array<minstd::unique_ptr<ChannelConnection>, static_cast<size_t>(ChannelId::COUNT)>;
+    using ChannelConnections = minstd::array<minstd::unique_ptr<ChannelConnection>, GrantTable::MAX_CHANNELS>;
 
     //  A task's pending events.  They also end its receives with CHANNEL_EVENT, on whatever channels it serves.
 
@@ -80,9 +81,11 @@ task::Channel &GetChannel(ChannelId id);
 
 void SetChannelListener(ChannelId id, task::ChannelListener *listener);
 
-//  The channel 'handle' names, if 'task' serves it.
+//  The channel that the handle of 'task' stands for, if it serves that now.
 
-bool ServesChannel(const task::TaskImpl &task, uint32_t handle);
+minstd::optional<ChannelId> ServedChannel(const task::TaskImpl &task, uint32_t handle);
+
+ChannelSet ChannelsServedBy(uint32_t process_id);
 
 //  The system calls, for 'task', the caller.  CHANNEL_* results.
 
@@ -112,30 +115,32 @@ void RaiseProcessEvents(const UUID &task_id, uint64_t events);
 
 bool RingsTaken(ChannelId id);
 
-//  Restarts the channel's driver if the task's last call to it timed out after CHANNEL_HUNG_US or more, or the task has its
-//      rings.
+//  Restarts the channel's driver if the task was granted that, and its last call timed out after CHANNEL_HUNG_US or more or it has
+//      the channel's rings.
 
 int RestartHungServer(task::TaskImpl &task, uint32_t handle);
 
 //  The channel half of a driver swap (services/program_manager.h), for every channel in 'channels', or that the task may
 //      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels, and
 //      mapping rings, will need.  Surrender, on the old one, unmaps them all and ends its connections as a client.  Rebind
-//      gives them to the new one, with the same grants as the old; false if a channel wasn't the old one's or was in use.
+//      gives them to the new one, which calls the channels in 'calls'; false if a channel wasn't the old one's or was in use, or
+//      if the new one would call itself, which ServerWouldCallItself() tells beforehand.
 
-void CloseChannelAdmission(ChannelCapabilities channels, microseconds limit);
-void CloseChannelAdmissionUntilServed(ChannelCapabilities channels, microseconds limit);
-void ParkCallersWhenServerExits(ChannelCapabilities channels, microseconds limit);
-void OpenChannelAdmission(ChannelCapabilities channels);
-bool ChannelAdmissionClosed(ChannelCapabilities channels);
+void CloseChannelAdmission(const ChannelSet &channels, microseconds limit);
+void CloseChannelAdmissionUntilServed(const ChannelSet &channels, microseconds limit);
+void ParkCallersWhenServerExits(const ChannelSet &channels, microseconds limit);
+void OpenChannelAdmission(const ChannelSet &channels);
+bool ChannelAdmissionClosed(const ChannelSet &channels);
 
 bool PrepareChannels(task::TaskImpl &task);
 int AwaitIdleChannels(task::TaskImpl &task);
 void SurrenderChannels(task::TaskImpl &task);
-bool RebindChannels(ChannelCapabilities channels, uint32_t from, uint32_t to);
+bool ServerWouldCallItself(const ChannelSet &served, const ChannelSet &calls);
+bool RebindChannels(const ChannelSet &channels, const ChannelSet &calls, uint32_t from, uint32_t to);
 
 //  Tells the channels' listeners that what they knew of the driver no longer holds: ChannelListener::Released().
 
-void NotifyChannelsReset(ChannelCapabilities channels);
+void NotifyChannelsReset(const ChannelSet &channels);
 
 //  'process_id' is exiting, or about to be killed: callers of the channels it serves wait for its successor, if
 //      ParkCallersWhenServerExits() said that they should.

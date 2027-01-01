@@ -252,7 +252,14 @@ namespace
 
 int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uint64_t length)
 {
-    if (!task.HasSystemRights(SYSTEM_CONTROL))
+    const minstd::optional<SystemGroup> group = GroupOfOperation(operation);
+
+    if (!group)
+    {
+        return MANAGEMENT_BAD_REQUEST;
+    }
+
+    if (!task.Grants().Allows(*group))
     {
         return SYS_NOT_PERMITTED;
     }

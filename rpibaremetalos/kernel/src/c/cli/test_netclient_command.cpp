@@ -75,7 +75,7 @@ namespace cli::commands
         //      they are closed.
 
         constexpr uint32_t SOCKET_CASE = 27;
-        constexpr ChannelGrants SOCKETS = {.calls_ = CapabilityFor(ChannelId::NETWORK)};
+        const GrantTable SOCKETS = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::NETWORK});
 
         void CheckProgram(Session &session)
         {
@@ -174,10 +174,11 @@ namespace cli::commands
         public:
             static constexpr unsigned long SERVES = 0x1;
             static constexpr unsigned long EXPECT_BUSY = 0x2;
+            static constexpr unsigned long EXPECT_DENIED = 0x4;
 
-            RingClient(Session &session, unsigned long flags, const ChannelGrants &channels)
+            RingClient(Session &session, unsigned long flags, const GrantTable &grants)
                 : session_(session),
-                  program_(session.context, "ring client", CASE, flags, channels)
+                  program_(session.context, "ring client", CASE, flags, grants)
             {
                 session.Check(program_.Started(), "the ring client could not be started");
             }
@@ -214,8 +215,17 @@ namespace cli::commands
                     return false;
                 }
 
-                const uint64_t window = USER_CHANNEL_BASE + static_cast<uint64_t>(ChannelId::TEST_NIC) * USER_CHANNEL_SLOT;
-                const AddressSpace *space = static_cast<task::TaskImpl &>(*task).UserAddressSpace();
+                const task::TaskImpl &process = static_cast<task::TaskImpl &>(*task);
+                const auto grants = process.FinalGrants();
+                const minstd::optional<uint32_t> handle = grants ? grants->get().HandleToCall(ChannelId::TEST_NIC) : minstd::nullopt;
+
+                if (!handle)
+                {
+                    return false;
+                }
+
+                const uint64_t window = USER_CHANNEL_BASE + static_cast<uint64_t>(*handle) * USER_CHANNEL_SLOT;
+                const AddressSpace *space = process.UserAddressSpace();
 
                 return (space != nullptr) && !space->IsMapped(window) && !space->IsMapped(window + CHANNEL_DATA_OFFSET) &&
                        !space->IsMapped(window + CHANNEL_DATA_OFFSET + PACKET_RING_INDICES_OFFSET - 1) &&
@@ -240,6 +250,8 @@ namespace cli::commands
             const HelloProgram program_;
         };
 
+        constexpr ChannelGrant NIC_RINGS = {.channel_ = ChannelId::TEST_NIC, .rings_ = true, .restart_server_ = true};
+
         //  An exited client has the rings until it is released.
 
         bool AwaitFreeRings()
@@ -254,7 +266,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const uint32_t failures = session.failures;
             const RingClient client(session, RingClient::SERVES,
-                                    {.serves_ = CapabilityFor(ChannelId::TEST_ECHO), .calls_ = CapabilityFor(ChannelId::TEST_NIC)});
+                                    GrantTable::Of(ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .serves_ = true}, NIC_RINGS));
             uint32_t answered = 0;
 
             session.Check(client.AwaitReport() == 0, "the serving ring client's first checks failed");
@@ -285,7 +297,8 @@ namespace cli::commands
 
         void CheckRingClient(Session &session)
         {
-            const ChannelGrants calls = {.calls_ = CapabilityFor(ChannelId::TEST_NIC) | CapabilityFor(ChannelId::TEST_ECHO)};
+            const ChannelGrant echo = {.channel_ = ChannelId::TEST_ECHO, .rings_ = true};       //  a channel without any
+            const GrantTable calls = GrantTable::Of(NIC_RINGS, echo);
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const uint32_t failures = session.failures;
@@ -301,6 +314,7 @@ namespace cli::commands
             session.Check(client.Echoes(), "the ring client's echoes stopped");
 
             RingClient(session, RingClient::EXPECT_BUSY, calls).Stop("a second client was not kept from the rings");
+            RingClient(session, RingClient::EXPECT_DENIED, GrantTable::Of(echo, ChannelGrant{.channel_ = ChannelId::TEST_NIC})).Stop("a client without the right to the rings had them");
 
             const bool swapped = Swap(ProgramId::TEST_NIC);
             const uint32_t starts = GetProgramStatus(ProgramId::TEST_NIC).starts;

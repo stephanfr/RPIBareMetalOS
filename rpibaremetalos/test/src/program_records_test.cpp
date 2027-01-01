@@ -31,41 +31,117 @@ namespace
         string_view name_;
         ProgramKind kind_;
         uint32_t state_layout_ = 0;
-        ProgramGrants grants_;
-        ChannelCapabilities only_with_tests_ = NO_CHANNEL_CAPABILITIES;     //  of the channels it calls
+        uint64_t max_heap_ = 0;
+        GrantTable grants_;                 //  in the order of their handles
+        GrantTable only_with_tests_;
     };
 
-    constexpr ProgramRights RIGHTS[] = {
-        {.file_ = "console", .name_ = "console", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::CONSOLE_UART), .channels_ = {.serves_ = CapabilityFor(ChannelId::CONSOLE)}}},
-        {.file_ = "hw_rng", .name_ = "hw-rng", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::HW_RNG), .channels_ = {.serves_ = CapabilityFor(ChannelId::HW_RNG)}}},
-        {.file_ = "sd_card", .name_ = "sd-card", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::SD_CARD), .channels_ = {.serves_ = CapabilityFor(ChannelId::SD_CARD)}}},
-        {.file_ = "test_echo", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
-         .grants_ = {.channels_ = {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}}},
-        {.file_ = "test_echo_failing", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 2,
-         .grants_ = {.channels_ = {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}}},
-        {.file_ = "test_nic", .name_ = "test-nic", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.channels_ = {.serves_ = CapabilityFor(ChannelId::TEST_NIC)}}},
-        {.file_ = "usb", .name_ = "usb", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::USB), .channels_ = {.serves_ = CapabilityFor(ChannelId::USB)}}},
-        {.file_ = "video", .name_ = "video", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::FRAMEBUFFER), .channels_ = {.serves_ = CapabilityFor(ChannelId::VIDEO)}}},
-        {.file_ = "wifi", .name_ = "wifi", .kind_ = ProgramKind::DRIVER,
-         .grants_ = {.devices_ = CapabilityFor(UserDeviceId::WIFI_SDIO), .channels_ = {.serves_ = CapabilityFor(ChannelId::WIFI)}}},
-        {.file_ = "cli", .name_ = "cli", .kind_ = ProgramKind::SERVICE,
-         .grants_ = {.channels_ = {.calls_ = CapabilityFor(ChannelId::FILESYSTEM) | CapabilityFor(ChannelId::NETWORK) | CapabilityFor(ChannelId::USB)},
-                     .max_heap_ = 4 * MB,
-                     .system_ = SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT},
-         .only_with_tests_ = CapabilityFor(ChannelId::TEST_NIC)},
-        {.file_ = "filesystem", .name_ = "filesystem", .kind_ = ProgramKind::SERVICE, .state_layout_ = ServiceState<1>::LAYOUT,
-         .grants_ = {.channels_ = {.serves_ = CapabilityFor(ChannelId::FILESYSTEM), .calls_ = CapabilityFor(ChannelId::SD_CARD)}, .max_heap_ = 4 * MB}},
-        {.file_ = "network", .name_ = "network", .kind_ = ProgramKind::SERVICE, .state_layout_ = NETWORK_STATE_LAYOUT,
-         .grants_ = {.channels_ = {.serves_ = CapabilityFor(ChannelId::NETWORK), .calls_ = CapabilityFor(ChannelId::WIFI)}, .max_heap_ = 5 * MB},
-         .only_with_tests_ = CapabilityFor(ChannelId::TEST_NIC)}};
+    constexpr ChannelGrant Serves(ChannelId channel)
+    {
+        return {.channel_ = channel, .serves_ = true};
+    }
 
-    constexpr ProgramGrants EVERYTHING = {.devices_ = UINT32_MAX, .channels_ = {.serves_ = UINT32_MAX, .calls_ = UINT32_MAX}, .max_heap_ = UINT64_MAX, .system_ = UINT32_MAX};
+    constexpr ChannelGrant Calls(ChannelId channel, bool restart_server = false)
+    {
+        return {.channel_ = channel, .restart_server_ = restart_server};
+    }
+
+    constexpr ChannelGrant UsesRingsOf(ChannelId channel)
+    {
+        return {.channel_ = channel, .rings_ = true, .restart_server_ = true};
+    }
+
+    constexpr bool RESTARTS = true;
+
+    const ProgramRights RIGHTS[] = {
+        {.file_ = "console", .name_ = "console", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::CONSOLE_UART, Serves(ChannelId::CONSOLE))},
+        {.file_ = "hw_rng", .name_ = "hw-rng", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::HW_RNG, Serves(ChannelId::HW_RNG))},
+        {.file_ = "sd_card", .name_ = "sd-card", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::SD_CARD, Serves(ChannelId::SD_CARD))},
+        {.file_ = "test_echo", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
+         .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER, Serves(ChannelId::TEST_ECHO))},
+        {.file_ = "test_echo_failing", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 2,
+         .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO))},
+        {.file_ = "test_echo_no_device", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
+         .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO))},
+        {.file_ = "test_echo_no_channel", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
+         .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER)},
+        {.file_ = "test_nic", .name_ = "test-nic", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(Serves(ChannelId::TEST_NIC))},
+        {.file_ = "usb", .name_ = "usb", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::USB, Serves(ChannelId::USB))},
+        {.file_ = "video", .name_ = "video", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::FRAMEBUFFER, Serves(ChannelId::VIDEO))},
+        {.file_ = "wifi", .name_ = "wifi", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::WIFI_SDIO, Serves(ChannelId::WIFI))},
+        {.file_ = "cli", .name_ = "cli", .kind_ = ProgramKind::SERVICE, .max_heap_ = 4 * MB,
+         .grants_ = GrantTable::Of(Calls(ChannelId::FILESYSTEM, RESTARTS), Calls(ChannelId::NETWORK, RESTARTS), Calls(ChannelId::USB, RESTARTS),
+                                   SystemGroup::POWER, SystemGroup::PROGRAMS, SystemGroup::UPDATE, SystemGroup::NETWORK, SystemGroup::INSPECT,
+                                   SystemGroup::CONSOLE_INPUT),
+         .only_with_tests_ = GrantTable::Of(Calls(ChannelId::TEST_NIC), SystemGroup::MODULES)},
+        {.file_ = "filesystem", .name_ = "filesystem", .kind_ = ProgramKind::SERVICE, .state_layout_ = ServiceState<1>::LAYOUT, .max_heap_ = 4 * MB,
+         .grants_ = GrantTable::Of(Serves(ChannelId::FILESYSTEM), Calls(ChannelId::SD_CARD, RESTARTS))},
+        {.file_ = "network", .name_ = "network", .kind_ = ProgramKind::SERVICE, .state_layout_ = NETWORK_STATE_LAYOUT, .max_heap_ = 5 * MB,
+         .grants_ = GrantTable::Of(Serves(ChannelId::NETWORK), UsesRingsOf(ChannelId::WIFI)),
+         .only_with_tests_ = GrantTable::Of(UsesRingsOf(ChannelId::TEST_NIC))}};
+
+    template <typename Id>
+    IdSet<Id> Every()
+    {
+        IdSet<Id> all;
+
+        for (uint32_t id = 0; id < static_cast<uint32_t>(Id::COUNT); id++)
+        {
+            all.Add(static_cast<Id>(id));
+        }
+
+        return all;
+    }
+
+    const ProgramLimits EVERYTHING = {.devices_ = Every<UserDeviceId>(), .serves_ = Every<ChannelId>(), .calls_ = Every<ChannelId>(), .max_heap_ = UINT64_MAX,
+                                      .system_ = Every<SystemGroup>()};
+
+    //  What a program is to have in one build.
+
+    GrantTable MeantFor(const ProgramRights &rights, bool with_tests)
+    {
+        GrantTable meant = rights.grants_;
+
+        if (with_tests)
+        {
+            for (const ChannelGrant &channel : rights.only_with_tests_.Channels())
+            {
+                meant.Add(channel);
+            }
+
+            rights.only_with_tests_.System().ForEach([&meant](SystemGroup group)
+                                                     {
+                                                         meant.Add(group);
+                                                         return true;
+                                                     });
+        }
+
+        return meant;
+    }
+
+    void CheckSame(const GrantTable &meant, const GrantTable &granted, const char *file)
+    {
+        CHECK_EQUAL_TEXT(meant.Devices().size(), granted.Devices().size(), file);
+        CHECK_EQUAL_TEXT(meant.Channels().size(), granted.Channels().size(), file);
+        CHECK_TEXT(meant.System() == granted.System(), file);
+
+        for (uint32_t handle = 0; handle < meant.Devices().size(); handle++)
+        {
+            CHECK_TEXT(*meant.Device(handle) == *granted.Device(handle), file);
+        }
+
+        for (uint32_t handle = 0; handle < meant.Channels().size(); handle++)
+        {
+            CHECK_TEXT(*meant.Channel(handle) == *granted.Channel(handle), file);
+        }
+    }
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -92,13 +168,8 @@ namespace
 
                 CHECK_TEXT(grants.has_value(), built.file_);
 
-                const ChannelCapabilities calls = rights.grants_.channels_.calls_ | (built.with_tests_ ? rights.only_with_tests_ : NO_CHANNEL_CAPABILITIES);
-
-                CHECK_EQUAL_TEXT(rights.grants_.devices_, grants->devices_, built.file_);
-                CHECK_EQUAL_TEXT(rights.grants_.channels_.serves_, grants->channels_.serves_, built.file_);
-                CHECK_EQUAL_TEXT(calls, grants->channels_.calls_, built.file_);
-                CHECK_EQUAL_TEXT(rights.grants_.max_heap_, grants->max_heap_, built.file_);
-                CHECK_EQUAL_TEXT(rights.grants_.system_, grants->system_, built.file_);
+                CheckSame(MeantFor(rights, built.with_tests_), grants->table_, built.file_);
+                CHECK_EQUAL_TEXT(rights.max_heap_, grants->max_heap_, built.file_);
                 CHECK_EQUAL_TEXT(rights.state_layout_, record.le32(offsetof(ProgramRecord, state_layout_)), built.file_);
 
                 checked++;

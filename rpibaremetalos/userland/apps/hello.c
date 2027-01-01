@@ -146,7 +146,7 @@ static int WaitForTheKernel(const char *timeout_message)
 
 #define CASE_24_REPORT          0x2400LL
 #define CASE_18_REPORT          0x1800LL
-#define CASE_18_EXPECT_DENIED   0x1             /* forked without the capability */
+#define CASE_18_EXPECT_DENIED   0x1             /* forked without the grant */
 #define CASE_18_EXPECT_BUSY     0x2             /* forked while another process owns the timer */
 #define CASE_18_NO_INTERRUPTS   0x4             /* QEMU's raspi4b: the timer's interrupt never reaches the GIC */
 #define CASE_18_INTERRUPTS      10
@@ -208,7 +208,7 @@ static int TestDeviceCalls(unsigned long flags)
     if (flags & CASE_18_EXPECT_DENIED)
     {
         return Check((sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, &registers) == SYS_NOT_PERMITTED) && (registers == 0),
-                     "case 18: FAIL opened without the capability\n");
+                     "case 18: FAIL opened without the grant\n");
     }
 
     failures += Check(sc_DeviceOpen("no-such-device", &timer, &registers) == DEVICE_NOT_FOUND, "case 18: FAIL an unknown device was not refused\n");
@@ -240,6 +240,20 @@ static int TestDeviceCalls(unsigned long flags)
     failures += Check((registers >= S_USER_DEVICE_BASE) && (registers < S_USER_DEVICE_TOP), "case 18: FAIL mapped outside the device windows\n");
     failures += Check(sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, (uint64_t *)KERNEL_VA_BASE) == DEVICE_BAD_ADDRESS,
                       "case 18: FAIL a kernel address for the result was not refused\n");
+
+    //  Its handles are its own: one device and one channel, which it calls but doesn't serve, so no interrupt may go there.
+
+    uint32_t echo = 0xFFFFFFFF;
+    uint64_t echo_data_size = 0;
+
+    failures += Check((timer == 0) && (sc_InterruptAck(timer + 1) == DEVICE_INVALID_HANDLE), "case 18: FAIL its only device is not handle 0\n");
+    failures += Check((sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &echo, &echo_data_size) == CHANNEL_SUCCESS) && (echo == 0),
+                      "case 18: FAIL its only channel is not handle 0\n");
+
+    for (uint32_t handle = 0; handle < 2 * PROGRAM_MAX_CHANNELS; handle++)
+    {
+        failures += Check(sc_InterruptRoute(timer, handle) == DEVICE_INVALID_HANDLE, "case 18: FAIL routed an interrupt to a channel it doesn't serve\n");
+    }
 
     //  The timer isn't a page EL2 mediates, so a transfer through it is refused, whatever its arguments.
 
@@ -302,15 +316,16 @@ static int TestDeviceCalls(unsigned long flags)
 //      them (kernel/src/c/cli/test_command.cpp).
 
 #define CASE_19_REPORT          0x1900LL
-#define CASE_19_EXPECT_DENIED   0x1             /* forked without the capability */
+#define CASE_19_EXPECT_DENIED   0x1             /* forked without the grant */
 #define CASE_19_EXPECT_BUSY     0x2             /* forked while another process serves the channel */
-#define CASE_19_EXPECT_CYCLE    0x8             /* forked with the capability to call the channel too */
+#define CASE_19_EXPECT_CYCLE    0x8             /* forked with a grant to call the channel too */
 #define CASE_19_CHECKS          0x4             /* nobody calls until it reports its start-up checks in the gauge */
 
 #define CASE_19_NEVER_READY     0x10            /* never takes over */
 #define CASE_19_KEEPS_SERVING   0x20            /* won't hand over the first time it is told to quiesce */
 #define CASE_19_DIES_ADOPTING   0x40            /* exits once it has taken over */
-#define CASE_19_SLOW_TO_QUIESCE 0x80            /* takes 300 ms to hand over */
+#define CASE_19_SLOW_TO_QUIESCE 0x80            /* takes 250 ms to hand over, of the 500 it has */
+#define CASE_19_OPENS_TIMER     0x100           /* has the test timer open too */
 
 #define ECHO_OP_ECHO            1               /* replies with each byte of the request plus one */
 #define ECHO_OP_SLOW            2               /* sleeps for the little-endian milliseconds in bytes 1-4, then replies */
@@ -338,7 +353,7 @@ static int TestChannelRefused(unsigned long flags)
 
     if (flags & CASE_19_EXPECT_DENIED)
     {
-        return Check(opened == SYS_NOT_PERMITTED, "case 19: FAIL served a channel without the capability\n");
+        return Check(opened == SYS_NOT_PERMITTED, "case 19: FAIL served a channel without the grant\n");
     }
 
     if (flags & CASE_19_EXPECT_CYCLE)
@@ -528,6 +543,14 @@ static void ServeEchoChannel(unsigned long flags)
 
     //  Only while nobody calls: as a managed driver, its first request may already be waiting.
 
+    if (flags & CASE_19_OPENS_TIMER)
+    {
+        uint32_t timer = 0;
+        uint64_t registers = 0;
+
+        failures += Check(sc_DeviceOpen(DEVICE_NAME_TEST_TIMER, &timer, &registers) == DEVICE_SUCCESS, "case 19: FAIL the test timer did not open\n");
+    }
+
     if (flags & CASE_19_CHECKS)
     {
         failures += Check(sc_ChannelNotify(channel, 0xFFFFFFFE) == CHANNEL_NO_CLIENT, "case 19: FAIL notified a process that isn't a client\n");
@@ -568,7 +591,7 @@ static void ServeEchoChannel(unsigned long flags)
 
             if (flags & CASE_19_SLOW_TO_QUIESCE)
             {
-                sc_Sleep(300000);
+                sc_Sleep(250000);
             }
 
             //  After a swap called off, whose state must be gone, it hands over without any.
@@ -726,10 +749,11 @@ static void ServeEchoChannel(unsigned long flags)
 //  Case 23.
 
 #define CASE_23_REPORT          0x2300LL
-#define CASE_23_EXPECT_DENIED   0x1             /* forked without the capability */
+#define CASE_23_EXPECT_DENIED   0x1             /* forked without the grant */
 #define CASE_23_EXPECT_UNSERVED 0x2             /* forked while no process serves the channel */
 #define CASE_23_HOLD            0x4             /* reports, then makes a call it is killed in */
 #define CASE_23_HUNG            0x8             /* hangs the driver, and has it restarted */
+#define CASE_23_HUNG_WITHOUT_RIGHT 0x10         /* hangs the driver, but may not have it restarted */
 
 #define CLIENT_TIMEOUT_US       1000000
 
@@ -799,14 +823,14 @@ static int CallEchoChannel(unsigned long flags)
     if (flags & CASE_23_EXPECT_DENIED)
     {
         failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) == SYS_NOT_PERMITTED,
-                          "case 23: FAIL connected without the capability\n");
+                          "case 23: FAIL connected without the grant\n");
         failures += Check(channel == 0xFFFFFFFF, "case 23: FAIL a refused connect wrote a handle\n");
 
         const uint8_t question[1] = {ECHO_OP_ECHO};
         ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = 1000};
 
-        failures += Check(sc_ChannelCall(0, &call) == SYS_NOT_PERMITTED, "case 23: FAIL called a channel without the capability\n");
-        failures += Check(sc_ServerRestart(0) == SYS_NOT_PERMITTED, "case 23: FAIL restarted a driver without the capability\n");
+        failures += Check(sc_ChannelCall(0, &call) == SYS_NOT_PERMITTED, "case 23: FAIL called a channel without the grant\n");
+        failures += Check(sc_ServerRestart(0) == SYS_NOT_PERMITTED, "case 23: FAIL restarted a driver without the grant\n");
 
         return failures;
     }
@@ -858,6 +882,18 @@ static int CallEchoChannel(unsigned long flags)
         sc_ChannelCall(channel, &call);
 
         return failures + Check(0, "case 23: FAIL NOT KILLED\n");
+    }
+
+    if (flags & CASE_23_HUNG_WITHOUT_RIGHT)
+    {
+        const uint8_t hang[1] = {ECHO_OP_HANG};
+        ChannelClientCall call = {.request = hang, .request_length = sizeof(hang), .reply = answer, .reply_capacity = sizeof(answer),
+                                  .timeout_microseconds = CHANNEL_HUNG_US};
+
+        failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a call to a hung driver did not time out\n");
+        failures += Check(sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED, "case 23: FAIL restarted a driver without the right to\n");
+
+        return failures;
     }
 
     if (flags & CASE_23_HUNG)
@@ -968,6 +1004,7 @@ static int CallEchoChannel(unsigned long flags)
 #define CASE_26_REPORT          0x2600LL
 #define CASE_26_SERVES          0x1             /* serves the test-echo channel too, and waits for both in one receive */
 #define CASE_26_EXPECT_BUSY     0x2             /* forked while another client has the rings */
+#define CASE_26_EXPECT_DENIED   0x4             /* may call the channel, but not use its rings */
 #define CASE_26_STOP            3               /* what the kernel sets the gauge to */
 
 #define RING_FRAMES             200             /* in a round */
@@ -1275,6 +1312,19 @@ static int UseRings(unsigned long flags)
     if ((failures != 0) || (sc_ChannelConnect(CHANNEL_NAME_TEST_NIC, &client.nic, &data_size) != CHANNEL_SUCCESS))
     {
         return failures + Check(0, "case 26: FAIL no test-nic channel\n");
+    }
+
+    //  Handles are this program's own: two channels are 0 and 1, whatever others have.
+
+    failures += Check((client.nic < 2) && (client.echo < 2) && (client.nic != client.echo), "case 26: FAIL two channels are not handles 0 and 1\n");
+    failures += Check(sc_ChannelMapRings(2, &data) == CHANNEL_INVALID_HANDLE, "case 26: FAIL mapped the rings of a handle it doesn't have\n");
+
+    if (flags & CASE_26_EXPECT_DENIED)
+    {
+        failures += Check((sc_ChannelMapRings(client.nic, &data) == CHANNEL_NOT_PERMITTED) && (data == 0), "case 26: FAIL mapped rings without the right to\n");
+        failures += Check(sc_ChannelNotify(client.nic, CHANNEL_SERVER) == CHANNEL_NOT_PERMITTED, "case 26: FAIL signalled a driver without the right to\n");
+        failures += Check(sc_ServerRestart(client.nic) == CHANNEL_NOT_PERMITTED, "case 26: FAIL restarted a driver without the right to\n");
+        return failures;
     }
 
     if (flags & CASE_26_EXPECT_BUSY)

@@ -365,7 +365,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 8 is back',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 9 is back', 'swaps by rights OK',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK', 'video OK: ',
@@ -396,6 +396,17 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         else:
             print(f'\nFAIL [list drivers, list services]: {listed}')
             failures += 1
+
+        # list grants -- what the signed files of the running programs give them, by name and for all.
+        output = send_command('list grants network')
+        check('list grants', output, 'network (process ', 'memory   5120 KB', 'serve    network', 'channel  wifi rings restart-server')
+        if 'filesystem' in output:
+            print("\nFAIL [list grants]: another program's grants listed with the network service's")
+            failures += 1
+        output = send_command('list grants')
+        check('list grants', output, 'sd-card (process ', 'serve    sd-card', 'filesystem (process ', 'channel  sd-card restart-server', 'system   console-input')
+        output = send_command('list grants nothing')
+        check('list grants', output, "No driver or service 'nothing' is running")
 
         # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
         # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
@@ -832,6 +843,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # drivers killed it.  It started the video driver at boot too, and again after test drivers killed it to stop it.  On raspi3b the same goes for the hw-rng and usb drivers.
         # The rollback test started it, had a swap refused after the new process started, swapped it and stopped it, and
         # restarted it after 3 exits: 6 starts, 3 restarts, 3 kills.
+        # The swap rights test started it twice, asked for 4 swaps, of which 2 were refused once the new process had started, and
+        # stopped it twice: 6 starts, 6 kills.
         # The filesystem service started at boot, test filesystem killed it twice to restart it and swapped it twice, and killed
         # the sd-card driver once, and test bootfile killed the service once: 7 starts, 4 restarts, 6 kills.
         # The console, video and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
@@ -845,9 +858,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 5 + usb_driver
-        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
+        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
                                         (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 7 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
+                                        (50, 'tasks.kills', 7 + 15 + 1 + 6 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

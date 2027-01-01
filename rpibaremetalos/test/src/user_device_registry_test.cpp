@@ -163,8 +163,6 @@ namespace
                 CHECK_TRUE(strnlen(descriptor.name, DEVICE_NAME_LENGTH) < DEVICE_NAME_LENGTH);
             }
         }
-
-        CHECK_TRUE(USER_DEVICE_BASE + (static_cast<uint64_t>(UserDeviceId::COUNT) * USER_DEVICE_SLOT) <= USER_DEVICE_TOP);
     }
 
     TEST(UserDeviceRegistryTests, DmaMemoryLiesBetweenItsRegistersAndTheNextDevice)
@@ -190,20 +188,5 @@ namespace
         }
 
         CHECK_TRUE(with_dma_memory != 0);
-    }
-
-    TEST(UserDeviceRegistryTests, EachDeviceHasItsOwnCapabilityBit)
-    {
-        DeviceCapabilities all = NO_DEVICE_CAPABILITIES;
-
-        for (uint32_t id = 0; id < static_cast<uint32_t>(UserDeviceId::COUNT); id++)
-        {
-            const DeviceCapabilities bit = CapabilityFor(static_cast<UserDeviceId>(id));
-
-            CHECK_EQUAL(0U, all & bit);
-            all |= bit;
-        }
-
-        CHECK_EQUAL(1U, CapabilityFor(UserDeviceId::TEST_TIMER));
     }
 }

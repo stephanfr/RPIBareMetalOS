@@ -12,6 +12,8 @@
 //      and maps the channel's memory at 'page', read-write and never executable.  A channel has one driver at a time;
 //      opening it again from that driver returns the same answers.
 //
+//  A handle is the process's own number for a channel its record grants it, served or called, and means nothing in another.
+//
 //  The memory is a control page, holding the request and the reply, then the channel's data area, data_size bytes
 //      at page + CHANNEL_DATA_OFFSET, for bulk data in either direction: a block driver's sectors, say.  Some channels
 //      have none.
@@ -41,7 +43,8 @@
 //      if (sc_ChannelCall(handle, &call) == CHANNEL_SUCCESS) { ... call.reply_length ... }
 //
 //  A client whose call timed out after CHANNEL_HUNG_US or more may take the driver for hung: sc_ServerRestart(handle) has it
-//      killed and started again, and calls wait for its successor.  One restart for each such call, or CHANNEL_NOT_PERMITTED.
+//      killed and started again, and calls wait for its successor.  One restart for each such call, or CHANNEL_NOT_PERMITTED,
+//      as without 'restart-server' on the channel's line of the client's record.
 //
 //  A driver with clients receives with sc_ChannelReceiveFrom(handle, timeout, &from).  from.client is the process id of
 //      the request's sender, set by the kernel, or CHANNEL_KERNEL_CLIENT.  When a client exits, for any reason, one
@@ -54,10 +57,11 @@
 //      CHANNEL_SUCCESS with the word, and clears it.  A client that serves a channel itself waits in its receive instead,
 //      which returns CHANNEL_EVENT; sc_EventWait(EVENT_NO_WAIT, &events) then says what for.
 //
-//  A channel with packet rings (packet_ring.h) can share them with one client.  sc_ChannelMapRings(handle, &data) maps them
+//  A channel with packet rings (packet_ring.h) can share them with one client, whose record has 'rings' on the channel's
+//      line.  sc_ChannelMapRings(handle, &data) maps them
 //      read-write: 'data' is where the data area would start, but only the part from PACKET_RING_INDICES_OFFSET on is there.
-//      On such a channel the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) to signal the driver, and may restart a
-//      driver that breaks the rings' protocol with sc_ServerRestart(handle).
+//      On such a channel the client calls sc_ChannelNotify(handle, CHANNEL_SERVER) to signal the driver, and with
+//      'restart-server' may restart a driver that breaks the rings' protocol, at any time, with sc_ServerRestart(handle).
 //
 //  sc_ChannelPost(handle, message, length) hands the kernel a message of at most CHANNEL_POST_MAX bytes, from the
 //      driver's own memory, without waiting: a device's input, say.  Only channels whose protocol defines posts take
@@ -67,7 +71,7 @@
 
 #define CHANNEL_SUCCESS             0
 #define CHANNEL_NOT_FOUND           -1      /* no channel of that name */
-#define CHANNEL_NOT_PERMITTED       -2      /* not in the caller's capabilities */
+#define CHANNEL_NOT_PERMITTED       -2      /* not granted to the caller */
 #define CHANNEL_BUSY                -3      /* another process serves it */
 #define CHANNEL_BAD_ADDRESS         -4
 #define CHANNEL_INVALID_HANDLE      -5      /* not a channel the caller serves, or is a client of */
@@ -87,6 +91,7 @@
 #define CHANNEL_QUIESCE             -19     /* not a failure: from a receive, the driver is to hand over (program_swap.h) */
 #define CHANNEL_NO_CLIENT           -20     /* no such process is a client of the channel */
 
+#define PROGRAM_MAX_CHANNELS        56      /* that one program serves and calls: its handles are below this */
 #define CHANNEL_NAME_LENGTH         32      /* including the terminating NUL */
 #define CHANNEL_POST_MAX            512
 #define CHANNEL_WAIT_FOREVER        0       /* a receive's or a client call's timeout */

@@ -258,7 +258,7 @@ BUNDLE_DRIVERS := console video sd_card
 CARD_DRIVERS := hw_rng wifi usb
 
 ifneq ($(RELEASE),1)
-CARD_DRIVERS += test_nic test_echo test_echo_altered test_echo_failing
+CARD_DRIVERS += test_nic test_echo test_echo_altered test_echo_failing test_echo_no_device test_echo_no_channel
 endif
 
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
@@ -376,6 +376,14 @@ $(eval $(call SERVICE,cli,\
 #  test-echo is hello.bin, run as a driver.
 
 $(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
+	/bin/cp $< $@
+
+#  The same programs with fewer rights, for swaps that are refused
+
+$(USER_BUILD)/test_echo_no_device_driver.bin: $(USER_BUILD)/test_echo_driver.bin
+	/bin/cp $< $@
+
+$(USER_BUILD)/test_echo_no_channel_driver.bin: $(USER_BUILD)/test_echo_failing_driver.bin
 	/bin/cp $< $@
 
 #  The file of a driver or service is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the

@@ -11,25 +11,23 @@
 //  Which channels each channel's server calls, by ChannelId.  A service that called itself, through others or not, would
 //      wait for its own reply until it timed out, so a cycle is refused.
 
-using ChannelCallGraph = minstd::array<ChannelCapabilities, static_cast<size_t>(ChannelId::COUNT)>;
+using ChannelCallGraph = minstd::array<ChannelSet, static_cast<size_t>(ChannelId::COUNT)>;
 
 //  'from', and every channel their servers call in turn.
 
-constexpr ChannelCapabilities ReachableChannels(const ChannelCallGraph &calls, ChannelCapabilities from)
+constexpr ChannelSet ReachableChannels(const ChannelCallGraph &calls, const ChannelSet &from)
 {
-    ChannelCapabilities reached = from;
+    ChannelSet reached = from;
 
     for (;;)
     {
-        ChannelCapabilities next = reached;
+        ChannelSet next = reached;
 
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
-        {
-            if ((reached & CapabilityFor(static_cast<ChannelId>(id))) != 0)
-            {
-                next |= calls[id];
-            }
-        }
+        reached.ForEach([&calls, &next](ChannelId id)
+                        {
+                            next = next | calls[static_cast<size_t>(id)];
+                            return true;
+                        });
 
         if (next == reached)
         {
@@ -40,9 +38,11 @@ constexpr ChannelCapabilities ReachableChannels(const ChannelCallGraph &calls, C
     }
 }
 
-//  True if 'id', served by a process that calls 'server_calls', would call itself.
+//  True if a process that serves 'served' and calls 'server_calls' would call itself.
 
-constexpr bool WouldFormCycle(const ChannelCallGraph &calls, ChannelId id, ChannelCapabilities server_calls)
+constexpr bool WouldFormCycle(const ChannelCallGraph &calls, const ChannelSet &served, const ChannelSet &server_calls)
 {
-    return (ReachableChannels(calls, server_calls) & CapabilityFor(id)) != 0;
+    const ChannelSet reached = ReachableChannels(calls, server_calls);
+
+    return !served.ForEach([&reached](ChannelId id) { return !reached.Contains(id); });
 }

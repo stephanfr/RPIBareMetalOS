@@ -10,7 +10,7 @@
 
 #include "cli/session_context.h"
 #include "services/uuid.h"
-#include "task/channel_registry.h"
+#include "task/grant_table.h"
 
 namespace cli::commands
 {
@@ -20,7 +20,7 @@ namespace cli::commands
     class HelloProgram
     {
     public:
-        HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const ChannelGrants &channels);
+        HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const GrantTable &grants);
 
         bool Started() const
         {

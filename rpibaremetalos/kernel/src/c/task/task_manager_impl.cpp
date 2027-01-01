@@ -458,22 +458,20 @@ namespace task
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkServiceTask(const minstd::string &binary_path, unsigned long arg,
-                                                                        const TaskDefinition &task_definition, DeviceCapabilities devices,
-                                                                        const ChannelGrants &channels)
+                                                                        const TaskDefinition &task_definition, const GrantTable &grants)
     {
-        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, devices, channels);
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, grants);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
                                                                         const ExpectedProgram &expected, minstd::byte_view kept)
     {
-        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, NO_DEVICE_CAPABILITIES, {}, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, {}, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
-                                                                              bool service, DeviceCapabilities devices,
-                                                                              const ChannelGrants &channels,
+                                                                              bool service, const GrantTable &grants,
                                                                               minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program,
                                                                               minstd::byte_view kept_program_file)
     {
@@ -534,10 +532,15 @@ namespace task
 
         if (service)
         {
-            new_task->device_capabilities_ = devices;
-            new_task->channel_grants_ = channels;
             new_task->expected_program_ = expected_program;
             new_task->kept_program_file_ = kept_program_file;
+
+            //  A program's come from its file, once that is loaded and checked.
+
+            if (!expected_program.has_value())
+            {
+                new_task->SetGrants(grants);
+            }
         }
 
         //  Add the task to our task map

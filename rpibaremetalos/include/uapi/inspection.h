@@ -4,7 +4,7 @@
 
 #pragma once
 
-//  The kernel's own state, for a program with the right SYSTEM_INSPECT (management.h).  Part of the user ABI (include/uapi):
+//  The kernel's own state, for a program with `system inspect` in its record (management.h).  Part of the user ABI (include/uapi):
 //      plain C, also included by the kernel.
 //
 //  sc_Inspect(subject, first, reply, length) fills 'reply' with a subject's entries from the first-th on, and returns how many
@@ -32,6 +32,7 @@
 #define INSPECT_WIFI_DRIVER             8       /* one WiFiStatusReply (wifi.h), asked of the driver; MANAGEMENT_NOT_RUNNING if it gave none */
 #define INSPECT_WIFI_RESULT             9       /* one WiFiResult */
 #define INSPECT_WIFI_NETWORKS           10      /* WiFiScanEntry (wifi.h), of the last scan asked for, strongest first */
+#define INSPECT_GRANTS                  11      /* GrantInformation, of every driver and service that runs, each one's together */
 
 #define INSPECTION_REGIONS              5
 #define INSPECTION_CORES                4
@@ -118,6 +119,20 @@ typedef struct ProgramInformation
     uint32_t last_restart_delay_ms_;
     uint32_t kind_;                     /* PROGRAM_KIND_* (program_record.h) */
 } ProgramInformation;
+
+//  What a program may use, an entry for each line of its record (program_record.h) but for lines that the kernel joined.
+
+#define GRANT_INFORMATION_PROGRAM       0       /* type_, of the first: the process itself, with no name_ */
+
+typedef struct GrantInformation
+{
+    char program_[32];
+    char name_[32];
+    char attributes_[64];               /* as in the record's text, or empty */
+    uint32_t process_id_;
+    uint32_t type_;                     /* PROGRAM_ENTRY_* */
+    uint64_t max_heap_;                 /* bytes, in the first */
+} GrantInformation;
 
 #define STATISTIC_INFORMATION_VALUE     1       /* flags_: value_ is one */
 #define STATISTIC_INFORMATION_ELEMENT   2       /* one of an array's elements, which each have an entry */
