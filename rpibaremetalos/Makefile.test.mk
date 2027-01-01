@@ -11,6 +11,8 @@ endif
 SRC_ROOT := kernel/src
 CPP_TEST_SRC_ROOT := test/src
 TEST_BUILD_ROOT := test/build
+COVERAGE_BUILD_ROOT := test/coverage
+SIGNING_FIXTURE_DIR := $(TEST_BUILD_ROOT)/generated
 OBJ_DIR := test/build
 TEST_OBJ_DIR := test/build
 
@@ -18,11 +20,14 @@ CPP_TEST_SRC_DIRS := test/src
 
 C_SRC   :=
 CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
+			kernel/src/c/platform/console_setting.cpp \
 			kernel/src/c/platform/device_tree.cpp \
 			kernel/src/c/devices/user_device_registry.cpp \
 			kernel/src/c/devices/wifi_join.cpp \
 			kernel/src/c/devices/wifi_scan.cpp \
 			kernel/src/c/platform/platform_sw_rngs.cpp \
+			kernel/src/c/services/boot_bundle.cpp \
+			kernel/src/c/services/program_file.cpp \
 			kernel/src/c/services/os_entity_registry.cpp \
 			kernel/src/c/services/murmur_hash.cpp \
 			kernel/src/c/services/stats_db/registered_statistic.cpp \
@@ -40,21 +45,25 @@ HYP_C_SRC    := $(HYP_SRC_ROOT)/hypervisor_state.c $(HYP_SRC_ROOT)/hypervisor_su
                 $(HYP_SRC_ROOT)/hypervisor_memory.c $(HYP_SRC_ROOT)/hypervisor_abort.c $(HYP_SRC_ROOT)/hypervisor_mmio.c \
                 $(HYP_SRC_ROOT)/hypervisor_mailbox.c
 
+CRYPTO_ROOT := crypto
+include $(CRYPTO_ROOT)/crypto.mk
+
 TEST_BUILD_DIRS := $(patsubst $(SRC_ROOT)/c/%,$(TEST_BUILD_ROOT)/c/%,$(sort $(patsubst %/,%,$(dir $(CPP_SRC))) $(patsubst %/,%,$(dir $(C_SRC))) ))
 TEST_BUILD_DIRS += $(patsubst $(CPP_TEST_SRC_ROOT)%,$(TEST_BUILD_ROOT)%, $(CPP_TEST_SRC_DIRS))
-TEST_BUILD_DIRS += $(TEST_BUILD_ROOT)/hypervisor
+TEST_BUILD_DIRS += $(TEST_BUILD_ROOT)/hypervisor $(TEST_BUILD_ROOT)/crypto
 
 OBJ := $(patsubst $(SRC_ROOT)/c/%.c,$(TEST_BUILD_ROOT)/c/%.o,$(C_SRC)) $(patsubst $(SRC_ROOT)/c/%.cpp,$(TEST_BUILD_ROOT)/c/%.o,$(CPP_SRC))
 OBJ += $(patsubst $(HYP_SRC_ROOT)/%.c,$(TEST_BUILD_ROOT)/hypervisor/%.o,$(HYP_C_SRC))
+OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(TEST_BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
 TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_TEST_SRC))
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
-LDFLAGS += -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
-LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -Iuserland/library -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I$(CRYPTO_ROOT)/include -I$(SIGNING_FIXTURE_DIR) -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
+LDFLAGS += -L../deps/minimalcrypto/lib/$(NATIVE_BUILD_DIR) -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
+LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 
-CDEFINES += -D__NO_LOGGING__
+CDEFINES += -D__NO_LOGGING__ -DWITH_TESTS
 
 #
 #	Test target follows
@@ -67,10 +76,11 @@ test-local: clean checkdirs $(TEST_EXE)
 
 test: test-local
 
-#  The network stack's library is built here, as the kernel build does for its archive: the tests link its native one,
-#      built with the kernel's limits.
+#  These two libraries are built here, as the kernel build does for its archives: the tests link the native ones, the
+#      network stack's built with the kernel's limits.
 
 MINIMALTCPIP_NATIVE_LIB := ../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR)/libminimaltcpip.a
+MINIMALCRYPTO_NATIVE_LIB := ../deps/minimalcrypto/lib/$(NATIVE_BUILD_DIR)/libminimalcrypto.a
 
 .PHONY: FORCE
 FORCE:
@@ -78,14 +88,17 @@ FORCE:
 $(MINIMALTCPIP_NATIVE_LIB): FORCE
 	$(MAKE) -C ../deps/minimaltcpip native CONFIG_DIR=$(abspath kernel/config)
 
-$(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB)
+$(MINIMALCRYPTO_NATIVE_LIB): FORCE
+	$(MAKE) -C ../deps/minimalcrypto native
+
+$(TEST_EXE) : $(TEST_OBJ) $(OBJ) $(MINIMALTCPIP_NATIVE_LIB) $(MINIMALCRYPTO_NATIVE_LIB)
 	$(LD) $(OBJ) $(TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -o $(TEST_EXE)
 	./$(TEST_EXE)
 
 
 define make-c-goal
 $1: $2
-	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(TEST_C_FLAGS) $(TEST_OPTIMIZATION_FLAGS) -c $$< -o $$@
+	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(TEST_C_FLAGS) $(TEST_OPTIMIZATION_FLAGS) $(CDEFINES) -c $$< -o $$@
 endef
 
 define make-cpp-goal
@@ -96,9 +109,33 @@ endef
 $(foreach file,$(C_SRC), $(eval $(call make-c-goal,$(patsubst $(SRC_ROOT)/c/%.c,$(TEST_BUILD_ROOT)/c/%.o,$(file)),$(file))))
 $(foreach file,$(CPP_SRC), $(eval $(call make-cpp-goal,$(patsubst $(SRC_ROOT)/c/%.cpp,$(TEST_BUILD_ROOT)/c/%.o,$(file)),$(file))))
 $(foreach file,$(HYP_C_SRC), $(eval $(call make-c-goal,$(patsubst $(HYP_SRC_ROOT)/%.c,$(TEST_BUILD_ROOT)/hypervisor/%.o,$(file)),$(file))))
+$(foreach file,$(CRYPTO_SRC), $(eval $(call make-cpp-goal,$(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(TEST_BUILD_ROOT)/crypto/%.o,$(file)),$(file))))
 
 $(foreach file,$(CPP_TEST_SRC), $(eval $(call make-cpp-goal,$(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(file)),$(file))))
 
+
+#  The tests check an image the signing tool signs here, and the hypervisor's own check trusts the test key.
+
+$(SIGNING_FIXTURE_DIR)/signed_image_fixture.h: test/tools/make_signed_image_fixture.py $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
+	@mkdir -p $(@D)
+	python3 $< $(SIGNING_TOOL) $(TEST_SIGNING_KEY) $@
+
+$(SIGNING_FIXTURE_DIR)/signing_keys.h: $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
+	@mkdir -p $(@D)
+	python3 $(SIGNING_TOOL) keys --test-key $(TEST_SIGNING_KEY) 1:$(TEST_SIGNING_KEY) > $@
+
+#  The sd-card driver's own record, as the kernel's build makes it, ahead of 100 bytes in place of an image.
+
+$(SIGNING_FIXTURE_DIR)/program_file_fixture.h: test/tools/make_program_file_fixture.py userland/drivers/records/sd_card.c $(wildcard include/uapi/*.h) \
+                                              $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
+	@mkdir -p $(@D)
+	$(CC) -std=c17 -Iinclude/uapi -c userland/drivers/records/sd_card.c -o $(@D)/sd_card_record.o
+	objcopy -O binary -j .program_record $(@D)/sd_card_record.o $(@D)/sd_card_record.bin
+	python3 $< $(SIGNING_TOOL) $(TEST_SIGNING_KEY) $(@D)/sd_card_record.bin $@
+
+$(foreach root,$(TEST_BUILD_ROOT) $(COVERAGE_BUILD_ROOT),$(root)/program_file_test.o): $(SIGNING_FIXTURE_DIR)/program_file_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
+
+$(foreach root,$(TEST_BUILD_ROOT) $(COVERAGE_BUILD_ROOT),$(addprefix $(root)/,signed_image_test.o hypervisor_image_test.o hypervisor/hypervisor_image.o)): $(SIGNING_FIXTURE_DIR)/signed_image_fixture.h $(SIGNING_FIXTURE_DIR)/signing_keys.h
 
 #
 #	Test coverage target follows
@@ -107,15 +144,15 @@ $(foreach file,$(CPP_TEST_SRC), $(eval $(call make-cpp-goal,$(patsubst $(CPP_TES
 #		coverage complier switches included.
 #
 
-COVERAGE_BUILD_ROOT := test/coverage
 COVERAGE_OBJ_DIR := test/coverage
 
 COVERAGE_BUILD_DIRS := $(patsubst $(SRC_ROOT)/c/%,$(COVERAGE_BUILD_ROOT)/c/%,$(sort $(patsubst %/,%,$(dir $(CPP_SRC))) $(patsubst %/,%,$(dir $(C_SRC))) ))
 COVERAGE_BUILD_DIRS += $(patsubst $(CPP_TEST_SRC_ROOT)%,$(COVERAGE_BUILD_ROOT)%, $(CPP_TEST_SRC_DIRS))
-COVERAGE_BUILD_DIRS += $(COVERAGE_BUILD_ROOT)/hypervisor
+COVERAGE_BUILD_DIRS += $(COVERAGE_BUILD_ROOT)/hypervisor $(COVERAGE_BUILD_ROOT)/crypto
 
 COVERAGE_OBJ := $(patsubst $(SRC_ROOT)/c/%.c,$(COVERAGE_BUILD_ROOT)/c/%.o,$(C_SRC)) $(patsubst $(SRC_ROOT)/c/%.cpp,$(COVERAGE_BUILD_ROOT)/c/%.o,$(CPP_SRC))
 COVERAGE_OBJ += $(patsubst $(HYP_SRC_ROOT)/%.c,$(COVERAGE_BUILD_ROOT)/hypervisor/%.o,$(HYP_C_SRC))
+COVERAGE_OBJ += $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(COVERAGE_BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
 COVERAGE_TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(COVERAGE_BUILD_ROOT)/%.o,$(CPP_TEST_SRC))
 
 COVERAGE_EXE := $(COVERAGE_OBJ_DIR)/coverage.exe
@@ -127,14 +164,14 @@ test-coverage : clean checkdirs $(COVERAGE_EXE)
 	lcov --branch-coverage --remove $(COVERAGE_OBJ_DIR)/test_coverage.info '/usr/include/*' '$(CPPUTEST_PATH)/*' --ignore-errors unused --output-file $(COVERAGE_OBJ_DIR)/test_coverage_filtered.info
 	genhtml $(COVERAGE_OBJ_DIR)/test_coverage_filtered.info --output-directory $(COVERAGE_OBJ_DIR)/coverage_report
 
-$(COVERAGE_EXE) : $(COVERAGE_TEST_OBJ) $(COVERAGE_OBJ) $(MINIMALTCPIP_NATIVE_LIB)
+$(COVERAGE_EXE) : $(COVERAGE_TEST_OBJ) $(COVERAGE_OBJ) $(MINIMALTCPIP_NATIVE_LIB) $(MINIMALCRYPTO_NATIVE_LIB)
 	$(LD) $(COVERAGE_OBJ) $(COVERAGE_TEST_OBJ) $(LDFLAGS) $(LDLIBS) $(TEST_LIB) -lgcov -o $(COVERAGE_EXE)
 	./$(COVERAGE_EXE)
 
 
 define make-coverage-c-goal
 $1: $2
-	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(COVERAGE_OPTIMIZATION_FLAGS) $(COVERAGE_C_FLAGS) -c $$< -o $$@
+	$(CC) $(INCLUDE_DIRS) $(C_FLAGS) $(COVERAGE_OPTIMIZATION_FLAGS) $(CDEFINES) $(COVERAGE_C_FLAGS) -c $$< -o $$@
 endef
 
 define make-coverage-cpp-goal
@@ -145,6 +182,7 @@ endef
 $(foreach file,$(C_SRC), $(eval $(call make-coverage-c-goal,$(patsubst $(SRC_ROOT)/c/%.c,$(COVERAGE_BUILD_ROOT)/c/%.o,$(file)),$(file))))
 $(foreach file,$(CPP_SRC), $(eval $(call make-coverage-cpp-goal,$(patsubst $(SRC_ROOT)/c/%.cpp,$(COVERAGE_BUILD_ROOT)/c/%.o,$(file)),$(file))))
 $(foreach file,$(HYP_C_SRC), $(eval $(call make-coverage-c-goal,$(patsubst $(HYP_SRC_ROOT)/%.c,$(COVERAGE_BUILD_ROOT)/hypervisor/%.o,$(file)),$(file))))
+$(foreach file,$(CRYPTO_SRC), $(eval $(call make-coverage-cpp-goal,$(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(COVERAGE_BUILD_ROOT)/crypto/%.o,$(file)),$(file))))
 
 $(foreach file,$(CPP_TEST_SRC), $(eval $(call make-coverage-cpp-goal,$(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(COVERAGE_BUILD_ROOT)/%.o,$(file)),$(file))))
 

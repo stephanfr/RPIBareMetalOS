@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "uapi/usb.h"
 #include "uapi/user_devices.h"
 
 namespace
@@ -18,12 +19,14 @@ namespace
         UserDeviceDescriptor descriptor;
     };
 
-    //  Every page here must also be on the board's stage-2 allow-list (hypervisor_memory.c).
+    //  Every page of registers here must also be on the board's stage-2 allow-list (hypervisor_memory.c).
 
     constexpr BoardDevice DEVICES[] = {
+#ifdef WITH_TESTS
         {RPIBoardType::RPI3, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0x3F003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
         {RPIBoardType::RPI4, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0xFE003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
         {RPIBoardType::RPI5, {UserDeviceId::TEST_TIMER, DEVICE_NAME_TEST_TIMER, 0x107C003000, PAGE_4K, Interrupts::SYSTEM_TIMER_3}},
+#endif
 
         {RPIBoardType::RPI3, {UserDeviceId::HW_RNG, DEVICE_NAME_BCM2835_RNG, 0x3F104000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
         {RPIBoardType::RPI4, {UserDeviceId::HW_RNG, DEVICE_NAME_IPROC_RNG200, 0xFE104000, PAGE_4K, Interrupts::NO_SUCH_INTERRUPT}},
@@ -48,7 +51,14 @@ namespace
 
         //  The Pi 3's DWC2 USB host controller.  The Pi 4 and Pi 5 have none: their USB hosts are out of scope.
 
-        {RPIBoardType::RPI3, {UserDeviceId::USB, DEVICE_NAME_USB, 0x3F980000, PAGE_4K, Interrupts::USB}},
+        {RPIBoardType::RPI3, {UserDeviceId::USB, DEVICE_NAME_USB, 0x3F980000, PAGE_4K, Interrupts::USB, USB_DMA_SIZE}},
+
+        //  The firmware says at boot where it is: InitializeUserDevices() fills that in.  EL2 leaves it mapped, not by its allow-list
+        //      but as the one part of the VideoCore's memory that the kernel named to it.
+
+        {RPIBoardType::RPI3, {UserDeviceId::FRAMEBUFFER, DEVICE_NAME_FRAMEBUFFER, 0, 0, Interrupts::NO_SUCH_INTERRUPT}},
+        {RPIBoardType::RPI4, {UserDeviceId::FRAMEBUFFER, DEVICE_NAME_FRAMEBUFFER, 0, 0, Interrupts::NO_SUCH_INTERRUPT}},
+        {RPIBoardType::RPI5, {UserDeviceId::FRAMEBUFFER, DEVICE_NAME_FRAMEBUFFER, 0, 0, Interrupts::NO_SUCH_INTERRUPT}},
     };
 }
 
@@ -78,4 +88,17 @@ bool FindUserDevice(RPIBoardType board, UserDeviceId id, UserDeviceDescriptor &d
     }
 
     return false;
+}
+
+minstd::optional<UserDeviceId> FindUserDeviceId(minstd::string_view name)
+{
+    for (const BoardDevice &device : DEVICES)
+    {
+        if (minstd::string_view(device.descriptor.name) == name)
+        {
+            return device.descriptor.id;
+        }
+    }
+
+    return minstd::nullopt;
 }

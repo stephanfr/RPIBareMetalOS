@@ -4,9 +4,21 @@
 
 include ../Makefile.aarch64.mk
 
+#  RELEASE=1 leaves out the tests that run on a board, with the programs, channels and rights that only they need: code within
+#      WITH_TESTS.  It has a build directory of its own, build/release.
+#
+#  image/debug and image/release each hold what goes on a card, all of it and nothing else.  The build empties the directory first, and
+#      fills the emulator's card (sd.img, in the build directory) from it.
+
+ifeq ($(RELEASE),1)
+RELEASE_DIR := /release
+else
+TEST_DEFINES := -DWITH_TESTS
+endif
+
 SRC_ROOT := kernel/src
-BUILD_ROOT := build
-IMAGE_DIR   := image
+BUILD_ROOT := build$(RELEASE_DIR)
+IMAGE_DIR   := image$(if $(RELEASE_DIR),$(RELEASE_DIR),/debug)
 
 QEMU                   ?= qemu-system-aarch64
 QEMU_REGRESSION_SCRIPT := test/tools/qemu_regression_test.py
@@ -41,6 +53,7 @@ SERIAL_BAUD                    ?= 57600
 
 BUILD_DIRS := $(IMAGE_DIR) $(BUILD_ROOT) $(BUILD_ROOT)/user\
 $(BUILD_ROOT)/asm \
+$(BUILD_ROOT)/crypto \
 $(BUILD_ROOT)/c \
 $(BUILD_ROOT)/c/utility \
 $(BUILD_ROOT)/c/platform \
@@ -107,22 +120,42 @@ CPP_SRC_DIRS := $(addprefix $(SRC_ROOT)/,$(CPP_DIRS))
 
 ELF := $(BUILD_ROOT)/kernel8.elf
 IMG := $(IMAGE_DIR)/kernel8.img
-SYM := $(IMAGE_DIR)/kernel8.sym
+SYM := $(BUILD_ROOT)/kernel8.sym
 
 ASM_SRC := $(foreach sdir,$(ASM_SRC_DIRS),$(wildcard $(sdir)/*.S))
 C_SRC   := $(foreach sdir,$(C_SRC_DIRS),$(wildcard $(sdir)/*.c))
 CPP_SRC := $(foreach sdir,$(CPP_SRC_DIRS),$(wildcard $(sdir)/*.cpp))
+
+#  The kernel's part of the command line is its tests, and the embedded images are for one of them.
+
+ifeq ($(RELEASE),1)
+ASM_SRC := $(filter-out %/embedded_images.S,$(ASM_SRC))
+CPP_SRC := $(filter-out $(SRC_ROOT)/c/cli/% %/embedded_images.cpp,$(CPP_SRC))
+endif
 
 OBJ := $(patsubst $(SRC_ROOT)/asm/%.S,$(BUILD_ROOT)/asm/%.o,$(ASM_SRC)) $(patsubst $(SRC_ROOT)/c/%.c,$(BUILD_ROOT)/c/%.o,$(C_SRC)) $(patsubst $(SRC_ROOT)/c/%.cpp,$(BUILD_ROOT)/c/%.o,$(CPP_SRC))
 
 #  Auto-generated header dependency files (one .d per .o). -MMD emits them during
 #  compilation; the -include at the bottom of this file pulls them back in so that
 #  editing a header rebuilds every object that includes it (e.g. inline GetCoreID).
+#  Signature checking, built here as EL2 and EL3 need it: general registers only, and calling nothing.
+
+CRYPTO_ROOT := crypto
+include $(CRYPTO_ROOT)/crypto.mk
+
+CRYPTO_OBJ := $(patsubst $(CRYPTO_ROOT)/src/%.cpp,$(BUILD_ROOT)/crypto/%.o,$(CRYPTO_SRC))
+OBJ += $(CRYPTO_OBJ)
+
 DEPS := $(OBJ:.o=.d)
 
-INCLUDE_DIRS := -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude $(INCLUDE_DIRS)
-LDFLAGS += -L../deps/fat32filesystem/lib/aarch64 -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64
-LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimalstdlib
+C_FLAGS += $(TEST_DEFINES)
+CPP_FLAGS += $(TEST_DEFINES)
+
+#  minimalcrypto first: minimaltcpip has a chacha20.h of its own.
+
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include -I$(BUILD_ROOT)/generated $(INCLUDE_DIRS)
+LDFLAGS += -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
+LDLIBS = -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -131,7 +164,7 @@ LDLIBS = -lfat32filesystem -lminimaltcpip -lminimalstdio -lminimalclib -lminimal
 #  and the kernel relinks only when an archive's timestamp actually moves.
 
 DEPS_ROOT := ../deps
-DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip
+DEP_LIB_NAMES := minimalclib minimalstdio minimalstdlib fat32filesystem minimaltcpip minimalcrypto
 DEP_LIBS := $(foreach lib,$(DEP_LIB_NAMES),$(DEPS_ROOT)/$(lib)/lib/aarch64/lib$(lib).a)
 
 LINKER_SCRIPT_TEMPLATE=kernel/link.template.ld
@@ -163,7 +196,7 @@ check_boot_asm:
 	    exit 1; \
 	fi
 
-all: checkdirs check_boot_asm $(IMG)
+all: checkdirs check_boot_asm check_crypto_self_contained $(IMG)
 
 #  Default target: clean build + regression gate.  Fails immediately if the
 #  regression script exits non-zero (Make propagates the exit code).
@@ -175,38 +208,68 @@ all_clean: clean all
 
 #  ---- User space ------------------------------------------------------------
 #
-#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), and the runtime both link
+#  Everything in userland/ runs at EL0: applications (apps/), drivers (drivers/), services (services/), and the runtime they link
 #      (runtime/).  A user image is a FIXED-ADDRESS flat binary linked at USER_IMAGE_BASE, with a 40-byte
 #      UserImageHeader at offset 0 so the loader can tell text, statistics and data apart (a flat binary has no section
 #      table).  It is built with its own flags and its own linker script and shares NOTHING with the kernel link --
 #      runtime/syscalls.S deliberately duplicates the sc_* stubs rather than linking the kernel's copies.  Its include
 #      paths are include/uapi, the user ABI, and userland/'s own, so a user program cannot include a kernel header.
 
+#  Rewritten only when the keys change, so choosing others signs again.
+
+SIGNING_STAMP := $(BUILD_ROOT)/signing_key
+SIGNING_CHOICES := $(RELEASE) $(SIGNING_KEYS) $(SIGNING_KEY_ID) $(SIGNING_KEY)
+$(shell mkdir -p $(BUILD_ROOT); echo '$(SIGNING_CHOICES)' | cmp -s - $(SIGNING_STAMP) || echo '$(SIGNING_CHOICES)' > $(SIGNING_STAMP))
+
+#  The keys whose drivers and services this kernel runs.
+
+SIGNING_KEYS_HEADER := $(BUILD_ROOT)/generated/signing_keys.h
+
+$(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(SIGNING_STAMP) $(foreach key,$(SIGNING_KEYS),$(lastword $(subst :, ,$(key))))
+	@mkdir -p $(@D)
+	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
+	mv $@.partial $@
+
+$(BUILD_ROOT)/c/task/user_binary_loader.o: $(SIGNING_KEYS_HEADER)
+
 USERLAND_DIR  := userland
 RUNTIME_DIR   := $(USERLAND_DIR)/runtime
 APPS_DIR      := $(USERLAND_DIR)/apps
 DRIVERS_DIR   := $(USERLAND_DIR)/drivers
+SERVICES_DIR  := $(USERLAND_DIR)/services
 USER_BUILD    := $(BUILD_ROOT)/user
 USER_BIN      := $(USER_BUILD)/hello.bin
 USER_ELF      := $(USER_BUILD)/hello.elf
 USER_LD_TEMPLATE := $(RUNTIME_DIR)/user.template.ld
 USER_LD       := $(USER_BUILD)/user.ld
 USER_RUNTIME  := $(RUNTIME_DIR)/crt0.S $(RUNTIME_DIR)/syscalls.S
-USER_SRC      := $(USER_RUNTIME) $(APPS_DIR)/hello.c
+USER_SRC      := $(USER_RUNTIME) $(RUNTIME_DIR)/user_string.c $(APPS_DIR)/hello.c
 
 #  A driver also links the rest of the runtime (the string functions, C++'s support) and the code drivers share.
 
 DRIVER_RUNTIME := $(USER_RUNTIME) $(wildcard $(RUNTIME_DIR)/*.c) $(wildcard $(RUNTIME_DIR)/*.cpp)
 DRIVER_LIB_SRC := $(wildcard $(DRIVERS_DIR)/lib/*.c) $(wildcard $(DRIVERS_DIR)/lib/*.cpp)
 
-#  The EL0 drivers: user images like hello.bin, one per userland/drivers/<name>/, linked into the kernel rather than
-#      put on the SD card.
+#  The EL0 drivers and services: user images like hello.bin, one per userland/drivers/<name>/ or userland/services/<name>/.  Those
+#      needed to reach the SD card's files, the screen's driver and the command line are in the boot bundle.  All go in /drivers and /services on its boot
+#      partition, where `driver swap` and `service swap` find the bundle's too.
 
-USER_DRIVERS := hw_rng console sd_card test_nic wifi usb
-DRIVER_BINS  := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver)_driver.bin)
+BUNDLE_DRIVERS := console video sd_card
+CARD_DRIVERS := hw_rng wifi usb
+
+ifneq ($(RELEASE),1)
+CARD_DRIVERS += test_nic test_echo test_echo_altered test_echo_failing
+endif
+
+USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
+
+BUNDLE_SERVICES := filesystem cli
+CARD_SERVICES := network
+USER_SERVICES := $(BUNDLE_SERVICES) $(CARD_SERVICES)
+
 USER_FLAGS    := -ffreestanding -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
                  -mcpu=cortex-a53 -mstrict-align -mno-outline-atomics -O1 -Wall -Iinclude/uapi -I$(RUNTIME_DIR) \
-                 -fno-tree-loop-distribute-patterns
+                 -fno-tree-loop-distribute-patterns $(TEST_DEFINES)
 
 USER_C_FLAGS  := -std=c17
 
@@ -271,46 +334,123 @@ $(USER_BUILD)/%_driver.bin: $(DRIVER_RUNTIME) $(DRIVER_LIB_SRC) $$(wildcard $(DR
 	$(CC) $(USER_FLAGS) $(USER_C_FLAGS) $(DRIVER_INCLUDES) -T $(USER_LD) -o $(USER_BUILD)/$*_driver.elf $(filter %.S %.c,$^) $(USER_BUILD)/$*_objects/*.o
 	$(OBJCOPY) -O binary $(USER_BUILD)/$*_driver.elf $@
 
-user: checkdirs $(USER_BIN) $(DRIVER_BINS)
+#  A service is userland/services/<name>/*.cpp, and links the OS's libraries, so it has objects of its own.  Only a service sees kernel
+#      headers, for the interfaces a library shares with the kernel; EL0 can use no kernel state through them.
+#
+#      $(eval $(call SERVICE,name,the sources it takes from elsewhere,flags,libraries in link order))
 
-#  The user images linked into the kernel (kernel/src/asm/embedded_images.S).  .incbin
-#      isn't in the assembler's dependency output, so the object names them here.
+ifeq ($(RELEASE),1)
+SERVICE_TESTS := $(wildcard $(SERVICES_DIR)/*/test_*.cpp)
+endif
 
-EMBEDDED_IMAGES := $(USER_BIN) $(DRIVER_BINS)
+define SERVICE
+$(1)_SRC := $$(filter-out $$(SERVICE_TESTS),$$(wildcard $$(SERVICES_DIR)/$(1)/*.cpp)) $$(USERLAND_DIR)/library/library_support.cpp $$(RUNTIME_DIR)/cxx_runtime.cpp $(2)
+$(1)_OBJ := $$(addprefix $$(USER_BUILD)/$(1)_objects/,$$(notdir $$($(1)_SRC:.cpp=.o)))
 
-$(BUILD_ROOT)/asm/embedded_images.o: $(EMBEDDED_IMAGES)
+vpath %.cpp $$(sort $$(dir $$($(1)_SRC)))
+
+$$($(1)_OBJ): $$(USER_BUILD)/$(1)_objects/%.o: %.cpp
+	@mkdir -p $$(@D)
+	$$(CC) $$(USER_FLAGS) $$(USER_CXX_FLAGS) $(3) -I$$(SERVICES_DIR)/$(1) -I$$(USERLAND_DIR)/library $$(INCLUDE_DIRS) -MMD -MP -c $$< -o $$@
+
+$$(USER_BUILD)/$(1)_service.bin: $$($(1)_OBJ) $$(USER_RUNTIME) $$(USER_LD) $$(DEP_LIBS)
+	$$(CC) $$(USER_FLAGS) -T $$(USER_LD) -o $$(USER_BUILD)/$(1)_service.elf $$(USER_RUNTIME) $$($(1)_OBJ) \
+		$$(foreach lib,$(4),$$(DEPS_ROOT)/$$(lib)/lib/aarch64/lib$$(lib).a)
+	$$(OBJCOPY) -O binary $$(USER_BUILD)/$(1)_service.elf $$@
+
+-include $$($(1)_OBJ:.o=.d)
+endef
+
+#  fat32filesystem without its locks, which a program of one thread doesn't need, and the kernel's plain code that it calls.
+
+$(eval $(call SERVICE,filesystem,\
+	$(wildcard ../deps/fat32filesystem/src/*.cpp) $(addprefix kernel/src/c/services/,os_entity_registry.cpp uuid.cpp murmur_hash.cpp) kernel/src/c/devices/block_io.cpp,\
+	-DFILESYSTEM_LOCKING=0,minimalstdio minimalstdlib minimalclib))
+
+$(eval $(call SERVICE,network,,,minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
+
+$(eval $(call SERVICE,cli,\
+	$(addprefix kernel/src/c/,cli/command_parser.cpp platform/device_tree.cpp net/network_calls.cpp devices/usb_calls.cpp devices/wifi_scan.cpp devices/wifi_join.cpp),,\
+	minimaltcpip minimalcrypto minimalstdio minimalstdlib minimalclib))
+
+#  test-echo is hello.bin, run as a driver.
+
+$(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
+	/bin/cp $< $@
+
+#  The file of a driver or service is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
+#      version that is signed, at offset 0x84 of the file.
+
+DRIVER_FILES := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
+SERVICE_FILES := $(foreach service,$(USER_SERVICES),$(USER_BUILD)/$(service).svc)
+
+#  From the image and the record, the first two prerequisites
+
+define MAKE_PROGRAM_FILE
+	$(CC) -ffreestanding $(USER_C_FLAGS) $(TEST_DEFINES) -Wall -Iinclude/uapi -c $(word 2,$^) -o $(USER_BUILD)/$*_record.o
+	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
+	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $@.unsigned
+	$(SIGN_IMAGE) --type program --image-version-at 0x84 --header-offset 0 $@.unsigned $@
+endef
+
+$(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+	$(MAKE_PROGRAM_FILE)
+
+$(USER_BUILD)/%.svc: $(USER_BUILD)/%_service.bin $(SERVICES_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+	$(MAKE_PROGRAM_FILE)
+
+#  What `test drivers` shows is refused: a genuine file with a byte of its image changed.
+
+$(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
+	/bin/cp $< $@
+	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
+	! cmp -s $< $@
+
+user: checkdirs $(DRIVER_FILES) $(SERVICE_FILES)
+
+BUNDLE_PROGRAM_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv) $(foreach service,$(BUNDLE_SERVICES),$(USER_BUILD)/$(service).svc)
+HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
+
+#  .incbin isn't in the assembler's dependency output, so the object names its images here.
+
+$(BUILD_ROOT)/asm/embedded_images.o: $(HYPERVISOR_TEST_IMAGES)
 
 SUPERVISOR_ROOT    := supervisor
-SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image/supervisor.elf
-SUPERVISOR_BIN     := $(SUPERVISOR_ROOT)/image/supervisor.bin
+SUPERVISOR_ELF     := $(SUPERVISOR_ROOT)/image$(RELEASE_DIR)/supervisor.elf
+SUPERVISOR_BIN     := $(SUPERVISOR_ROOT)/image$(RELEASE_DIR)/supervisor.bin
+
+#  Built once here, so that these builds only find it up to date.
+
+supervisor hypervisor hypervisor-update-test hypervisor-audit-test: | $(DEPS_ROOT)/minimalcrypto/lib/aarch64/libminimalcrypto.a
 
 .PHONY: supervisor
 supervisor:
 	$(MAKE) -C $(SUPERVISOR_ROOT)
 
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
-#      an incremental build leaves the copies in image/ stale.
+#      an incremental build leaves the copies of them stale.
 
 $(SUPERVISOR_ELF) $(SUPERVISOR_BIN): supervisor
 	@:
 
-#  The EL2 hypervisor is its own build and its own file on the boot partition, so it can be updated without a
+#  The EL2 hypervisor is its own build, and boots from the boot bundle, so it can be updated without a
 #      kernel rebuild: 'make hypervisor' rebuilds only it.  The kernel refuses to boot without a compatible one.
 
 HYPERVISOR_ROOT := hypervisor
-HYPERVISOR_ELF  := $(HYPERVISOR_ROOT)/image/hypervisor.elf
-HYPERVISOR_BIN  := $(HYPERVISOR_ROOT)/image/hypervisor.bin
+HYPERVISOR_ELF  := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor.elf
+HYPERVISOR_BIN  := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor.bin
+HYPERVISOR_UNSIGNED_BIN := $(HYPERVISOR_ROOT)/image$(RELEASE_DIR)/hypervisor_unsigned.bin
 
 .PHONY: hypervisor
 hypervisor:
 	$(MAKE) -C $(HYPERVISOR_ROOT)
-	@mkdir -p $(IMAGE_DIR)
-	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(IMAGE_DIR)/.
+	@mkdir -p $(BUILD_ROOT)
+	/bin/cp $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(BUILD_ROOT)/.
 
 #  An empty recipe, so make re-reads the files' timestamps after the sub-make: without one it keeps the old ones and
 #      an incremental build leaves kernel8.img and sd.img stale.
 
-$(HYPERVISOR_ELF) $(HYPERVISOR_BIN): hypervisor
+$(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UNSIGNED_BIN) $(HYPERVISOR_TEST_IMAGES): hypervisor
 	@:
 
 #  A second build reporting v0.2, put on the SD image next to hypervisor.bin for the live-update regression test
@@ -325,30 +465,103 @@ hypervisor-update-test:
 $(HYPERVISOR_UPDATE_TEST_BIN): hypervisor-update-test
 	@:
 
-$(IMG): $(ELF) $(USER_BIN) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) \
-        $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
-	$(OBJCOPY) -O binary $(ELF) $(IMG)
+#  The regression's audit pass boots this one: the default build refuses stage2=audit.
+
+HYPERVISOR_AUDIT_TEST_BIN := $(HYPERVISOR_ROOT)/image/audit/hypervisor.bin
+
+.PHONY: hypervisor-audit-test
+hypervisor-audit-test:
+	$(MAKE) -C $(HYPERVISOR_ROOT) BUILD_ROOT=build/audit IMAGE_DIR=image/audit HYP_ALLOW_STAGE2_AUDIT=1
+
+$(HYPERVISOR_AUDIT_TEST_BIN): hypervisor-audit-test
+	@:
+
+#  The boot bundle (include/boot_bundle_config.h): the hypervisor, the drivers and the services, each padded to a page, and a page of
+#      zeros, so that what was in memory before is never taken for another.
+
+BOOT_BUNDLE := $(BUILD_ROOT)/boot_bundle.bin
+BOOT_BUNDLE_AUDIT_TEST := $(BUILD_ROOT)/boot_bundle_audit.bin
+BOOT_BUNDLE_SIZE := $(shell sed -n 's/^#define BOOT_BUNDLE_SIZE \(0x[0-9A-Fa-f]*\).*/\1/p' include/boot_bundle_config.h)
+
+define MAKE_BOOT_BUNDLE
+	@rm -f $@ $@.partial
+	for image in $(filter %.bin %.drv %.svc,$^); do cat $$image >> $@.partial && truncate -s %4096 $@.partial || exit 1; done
+	truncate -s +4096 $@.partial
+	@test $$(stat -c %s $@.partial) -le $$(($(BOOT_BUNDLE_SIZE))) || { echo "ERROR: the boot bundle is longer than BOOT_BUNDLE_SIZE"; exit 1; }
+	mv $@.partial $@
+endef
+
+$(BOOT_BUNDLE): $(HYPERVISOR_BIN) $(BUNDLE_PROGRAM_FILES)
+	$(MAKE_BOOT_BUNDLE)
+
+$(BOOT_BUNDLE_AUDIT_TEST): $(HYPERVISOR_AUDIT_TEST_BIN) $(BUNDLE_PROGRAM_FILES)
+	$(MAKE_BOOT_BUNDLE)
+
+#  The supervisor starts only a signed kernel.  Its header is include/kernel_image_config.h's.
+
+UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
+
+SD_IMAGE := $(BUILD_ROOT)/sd.img
+SD_BOOT_PARTITION := $(SD_IMAGE)@@$(SD_BOOT_PARTITION_OFFSET)
+
+#  What the tests load from the card: hello.bin, and hypervisors to update to.  The unsigned one is for QEMU's suite alone.
+
+ifneq ($(RELEASE),1)
+TEST_FILES := $(USER_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN)
+
+define COPY_TEST_FILES
+	/bin/cp $(USER_BIN) $(IMAGE_DIR)/hello.bin
+	/bin/cp $(HYPERVISOR_BIN) $(IMAGE_DIR)/hypervisor.bin
+	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) $(IMAGE_DIR)/hypervisor_v0_2.bin
+endef
+endif
+
+CARD_RESOURCES := $(filter-out %/README.MD,$(wildcard redistrib/*.*)) resources/config.txt resources/cmdline.txt
+
+#  A failed step takes kernel8.img away, so that the next build fills the directory again.
+
+.DELETE_ON_ERROR:
+
+$(IMG): $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+
+$(IMG): $(ELF) $(DRIVER_FILES) $(SERVICE_FILES) $(BOOT_BUNDLE) $(SUPERVISOR_ELF) $(SUPERVISOR_BIN) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(TEST_FILES) \
+        $(CARD_RESOURCES) $(wildcard $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.*)
+	$(OBJCOPY) -O binary $(ELF) $(UNSIGNED_IMG)
+	$(SIGN_IMAGE) --type kernel --image-version-at 0x08 --header-offset 0x40 $(UNSIGNED_IMG) $(BUILD_ROOT)/kernel8.img
 	$(OBJCOPY) --only-keep-debug $(ELF) $(SYM)
-	/bin/cp redistrib/*.* image/.
-	/bin/cp $(SUPERVISOR_ELF) image/.
-	/bin/cp $(SUPERVISOR_BIN) image/.
-	/bin/cp $(HYPERVISOR_ELF) image/.
-	/bin/cp $(HYPERVISOR_BIN) image/.
-	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) image/hypervisor_v0_2.bin
-	/bin/cp resources/*.txt image/.
-	/bin/cp $(USER_BIN) image/hello.bin
-	/bin/cp resources/sd.img image/.
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(USER_BIN) ::/hello.bin
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_BIN) ::/hypervisor.bin
-	mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(HYPERVISOR_UPDATE_TEST_BIN) ::/hypervisor_v0_2.bin
+	/bin/cp $(SUPERVISOR_ELF) $(HYPERVISOR_ELF) $(HYPERVISOR_BIN) $(BUILD_ROOT)/.
+	rm -rf $(IMAGE_DIR)
+	mkdir -p $(IMAGE_DIR)/drivers $(IMAGE_DIR)/services
+	/bin/cp $(CARD_RESOURCES) $(SUPERVISOR_BIN) $(BOOT_BUNDLE) $(BUILD_ROOT)/kernel8.img $(IMAGE_DIR)/.
+	/bin/cp $(DRIVER_FILES) $(IMAGE_DIR)/drivers/.
+	/bin/cp $(SERVICE_FILES) $(IMAGE_DIR)/services/.
 	if [ -f $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.bin ]; then \
-		mkdir -p image/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* image/firmware/. && \
-		mmd -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) ::/firmware && \
-		mcopy -o -i image/sd.img@@$(SD_BOOT_PARTITION_OFFSET) $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* ::/firmware/; \
+		mkdir $(IMAGE_DIR)/firmware && /bin/cp $(WIFI_FIRMWARE_DIR)/brcmfmac43455-sdio.* $(IMAGE_DIR)/firmware/.; \
 	fi
+	$(COPY_TEST_FILES)
+	/bin/cp resources/sd.img $(SD_IMAGE)
+	mcopy -o -s -i $(SD_BOOT_PARTITION) $(IMAGE_DIR)/* ::/
+	mcopy -o -i $(SD_BOOT_PARTITION) $(HYPERVISOR_BIN) $(filter %/hypervisor_unsigned.bin,$(TEST_FILES)) ::/
+
+$(BUILD_ROOT)/crypto/%.o: $(CRYPTO_ROOT)/src/%.cpp $(CRYPTO_ROOT)/crypto.mk | checkdirs
+	$(CC) $(CRYPTO_INCLUDES) $(INCLUDE_DIRS) $(CPP_FLAGS) $(CRYPTO_FLAGS) -mgeneral-regs-only -fstack-usage -MMD -MP -g3 -c $< -o $@
+
+#  EL2 and EL3 have no libc to call, and no .bss.
+
+.PHONY: check_crypto_self_contained
+check_crypto_self_contained: $(CRYPTO_OBJ) $(DEPS_ROOT)/minimalcrypto/lib/aarch64/libminimalcrypto.a
+	@$(LD) -r $(CRYPTO_OBJ) $(MINIMALCRYPTO_LIB) -o $(BUILD_ROOT)/crypto/all.elf
+	@if $(OBJCOPY:objcopy=nm) $(BUILD_ROOT)/crypto/all.elf | grep -E ' [UbBdDC] '; then \
+	    echo "ERROR: the signature check calls a library or has writable data (above)"; exit 1; \
+	fi
+
+#  The TCP/IP stack belongs in the network service: the kernel has minimaltcpip's addresses, names and text only.
 
 $(ELF): $(OBJ) $(LINKER_SCRIPT) $(DEP_LIBS)
 	$(LD) $(LDFLAGS) $(OBJ) $(LDLIBS) -g -T $(LINKER_SCRIPT) -o $(ELF)
+	@if $(OBJCOPY:objcopy=nm) -C $(ELF) | grep -E ' T minimaltcpip::(network_stack::run_once|frame_|dhcp|tcp_connection_block::)'; then \
+	    echo "ERROR: the TCP/IP stack is linked into the kernel (above)"; rm -f $(ELF); exit 1; \
+	fi
 
 #  $(@D) is <lib>/lib/aarch64, so the library's own Makefile is two levels up.  abspath removes the '..'s without
 #      looking at the disk: lib/aarch64 doesn't exist until the library is first built.
@@ -370,7 +583,7 @@ deps: $(DEP_LIBS)
 deps_clean:
 	@for lib in $(DEP_LIB_NAMES); do $(MAKE) -C $(DEPS_ROOT)/$$lib clean || exit 1; done
 
-$(LINKER_SCRIPT): 
+$(LINKER_SCRIPT): $(LINKER_SCRIPT_TEMPLATE) include/boot_bundle_config.h kernel/include/os_config.h kernel/include/os_memory_config.h
 	$(CPREPROCESSOR) -Ikernel/include -Iinclude $(LINKER_SCRIPT_TEMPLATE) -o $(LINKER_SCRIPT)
 
 define make-asm-goal
@@ -403,8 +616,7 @@ $(BUILD_DIRS):
 	@mkdir -p $@
 
 clean:
-	@rm -rf $(BUILD_ROOT)
-	@rm -f image/*.*
+	@rm -rf $(BUILD_ROOT) $(IMAGE_DIR)
 	@$(MAKE) -C $(HYPERVISOR_ROOT) clean
 	@$(MAKE) -C $(SUPERVISOR_ROOT) clean
 	@rm -rf doc/html
@@ -430,24 +642,35 @@ echo:
 #  its 1GB, leaving one unbroken span, while RPi4's straddle the low-middle
 #  and the top, splitting usable RAM. Only the RPi4 layout exercises the
 #  fragmentation path.
+#
+#  A release has a short suite of its own: that it boots, its commands work and the tests are gone.
 
-qemu-regression-rpi3: all
+ifeq ($(RELEASE),1)
+QEMU_REGRESSION_ARGS := --release
+else
+QEMU_REGRESSION_ARGS := --bundle-audit $(BOOT_BUNDLE_AUDIT_TEST)
+QEMU_REGRESSION_FILES := $(BOOT_BUNDLE_AUDIT_TEST)
+endif
+
+qemu-regression-rpi3: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
+		$(QEMU_REGRESSION_ARGS) \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI3_MACHINE) \
 		--dtb $(QEMU_RPI3_DTB)
 
-qemu-regression-rpi4: all
+qemu-regression-rpi4: all $(QEMU_REGRESSION_FILES)
 	python3 $(QEMU_REGRESSION_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
+		$(QEMU_REGRESSION_ARGS) \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI4_MACHINE) \
 		--memory $(QEMU_RPI4_MEMORY) \
 		--dtb $(QEMU_RPI4_DTB)
@@ -469,10 +692,10 @@ endif
 
 #  Machine-independent flags shared by qemu-rpi3 and qemu-rpi4.
 QEMU_COMMON_FLAGS = \
-	-kernel $(IMAGE_DIR)/supervisor.elf \
+	-kernel $(BUILD_ROOT)/supervisor.elf \
 	-device loader,file=$(IMAGE_DIR)/kernel8.img,addr=0x80000,force-raw=on \
-	-device loader,file=$(IMAGE_DIR)/hypervisor.bin,addr=0x40000,force-raw=on \
-	-drive file=$(IMAGE_DIR)/sd.img,if=sd,format=raw \
+	-device loader,file=$(IMAGE_DIR)/boot_bundle.bin,addr=0x8000000,force-raw=on \
+	-drive file=$(SD_IMAGE),if=sd,format=raw \
 	-serial stdio \
 	-display none \
 	-no-reboot \
@@ -497,15 +720,15 @@ SOAK_COMMON_ARGS = \
 qemu-cli-soak: all
 	python3 $(CLI_SOAK_SCRIPT) \
 		--qemu $(QEMU) \
-		--armstub $(IMAGE_DIR)/supervisor.elf \
+		--armstub $(BUILD_ROOT)/supervisor.elf \
 		--kernel $(IMAGE_DIR)/kernel8.img \
-		--hypervisor $(IMAGE_DIR)/hypervisor.bin \
-		--sdimage $(IMAGE_DIR)/sd.img \
+		--bundle $(IMAGE_DIR)/boot_bundle.bin \
+		--sdimage $(SD_IMAGE) \
 		--machine $(QEMU_RPI3_MACHINE) \
 		$(SOAK_COMMON_ARGS)
 
 #  Soaks a board already booted to the CLI, writing its whole console output to SOAK_LOG.  Does not build or
-#      deploy: copy image/ to the SD card first.  SOAK_EXTRA_ARGS=--wait-for-boot waits for a power-on instead.
+#      deploy: copy image/debug to the SD card first.  SOAK_EXTRA_ARGS=--wait-for-boot waits for a power-on instead.
 
 hw-cli-soak:
 	python3 $(CLI_SOAK_SCRIPT) \

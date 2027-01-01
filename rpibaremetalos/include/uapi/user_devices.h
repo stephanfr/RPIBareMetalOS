@@ -10,6 +10,9 @@
 //      as the process lives, and maps its registers at 'registers': Device-nGnRE, read-write, never executable.  A
 //      device has one owner at a time; opening it again from the owner returns the same handle and mapping.
 //
+//  A device that is a bus master may have memory of its own for DMA, mapped with its registers, non-cacheable, at
+//      registers + DEVICE_DMA_OFFSET.  Its size is in the header of the driver's protocol (usb.h).  It outlives the driver.
+//
 //  sc_InterruptWait(handle, timeout) blocks until the device's interrupt fires.  The kernel masks the line when it
 //      does, so the driver clears the interrupt at the device, then calls sc_InterruptAck(handle) to unmask it.  A
 //      wait may return DEVICE_SUCCESS with nothing pending: the driver checks the device.
@@ -41,6 +44,7 @@
 
 #define DEVICE_NAME_LENGTH          32      /* including the terminating NUL */
 #define DEVICE_WAIT_FOREVER         0       /* sc_InterruptWait's timeout */
+#define DEVICE_DMA_OFFSET           0x80000
 
 #define DEVICE_TRANSFER_MAX_WORDS   128     /* one 512-byte block */
 #define DEVICE_TRANSFER_TO_BUFFER   0
@@ -73,10 +77,16 @@
 
 #define DEVICE_NAME_WIFI_SDIO       "wifi-sdio"
 
-//  The Pi 3's DWC2 USB host controller, first page.  EL2 mediates it and checks every DMA address against the USB
-//      channel's data area.  The Pi 4 and Pi 5 have no entry: their USB hosts are out of scope.
+//  The Pi 3's DWC2 USB host controller, first page.  EL2 mediates it and checks every DMA address against the
+//      device's DMA memory.  The Pi 4 and Pi 5 have no entry: their USB hosts are out of scope.
 
 #define DEVICE_NAME_USB             "usb"
+
+//  The screen's memory, which the firmware set aside at boot for the resolution that the monitor asked for.  It has no registers:
+//      sc_DeviceOpen gives the address of the first pixel, in memory mapped Normal non-cacheable, so any store will do.  Its shape is
+//      in the driver's argument (video.h).  Without a monitor there may be none.
+
+#define DEVICE_NAME_FRAMEBUFFER     "framebuffer"
 
 //  Device registers take single 32-bit loads and stores, or a byte store where a register needs one.  A load or store pair, or one that writes back its base
 //      register, can't be emulated where EL2 traps the page, so these pin the instruction rather than leave it to the

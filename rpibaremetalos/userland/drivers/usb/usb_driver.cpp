@@ -3,9 +3,10 @@
 // license that can be found in the LICENSE file.
 
 //  The USB host driver: the Pi 3's DWC2 controller, serving the usb channel (usb.h).  The kernel power-cycled the
-//      controller and declared the channel's data area as its DMA window before starting this driver.
+//      controller and declared its DMA memory to EL2 before starting this driver.
 
 #include "dwc2_host.h"
+#include "start_information.h"
 #include "system_calls.h"
 #include "usb.h"
 #include "usb_bus.h"
@@ -90,16 +91,19 @@ namespace
         }
     }
 
-    void ServeBlocks(uint32_t channel, uint64_t page, int length, uint32_t operation, UsbMassStorage &storage)
+    void ServeBlocks(uint32_t channel, uint64_t page, int length, uint64_t data_length, uint32_t operation, UsbMassStorage &storage)
     {
         const volatile UsbBlockRequest *request = reinterpret_cast<const volatile UsbBlockRequest *>(page + CHANNEL_REQUEST_OFFSET);
         volatile UsbBlockReply *reply = reinterpret_cast<volatile UsbBlockReply *>(page + CHANNEL_REPLY_OFFSET);
+
+        uint8_t *data = reinterpret_cast<uint8_t *>(page + CHANNEL_DATA_OFFSET);
+        uint64_t data_returned = 0;
 
         UsbStorageReply answer{.result_ = UsbStorageResult::BAD_REQUEST, .block_size_ = 0, .block_count_ = 0, .blocks_ = 0, .sense_ = {}};
 
         if (length >= static_cast<int>(sizeof(UsbBlockRequest)))
         {
-            //  Read once: the kernel's page could change under a second read.
+            //  Read once: the page could change under a second read.
 
             const uint32_t address = request->device_address;
             const uint32_t lba = request->lba;
@@ -111,10 +115,11 @@ namespace
                 answer = storage.Capacity(address);
                 break;
             case USB_OP_READ_BLOCKS:
-                answer = storage.ReadBlocks(address, lba, blocks);
+                answer = storage.ReadBlocks(address, lba, blocks, data);
+                data_returned = (answer.result_ == UsbStorageResult::SUCCESS) ? static_cast<uint64_t>(answer.blocks_) * answer.block_size_ : 0;
                 break;
             case USB_OP_WRITE_BLOCKS:
-                answer = storage.WriteBlocks(address, lba, blocks);
+                answer = storage.WriteBlocks(address, lba, blocks, data, static_cast<uint32_t>(data_length));
                 break;
             default:
                 answer = storage.Sense(address);
@@ -131,10 +136,10 @@ namespace
         reply->sense_qualifier = answer.sense_.ascq_;
         reply->reserved = 0;
 
-        sc_ChannelReply(channel, sizeof(UsbBlockReply), 0);
+        sc_ChannelReply(channel, sizeof(UsbBlockReply), data_returned);
     }
 
-    void Serve(uint32_t channel, uint64_t page, int length, const UsbBus &bus, UsbMassStorage &storage)
+    void Serve(uint32_t channel, uint64_t page, int length, uint64_t data_length, const UsbBus &bus, UsbMassStorage &storage)
     {
         const volatile UsbRequest *request = reinterpret_cast<const volatile UsbRequest *>(page + CHANNEL_REQUEST_OFFSET);
         volatile UsbListReply *reply = reinterpret_cast<volatile UsbListReply *>(page + CHANNEL_REPLY_OFFSET);
@@ -143,7 +148,7 @@ namespace
 
         if ((operation >= USB_OP_CAPACITY) && (operation <= USB_OP_SENSE))
         {
-            ServeBlocks(channel, page, length, operation, storage);
+            ServeBlocks(channel, page, length, data_length, operation, storage);
             return;
         }
 
@@ -191,8 +196,10 @@ namespace
     }
 } // namespace
 
-extern "C" int main(unsigned long arg)
+extern "C" int main(const StartInformation *start)
 {
+    const uint64_t arg = start->argument_;
+
     uint32_t device;
     uint32_t channel;
     uint64_t registers;
@@ -201,7 +208,13 @@ extern "C" int main(unsigned long arg)
 
     if (USB_ARGUMENT_BUS(arg) == 0)
     {
-        sc_Write("usb: no data area bus address\n");
+        sc_Write("usb: no DMA memory\n");
+        return 1;
+    }
+
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
+    {
+        sc_Write("usb: it could not take over\n");
         return 1;
     }
 
@@ -237,8 +250,6 @@ extern "C" int main(unsigned long arg)
         return 1;
     }
 
-    host.AttachDataArea(page + CHANNEL_DATA_OFFSET);
-
     //  The controller's interrupt ends the channel's receive with CHANNEL_EVENT, so one wait covers requests,
     //      interrupts and the port poll.
 
@@ -254,9 +265,17 @@ extern "C" int main(unsigned long arg)
 
         const int length = sc_ChannelReceive(channel, static_cast<uint64_t>(PORT_POLL_MS) * 1000, &data_length);
 
+        //  The kernel power-cycles the controller before the next driver has it.
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            sc_ProgramHandOver();
+            continue;
+        }
+
         if (length >= 0)
         {
-            Serve(channel, page, length, bus, storage);
+            Serve(channel, page, length, data_length, bus, storage);
         }
         else if ((length != CHANNEL_EVENT) && (length != CHANNEL_TIMED_OUT))
         {

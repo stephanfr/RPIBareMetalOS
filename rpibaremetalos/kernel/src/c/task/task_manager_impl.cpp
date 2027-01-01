@@ -459,15 +459,23 @@ namespace task
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkServiceTask(const minstd::string &binary_path, unsigned long arg,
                                                                         const TaskDefinition &task_definition, DeviceCapabilities devices,
-                                                                        ChannelCapabilities channels)
+                                                                        const ChannelGrants &channels)
     {
         return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, devices, channels);
+    }
+
+    ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
+                                                                        const ExpectedProgram &expected, minstd::byte_view kept)
+    {
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, NO_DEVICE_CAPABILITIES, {}, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
                                                                               bool service, DeviceCapabilities devices,
-                                                                              ChannelCapabilities channels)
+                                                                              const ChannelGrants &channels,
+                                                                              minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program,
+                                                                              minstd::byte_view kept_program_file)
     {
         using Result = ValueResult<TaskResultCodes, UUID>;
 
@@ -527,7 +535,9 @@ namespace task
         if (service)
         {
             new_task->device_capabilities_ = devices;
-            new_task->channel_capabilities_ = channels;
+            new_task->channel_grants_ = channels;
+            new_task->expected_program_ = expected_program;
+            new_task->kept_program_file_ = kept_program_file;
         }
 
         //  Add the task to our task map
@@ -749,6 +759,15 @@ namespace task
     extern "C" void ReturningToUserSpace()
     {
         TaskImpl &task = TaskImpl::GetTask();
+
+        //  For a task that a system call woke on this core: IRQs are masked throughout the call, so no preemption point in it
+        //      switches.  Without this the woken task would wait until the caller blocks, or for the tick.
+
+        if (TaskManagerImpl::IsRescheduleRequested(GetCoreID()))
+        {
+            DisableIRQs();      //  a new task's first return comes here with them on
+            TaskManagerImpl::Instance().SwitchToNextTask(SwitchReason::PREEMPT);
+        }
 
         if (task.KillRequested())
         {

@@ -8,16 +8,18 @@
 
 namespace
 {
-    //  The driver's own part of the data area: the blocks sit below it, and an IN stage rounds up to a whole packet.
+    //  In the DMA memory, past what the host uses for control transfers.  An IN stage rounds up to a whole packet.
 
+    constexpr uint32_t BLOCKS_OFFSET = 0x1000;
     constexpr uint32_t CBW_OFFSET = 0x5000;
     constexpr uint32_t CSW_OFFSET = CBW_OFFSET + USB_MAX_PACKET;
     constexpr uint32_t REPLY_OFFSET = CSW_OFFSET + USB_MAX_PACKET;
     constexpr uint32_t REPLY_LENGTH = USB_MAX_PACKET;
 
-    static_assert(USB_DATA_BLOCKS_OFFSET + USB_DATA_BLOCKS_SIZE <= CBW_OFFSET, "the blocks end where the driver's part starts");
-    static_assert(REPLY_OFFSET + REPLY_LENGTH <= USB_DATA_SIZE - 2 * USB_MAX_TRANSFER, "EL2 refuses a buffer past here");
-    static_assert(USB_DATA_BLOCKS_SIZE <= USB_MAX_TRANSFER * 4, "a data stage is at most four channel transfers at high speed");
+    static_assert(DWC2_CONTROL_DATA_OFFSET + DWC2_CONTROL_DATA_SIZE <= BLOCKS_OFFSET, "the blocks start past the control transfers");
+    static_assert(BLOCKS_OFFSET + USB_DATA_SIZE <= CBW_OFFSET, "the blocks end where the CBW starts");
+    static_assert(REPLY_OFFSET + REPLY_LENGTH <= USB_DMA_SIZE - 2 * USB_MAX_TRANSFER, "EL2 refuses a buffer past here");
+    static_assert(USB_DATA_SIZE <= USB_MAX_TRANSFER * 4, "a data stage is at most four channel transfers at high speed");
 
     constexpr uint32_t BULK_CHANNEL = 1;
     constexpr uint32_t BULK_TIMEOUT_MS = 1000;
@@ -56,14 +58,47 @@ UsbStorageReply UsbMassStorage::Capacity(uint32_t address)
     return (open.unit_ == nullptr) ? open.failure_ : Reply(*open.unit_, UsbStorageResult::SUCCESS);
 }
 
-UsbStorageReply UsbMassStorage::ReadBlocks(uint32_t address, uint32_t lba, uint32_t blocks)
+UsbStorageReply UsbMassStorage::ReadBlocks(uint32_t address, uint32_t lba, uint32_t blocks, uint8_t *data)
 {
-    return MoveBlocks(address, lba, blocks, false);
+    const OpenResult open = Open(address);
+
+    if (open.unit_ == nullptr)
+    {
+        return open.failure_;
+    }
+
+    if (!ValidBlocks(*open.unit_, lba, blocks))
+    {
+        return Reply(*open.unit_, UsbStorageResult::BAD_REQUEST);
+    }
+
+    const UsbStorageReply moved = MoveBlocks(*open.unit_, lba, blocks, false);
+
+    if (moved.result_ == UsbStorageResult::SUCCESS)
+    {
+        host_.CopyFromDma(BLOCKS_OFFSET, data, blocks * open.unit_->block_size_);
+    }
+
+    return moved;
 }
 
-UsbStorageReply UsbMassStorage::WriteBlocks(uint32_t address, uint32_t lba, uint32_t blocks)
+UsbStorageReply UsbMassStorage::WriteBlocks(uint32_t address, uint32_t lba, uint32_t blocks, const uint8_t *data, uint32_t length)
 {
-    return MoveBlocks(address, lba, blocks, true);
+    const OpenResult open = Open(address);
+
+    if (open.unit_ == nullptr)
+    {
+        return open.failure_;
+    }
+
+    if (!ValidBlocks(*open.unit_, lba, blocks) || (length != blocks * open.unit_->block_size_))
+    {
+        return Reply(*open.unit_, UsbStorageResult::BAD_REQUEST);
+    }
+
+    host_.CopyToDma(BLOCKS_OFFSET, data, length);
+
+    return MoveBlocks(*open.unit_, lba, blocks, true);
 }
 
 UsbStorageReply UsbMassStorage::Sense(uint32_t address)
@@ -242,28 +277,21 @@ UsbMassStorage::OpenResult UsbMassStorage::Open(uint32_t address)
     return {&unit, {}};
 }
 
-UsbStorageReply UsbMassStorage::MoveBlocks(uint32_t address, uint32_t lba, uint32_t blocks, bool write)
+bool UsbMassStorage::ValidBlocks(const Unit &unit, uint32_t lba, uint32_t blocks) const
 {
-    const OpenResult open = Open(address);
+    return (blocks != 0) && (blocks <= MAX_BLOCKS_PER_COMMAND) && (blocks <= USB_DATA_SIZE / unit.block_size_) &&
+           (lba < unit.block_count_) && (blocks <= unit.block_count_ - lba);
+}
 
-    if (open.unit_ == nullptr)
-    {
-        return open.failure_;
-    }
+//  Between the device and the DMA memory.
 
-    Unit &unit = *open.unit_;
-
-    if ((blocks == 0) || (blocks > MAX_BLOCKS_PER_COMMAND) || (blocks > USB_DATA_BLOCKS_SIZE / unit.block_size_) ||
-        (lba >= unit.block_count_) || (blocks > unit.block_count_ - lba))
-    {
-        return Reply(unit, UsbStorageResult::BAD_REQUEST);
-    }
-
+UsbStorageReply UsbMassStorage::MoveBlocks(Unit &unit, uint32_t lba, uint32_t blocks, bool write)
+{
     const uint32_t length = blocks * unit.block_size_;
     const BotCommand command = write ? ScsiWrite10(tag_++, unit.lun_, lba, static_cast<uint16_t>(blocks), unit.block_size_)
                                      : ScsiRead10(tag_++, unit.lun_, lba, static_cast<uint16_t>(blocks), unit.block_size_);
 
-    const CommandOutcome outcome = Run(unit, command, USB_DATA_BLOCKS_OFFSET);
+    const CommandOutcome outcome = Run(unit, command, BLOCKS_OFFSET);
 
     if (outcome.result_ != CommandResult::PASSED)
     {

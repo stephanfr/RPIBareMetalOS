@@ -16,7 +16,7 @@
 //
 //  The .stats section holds the program's UserStatisticDescriptors (see user_statistics.h).
 
-#define S_USER_IMAGE_MAGIC        0x5245535549505201   /* "\1RPIUSER" little-endian: version 1, with stats_size */
+#define S_USER_IMAGE_MAGIC        0x5245535549505202   /* "\2RPIUSER" little-endian: version 2, whose main() takes a StartInformation */
 #define S_USER_IMAGE_HEADER_SIZE  40
 
 #ifndef __ASSEMBLER__

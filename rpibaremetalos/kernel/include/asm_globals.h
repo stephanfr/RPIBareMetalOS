@@ -13,6 +13,9 @@
 //
 
 extern const unsigned int __start;
+extern const unsigned int __text_end;
+extern const unsigned int __rodata_start;
+extern const unsigned int __rodata_end;
 
 extern const unsigned int __bss_start;
 extern const unsigned int __bss_end;
@@ -29,9 +32,6 @@ extern const unsigned int __dynamic_heap_start;
 extern const unsigned int __dynamic_heap_end;
 extern const unsigned int __dynamic_heap_size_in_bytes;
 
-extern const unsigned int __filesystem_cache_heap_start;
-extern const unsigned int __filesystem_cache_heap_end;
-extern const unsigned int __filesystem_cache_heap_size_in_bytes;
 
 extern const unsigned int __per_core_initialization_stack_bottom;
 extern const unsigned int __per_core_initialization_stack_top;

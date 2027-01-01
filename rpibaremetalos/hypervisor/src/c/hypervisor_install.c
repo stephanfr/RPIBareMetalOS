@@ -8,6 +8,7 @@
 #include "hypervisor_uart.h"
 
 #include "cpu_part_nums.h"
+#include "signing_keys.h"
 
 #define CPTR_EL2_NO_TRAPS 0x33FF //  RES1 bits only: no FP/SIMD or other traps
 
@@ -32,6 +33,11 @@ static void PrintBanner(uint32_t board)
     HypUartPuts(board, ") resident at EL2, ");
     HypUartPuts(board, HypBoardName(board));
     HypUartPuts(board, "\n");
+
+#if SIGNING_KEYS_INCLUDE_TEST_KEY
+    HypUartPuts(board, "HYP: trusts the public TEST KEY: anyone can sign an update for this build\n");
+#endif
+
     HypUartDrain(board);
 }
 
@@ -72,6 +78,8 @@ uint64_t HypervisorInstallCore(uint64_t board, uint64_t core, uint64_t mode)
 
     WRITE_SYSREG(CPTR_EL2, CPTR_EL2_NO_TRAPS);
     WRITE_SYSREG(HSTR_EL2, 0);
+
+    WRITE_SYSREG(MDCR_EL2, HypMonitorDebugConfig(READ_SYSREG(PMCR_EL0)));
 
     //  CNTVOFF_EL2 must stay 0: the kernel's deadline timer is CNTV and assumes CNTVCT == CNTPCT.
 

@@ -13,8 +13,9 @@
 //      configuration, and clock resolution for RP1, the PCIe-attached
 //      southbridge that owns the 40-pin header on RPi5.
 //
-//  RP1 is reached over the PCIe outbound window the bootloader leaves
-//      configured at OS entry (see resources/config.txt's pciex4_reset=0)
+//  RP1 is reached over the PCIe link the bootloader leaves up at OS entry
+//      (see resources/config.txt's pciex4_reset=0), at WINDOW_BASE: newer
+//      firmware maps RP1 elsewhere, and the hypervisor then adds this window
 //      -- there is no bare-metal PCIe root-complex driver yet. This
 //      dependency is real and acknowledged; a full PCIe host-bridge
 //      driver remains future work.

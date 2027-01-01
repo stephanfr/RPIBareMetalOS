@@ -29,6 +29,12 @@
 //      kernel stack.
 #define MONITOR_STACK_SIZE 4096
 
+//  The firmware loads the image, then writes into its first page.  The words at 0xf0-0xfc are its documented interface,
+//      but Pi 5 firmware 2026-12-02 also writes 8 bytes at 0x140, over whatever code is there.  Nothing goes from
+//      MONITOR_BOOT_MAX up to MONITOR_FIRMWARE_AREA_END.
+#define MONITOR_BOOT_MAX 0x100
+#define MONITOR_FIRMWARE_AREA_END 0x1000
+
 //  SCR_EL3.  SCR_SMD is deliberately NOT set, on any board, so SMC from a lower EL traps to
 //      our vectors instead of raising Undefined.
 

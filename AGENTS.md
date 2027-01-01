@@ -6,7 +6,7 @@ Naming follows the layer a type lives in.  The libraries under `deps/` are stand
 shaped, so they use `snake_case`.  The OS under `rpibaremetalos/` uses CamelCase for its own
 domain types -- 167 CamelCase types to 7 snake_case, and all 50+ enums CamelCase.
 
-### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, fat32filesystem, minimaltcpip, baremetalbase)
+### Libraries -- `deps/` (minimalclib, minimalstdio, minimalstdlib, minimalcrypto, fat32filesystem, minimaltcpip, baremetalbase)
 
 - **Primary type names** (classes, structs, enums, aliases) use lowercase `snake_case` (e.g., `block_header`, `lru_cache`, `binary_semaphore_array`).
 - **Type aliases** should be descriptive and follow the same convention, often ending in `_type` or `_allocator_type` when it clarifies intent (e.g., `cache_entry_type`, `map_entry_allocator_type`).
@@ -46,13 +46,15 @@ A pointer is the last resort, used only where nothing else can do the job, and i
   made on the spot as a `minstd::fixed_string<N>` sized for the longest result (`ipv4_address::string_type`), and an
   enum's name as a `minstd::string_view` of a literal.  Never `const char *`, and never a `char[]` parameter (it
   decays to a pointer and its size is never checked).
-- **Bytes are a buffer.**  Take bytes to read as a `byte_view`.  Bytes an object owns live in a `byte_buffer<N>`,
+- **Bytes are a buffer.**  The types are minimalstdlib's `<bytes>`.  Take bytes to read as a `byte_view`.  Bytes an object owns live in a `byte_buffer<N>`,
   exposed read-only through its `view()`.  A function that produces bytes returns them, owned, by value
   (`dhcp_message::to_bytes()`, `dns_query::to_bytes()`), and never writes through a caller's `uint8_t *`.
 - **Reads and writes are bounds-checked by the type.**  Read with `byte_view`'s `operator[]`, `be16()`, `be32()`,
   `first()` and `subview()`, which give zeros or an empty view past the end.  Build with `byte_buffer`'s `append*()`,
   which cut off what doesn't fit, and patch with `put_be16()`, which only rewrites bytes already written.  No pointer
   arithmetic, no `memcpy` to a computed address.
+- **Compare bytes with `equal_bytes()`,** which stops at the first difference, so never for a secret or an authentication
+  tag: minimalcrypto's own types compare those with `==`.
 - **An invariant is a type.**  A value that must be valid (a normalized host name, a parsed address) is a class only a
   validating factory can make (`dns_name::parse()`), not a `const char *` with a precondition in a comment.
 - **Something that may be absent is a result, not a null pointer.**  Return `reference_result<Code, T>` for a
@@ -156,52 +158,188 @@ Under `rpibaremetalos/`, one directory per privilege level, each with its own `i
   device: the interfaces kernel code uses, the proxies that call an EL0 driver, and the drivers still in the kernel.
 - **`kernel/config/`** -- the limits the kernel builds its dependencies with (`minimaltcpip_config.h`).
 - **`hypervisor/`** -- EL2, built and updated separately (`hypervisor/AGENTS.md`).
-- **`supervisor/`** -- EL3, the armstub.
+- **`supervisor/`** -- EL3, the armstub.  It copies the hypervisor out of `boot_bundle.bin`, checks its signature and
+  `kernel8.img`'s, and starts neither if one is bad: the green LED then blinks 2 for the hypervisor or 3 for the kernel,
+  with no console output.  It trusts the keys it was built with, so copy all three files to a board together.
+- **`crypto/`** -- the signed-image header and its check for EL1, EL2 and EL3, the tool that signs images, and the
+  committed test key.  It calls only `deps/minimalcrypto`, uses no FP/SIMD and is compiled by each component.  Cryptographic
+  primitives come from that library: don't write one here.
 - **`userland/`** -- EL0: `runtime/` (start-up, system-call stubs, the linker script, C++ support, string functions),
-  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share).
+  `apps/` (programs loaded from the SD card), `drivers/` (one directory per driver, and `lib/` for what they share), `services/` (one
+  per service), `library/` (heap, logging and random numbers for a program that links the libraries under `deps/`).
 - **`include/`** -- only what components share: `uapi/` (the kernel/userland ABI), `hypervisor_config.h` and the
   low-level headers the supervisor and hypervisor also read.  A header only the kernel uses goes in `kernel/include/`.
 
-## EL0 Drivers
+## EL0 Drivers and Services
+
+A driver has a device, or stands in for one in tests.  A service has none: the filesystem, the network and the command line.  What this
+section says of drivers goes for services too, unless it is about devices.
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
-that sees only `include/uapi`.  It is linked into the kernel: add it to `USER_DRIVERS` (`Makefile.aarch64.mk`),
-`kernel/src/asm/embedded_images.S` and `embedded_images.cpp`.  What drivers share goes in `userland/drivers/lib/` (the
-SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).  Pure code can be host-tested
-by including the source in a test, as `wifi_chip_erom_test.cpp` and `sdhci_clock_test.cpp` do.
+that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
+`<name>.drv` (`include/uapi/program_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
+`/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
+once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
+A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.c`.  Its file is
+`<name>.svc`, in `/services` (`CARD_SERVICES`), and its commands are `list services` and `service swap NAME`.
+The drivers of the console, the screen and the SD card, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
+`include/boot_bundle_config.h`), which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused,
+unless it is `optional_`, as the screen's is.
+They are in `/drivers` and `/services` as well, for a swap.  What drivers share goes in `userland/drivers/lib/` (the SDHCI host), and what every EL0 program needs in `userland/runtime/` (EL0 has no libc).
+Pure code can be host-tested by including the source in a test, as `wifi_chip_erom_test.cpp` and
+`sdhci_clock_test.cpp` do.
 
 - **Driver logic is C++, protocol code may stay C.**  C++ at EL0 has no exceptions, RTTI, heap or libstdc++
-  (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, and `crt0.S` runs global constructors before it.  A C
+  (`userland/runtime/cxx_runtime.cpp`); `main` is `extern "C"`, takes the
+  `StartInformation` page (`include/uapi/start_information.h`), and `crt0.S` runs global constructors before it.  A C
   header called from C++ carries `extern "C"` guards.
 - **Hardware differences are subclasses, chosen once.**  The kernel names the controller in the driver's argument;
   a factory (`SdhciHost::Create`) turns it into the controller's object, and nothing after asks which it is.  A
   controller that behaves differently overrides a virtual of the standard one (`sdhci_controllers.cpp`); one that
   doesn't uses the standard class.
 
+- **The kernel runs drivers and services alike:** both are a `SystemProgram` (`services/system_program.h`), which the program manager
+  starts, restarts and swaps.  What differs is in `DeviceDriver` and `Service`: the manager
+  uses the kind only to check a file and to name it.
+- **The kind is signed,** as `kind_` in the record, and the kernel refuses a driver's file for a service and the reverse.  Only a service
+  may have a heap or rights to the system, and only a driver a device.
+- **A service may link the libraries under `deps/`.**  Only a service is compiled with kernel headers, for the interfaces a library shares with the kernel, and
+  its makefile rule, a call of `SERVICE`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
+  `ProgramHeap`, as the OS's allocators mask interrupts.  Nothing constructed before `main()` may need the library's setup.
+
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
-  - its channel in `channel_registry.h` and `channels.cpp`;
-  - its entry in `DRIVERS` (`driver_manager.cpp`), with those capabilities;
-  - a `before_start` hook there if its device must start from a known state: the manager runs it on its own task
-    before every start, restarts included (the WiFi chip's power cycle).
+  - its channel in `channel_registry.h`;
+  - its record, naming its kind, the devices it opens and the channels it serves and calls, and for a service its rights to the system
+    (`system_`, below) and `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
+  - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for.  The kernel refuses a file that asks
+    for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
+  - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
+    before every start, restarts and swaps included (the WiFi chip's power cycle).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
   single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.  A block through a mediated data
   port takes one `sc_DeviceTransfer`, falling back to single reads on `DEVICE_NOT_SUPPORTED`.
 - **The protocol** is a header in `include/uapi`.  The kernel's proxy treats whatever the driver writes as untrusted.
-- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartDriver`.  Code that
+- **A proxy never hangs its caller:** calls take timeouts, and a call that times out calls `RestartProgram`.  While a
+  driver starts or restarts, calls wait for it for up to 4 s beyond their timeout, and for 2 s while it is swapped.  Code that
   can't block, an ISR or a holder of a spinlock, uses a ring and `Channel::Signal()`, never `Call()`.
-- **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, and the kernel side is
-  a `RingNetworkInterface` registered in `net/network.cpp`.  `userland/drivers/test_nic/` is the reference.  Where the
-  channel's proxy already listens (WiFi), the interface attaches with `Attach(false)` and the proxy passes on the
-  ring's posts and `Released()`.
-- **Tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
+- **The kernel reads files with `BootFile`** (`filesystem/boot_file.h`), and the command line works on volumes with `CardVolume`
+  (`userland/services/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
+  The program manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
+  have been made.
+- **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
+  record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
+  returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
+  call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
+  driver restarted with `sc_ServerRestart`; one that has the driver's packet rings can at any time.
+- **A reply that doesn't fit ends the call:** both sides get `CHANNEL_TOO_LONG`, the client gets none of it, and the server can receive
+  the next request.  The request was carried out all the same.
+- **A bus master's DMA memory belongs to its device,** not to a channel: `dma_size` in its row of `user_device_registry.cpp`.  The
+  driver has it non-cacheable at `registers + DEVICE_DMA_OFFSET`, and copies between it and its channel's data area, so no client
+  shares memory with the device.
+- **Every driver and service can be replaced while it runs:** it calls `sc_ProgramTakeOver()` before it opens anything, and
+  `sc_ProgramHandOver()` when a receive returns `CHANNEL_QUIESCE` (`include/uapi/program_swap.h`).  `SwapProgram()` then
+  replaces it without failing a call.  A driver with a reset function has its device reset between the two: its proxy's
+  listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
+- **What clients would lose in a swap is passed on:** the old driver calls `sc_ProgramPassState()` before it hands over, and
+  `sc_ProgramPassMoreState()` for each further piece; the new one calls `sc_ProgramTakeState()` for each, before its first receive.  A
+  piece is at most 64 KB, and a driver has 4, and one more for each 64 KB of its `max_heap_`.  The new one checks all of it and
+  starts without it if it makes no sense.  The filesystem service passes its open files (`service_state.h`) and the network
+  service its sockets and the stack's state, so handles survive a swap, though not a crash or a kill.
+- **The state's layout has a number,** at the front of the state and in the record's `state_layout_`: raise both with any change to
+  it.  A swap to a file with another number is refused, as the new version couldn't read the state;
+  `driver swap NAME drop-state` or `service swap NAME drop-state` (`SwapState::DROP`) replaces it all the same, and its clients lose what they had open.
+- **A swapped driver's own connections to other channels end as it hands over,** so a NIC's driver takes the new service at once.
+- **A network driver** serves the packet rings of `include/uapi/packet_ring.h` on its channel, for one client: the network
+  service, or a test program.  `userland/drivers/test_nic/` is the reference.  Who has the rings, and what they are told, is
+  `RingServer`'s (`userland/drivers/lib/ring_server.h`): without a client, leave the rings alone.  Take the driver's own
+  requests from the kernel only.  To add a NIC, give it a bit in the service's argument (`NETWORK_ARGUMENT_*`), a
+  `RingInterface` in the service, a row in `interfaces[]` (`net/network.cpp`) and `HasPacketRings()` (`channel_registry.h`).
+- **A client has the rings with `sc_ChannelMapRings()`,** which maps them, and only them, for one client at a time; it then attaches as
+  `packet_ring.h` describes.  When a driver exits, the kernel clears the link and the token in the rings' status, so its client
+  sees the link down until the next driver serves.  The rings are free again once the client is released and the driver has started afresh.
+- **The network service** (`userland/services/network/`) has the only TCP/IP stack, on the NICs' rings (`RingInterface`), and gives
+  programs and the kernel sockets (`include/uapi/network.h`).  It has one
+  thread, so no request may wait for the network: answer `NETWORK_WOULD_BLOCK`, and let the stack's events notify the client.
+  `SocketService` makes no system calls, so its tests run on the host.  What the stack knows of an interface goes out as the
+  structs of `network.h` (`interface_report.cpp`), and a traced frame as text, so no client parses frames.
+- **The kernel parses no frames.**  It uses minimaltcpip for addresses and names only, and the build fails if the stack is linked
+  into it.
+- **The kernel and the command line ask the service with the same functions,** `net/network_calls.h`: plain code, over the
+  `AskNetwork()` that each has of its own (`net/network_client.h`).  Only the kernel configures interfaces and traces their
+  frames (`net/network.h`).  A program with the right to control asks it to, with `sc_Manage()`.
+- **The kernel keeps each interface's settings** (`net/network.cpp`), as given to `ConfigureNetworkInterface()` and the like, and
+  tells them to every new service process.  One that took over the old one's state ignores those it already has, so
+  addresses and leases stay.  Sockets survive a swap; a handle is stale after an exit, or a swap that drops the state.
+- **What the service passes on** is its handles and links (`SocketService::Save()`, `RingInterface::Link()`), then what
+  minimaltcpip's `network_stack::save()` writes.  A change to either, or to the stack's limits, raises `NETWORK_STATE_LAYOUT`
+  (`network_state_layout.h`): a `static_assert` in `socket_service.cpp` catches a new stack layout or limit, not a new field of the service's own.
+- **A program waits for events with `sc_EventWait()`:** a bit for each channel it calls (`CHANNEL_EVENT_BIT`), set when the server
+  calls `sc_ChannelNotify()`, exits, or receives for the first time.  Events merge, so look at what may have changed.  One
+  that also serves a channel waits in its receive, which returns `CHANNEL_EVENT`, then takes them with `EVENT_NO_WAIT`.
+  It receives in every round, even with frames waiting: a driver on its core can always have more, and its callers would time out.
+- **The command line** (`userland/services/cli/`) has the console's input and runs all commands but some tests.  A new command goes
+  in the program, as a function and a row of its table (`commands.cpp`).
+- **A test runs where the code it calls does.**  One that uses a service as any client can is in the program: `test_<name>.cpp`,
+  over `TestRun` (`test_support.h`), with `program_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,
+  or `hello.bin` as a second program, is in the kernel (`kernel/src/c/cli/`): a `test` that the program doesn't have goes there as text
+  (`cli/kernel_commands.h`).  The kernel runs one at a time on a task of its own, so it goes on if the command line is replaced meanwhile.
+- **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
+  with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
+  hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
+- **What a program asks for and must wait on,** such as a WiFi scan, runs on a kernel task (`RequestTask`, `task/request_task.h`).
+  `EVENT_COMMAND_FINISHED` tells of the end, and `sc_Inspect()` gives the result.
+- **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,
+  and the program makes the text.  What a command needs of the kernel is a field or a subject there, not a call of its own.
+- **A big buffer that the kernel takes often is a `PageBuffer`** (`platform/page_buffer.h`), not a block of its heap: the heap never
+  merges freed blocks, and holds back over a hundred on each core before it uses one again.
+- **The screen** is the `video` driver's (`userland/drivers/video/`).  The kernel has the firmware allocate the framebuffer at boot, gives the driver its first
+  screen as the device `framebuffer`, and draws nothing.  It writes the console's text to a ring in the driver's channel (`include/uapi/video.h`)
+  and never waits: a driver that falls behind loses text, and a new one draws the ring's 64 KB again, so it passes on no state.
+- **A driver that nothing waits for** is `background_` in its definition, and has the lowest priority.  One with much to do at a time looks at its channel in
+  between, as a swap waits 500 ms for it.
+- **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
+  it then calls `sc_ProgramHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
+- **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain
 
 The compiler is Arm GNU Toolchain 15.2.Rel1 (GCC 15.2.1).  Every project builds C with `-std=c17` and C++ with
 `-std=c++20`, including EL0 programs and the native test builds.  Strict C17 has no `asm` keyword, so C code writes
 `__asm__`.
+
+## What Goes on a Card
+
+`image/debug`, or `image/release` for a release, holds all of a card's files and nothing else: copy the whole of it.  The build
+empties it first, so it is never a mixture of two builds.
+
+- **What no card needs goes in the build directory:** `sd.img`, the ELF files, the symbols, and a release's `hypervisor.bin` for `hypervisor update`.
+- **QEMU's card is filled from the same directory,** so the tests run what a board gets.  A new file for the card needs only its copy there.
+- **`test/tools/sync_card.ps1` updates a card on Windows** when it is inserted.  It knows by name which files only the board tests need:
+  add a new one to its `TEST_FILES`, or it stays on a card that goes from debug to release.
+
+## Release Build
+
+`make all RELEASE=1 SIGNING_KEY=/path/key.pem SIGNING_KEY_ID=2 SIGNING_KEYS=2:/path/key.pem` builds what is shipped, into
+`build/release` and `image/release`.  The key stays outside the repository.  `make qemu-regression` with the same variables runs a
+short suite on it.
+
+- **A release has no tests, and nothing that only they need:** no `test` command, test driver, test device, `hello.bin` or right to
+  reach them, and it runs no unsigned program.
+- **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
+  `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
+- **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
+
+## Kernel Memory Permissions
+
+Nothing in the kernel is both writable and executable.  Code is read-only, `.rodata` is read-only and never executes, and
+all other memory never executes, on every core (`SCTLR_EL1.WXN`).  A write to a `const` object faults and stops the
+kernel, so don't cast `const` away to write.  A new linker section goes on the right side of `__rodata_start` and
+`__rodata_end` (`kernel/link.template.ld`), as the page tables follow those symbols (`platform_mmu.h`).  Stage-2 holds the
+same for code and `.rodata`, whatever the kernel's own tables say (`hypervisor/AGENTS.md`).  `test wxn` checks both.
+
+Pins and clocks are set in `InitializePlatform()`, before stage-2 is on.  Their registers can't be reached after that.
 
 ## Floating Point and SIMD
 
@@ -226,7 +364,7 @@ Run `test fpsimd` and the QEMU regression, whose second pass enforces alignment.
 EL3 may not touch FP/SIMD:
 
 ```bash
-aarch64-none-elf-objdump -d --no-show-raw-insn image/hypervisor.elf image/supervisor.elf |
+aarch64-none-elf-objdump -d --no-show-raw-insn build/hypervisor.elf build/supervisor.elf |
   grep -E '[ ,\[{][qdsv]([0-9]|[12][0-9]|3[01])([,. ]|$)'
 ```
 

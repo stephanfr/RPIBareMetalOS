@@ -60,6 +60,11 @@ public:
         return PL011UARTBase::TryGetc(c);
     }
 
+    uint32_t LineSpeed() const override
+    {
+        return PL011UARTBase::LineSpeed();
+    }
+
     /**
      * @brief Initialize UART0 on RPi4.
      * 

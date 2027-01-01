@@ -199,8 +199,10 @@ namespace
         CHECK_EQUAL(0U, page.state.usb_window_size);
     }
 
-    TEST(HypervisorStateImportTests, TheCurrentLayoutIsKeptWhole)
+    TEST(HypervisorStateImportTests, Layout4AndTheCurrentLayoutAreKeptWhole)
     {
+        const uint32_t layouts[] = {4, HYPERVISOR_STATE_LAYOUT_VERSION};
+
         page.state.stage2_built = 1;
         page.state.stage2_enabled[3] = 1;
         page.state.vttbr = 0x000100003BA00000;
@@ -209,15 +211,21 @@ namespace
         page.state.usb_window_base = 0x200000;
         page.state.usb_window_size = 0x10000;
 
-        CHECK_EQUAL(0U, HypervisorStateImport(&page.state, 0x00000002, &previous_version));
+        for (uint32_t layout : layouts)
+        {
+            page.state.layout_version = layout;
 
-        CHECK_EQUAL(1U, page.state.stage2_built);
-        CHECK_EQUAL(1U, page.state.stage2_enabled[3]);
-        CHECK_EQUAL(0x000100003BA00000U, page.state.vttbr);
-        CHECK_EQUAL(9U, page.state.stage2.pool_used);
-        CHECK_EQUAL(0x5A, page.state.mmio_test_registers[HYPERVISOR_MMIO_TEST_SIZE - 1]);
-        CHECK_EQUAL(0x200000U, page.state.usb_window_base);
-        CHECK_EQUAL(0x10000U, page.state.usb_window_size);
+            CHECK_EQUAL(0U, HypervisorStateImport(&page.state, 0x00000002, &previous_version));
+
+            CHECK_EQUAL(HYPERVISOR_STATE_LAYOUT_VERSION, page.state.layout_version);
+            CHECK_EQUAL(1U, page.state.stage2_built);
+            CHECK_EQUAL(1U, page.state.stage2_enabled[3]);
+            CHECK_EQUAL(0x000100003BA00000U, page.state.vttbr);
+            CHECK_EQUAL(9U, page.state.stage2.pool_used);
+            CHECK_EQUAL(0x5A, page.state.mmio_test_registers[HYPERVISOR_MMIO_TEST_SIZE - 1]);
+            CHECK_EQUAL(0x200000U, page.state.usb_window_base);
+            CHECK_EQUAL(0x10000U, page.state.usb_window_size);
+        }
     }
 
     TEST(HypervisorStateImportTests, ASizeThatDoesNotMatchItsLayoutIsRefused)

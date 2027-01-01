@@ -13,12 +13,11 @@
 
 bool UsbPresent();
 
-//  Before each start of the USB driver, on the driver manager's task: cleans the channel's data area, clears the DMA
-//      window, power-cycles the controller through the firmware, and declares the window again.  Logs an error if any
-//      step fails.
+//  Before each start of the USB driver, on the program manager's task: clears the DMA window, power-cycles the
+//      controller through the firmware, and declares the window again.  Logs an error if any step fails.
 
 void CycleUsbPower();
 
-//  USB_ARGUMENT(bus address) for the USB driver: the data area's bus address, which is the controller's DMA window.
+//  USB_ARGUMENT(bus address) for the USB driver: that of the controller's DMA memory.
 
 unsigned long UsbDriverArgument();

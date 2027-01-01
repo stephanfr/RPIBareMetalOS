@@ -5,8 +5,8 @@
 #pragma once
 
 //  USB mass storage over Bulk-Only Transport: a device's BOT interface found and opened on first use, then SCSI
-//      commands through it.  Blocks move through the data area at USB_DATA_BLOCKS_OFFSET; the CBW, the CSW and short
-//      replies use the driver's own part of the area.  A device that loses track of the protocol gets BOT reset
+//      commands through it.  Blocks, the CBW, the CSW and short replies pass through the controller's DMA memory, and the
+//      blocks are copied between it and the caller's.  A device that loses track of the protocol gets BOT reset
 //      recovery, and its endpoints start again at DATA0.
 
 #include <stdint.h>
@@ -85,10 +85,13 @@ public:
 
     UsbStorageReply Capacity(uint32_t address);
 
-    //  'blocks' blocks from 'lba' into the data area at USB_DATA_BLOCKS_OFFSET, or from there to the device.
+    //  'blocks' blocks from 'lba' into 'data', which takes USB_DATA_SIZE bytes.
 
-    UsbStorageReply ReadBlocks(uint32_t address, uint32_t lba, uint32_t blocks);
-    UsbStorageReply WriteBlocks(uint32_t address, uint32_t lba, uint32_t blocks);
+    UsbStorageReply ReadBlocks(uint32_t address, uint32_t lba, uint32_t blocks, uint8_t *data);
+
+    //  To the device.  BAD_REQUEST unless 'length' is that of the blocks.
+
+    UsbStorageReply WriteBlocks(uint32_t address, uint32_t lba, uint32_t blocks, const uint8_t *data, uint32_t length);
 
     //  REQUEST SENSE: what the device says about its last command.
 
@@ -102,7 +105,8 @@ private:
 
     OpenResult Open(uint32_t address);
     bool FindInterface(const UsbBusDevice &device, Unit &unit) const;
-    UsbStorageReply MoveBlocks(uint32_t address, uint32_t lba, uint32_t blocks, bool write);
+    bool ValidBlocks(const Unit &unit, uint32_t lba, uint32_t blocks) const;
+    UsbStorageReply MoveBlocks(Unit &unit, uint32_t lba, uint32_t blocks, bool write);
     UsbStorageReply Reply(const Unit &unit, UsbStorageResult result, uint32_t blocks = 0) const;
 
     //  A command's failure as the request's reply: its sense when the device failed it.

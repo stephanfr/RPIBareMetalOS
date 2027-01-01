@@ -12,7 +12,7 @@
 
 #define SYS_WRITE_NUMBER            0
 #define SYS_MALLOC_NUMBER           1
-#define SYS_CLONE_NUMBER            2                       /* kernel tasks only */
+#define SYS_CLONE_NUMBER            2                       /* kernel tasks only: SYS_NOT_PERMITTED from EL0 */
 #define SYS_EXIT_NUMBER             3
 #define SYS_YIELD_NUMBER            4
 #define SYS_FIND_STATISTIC_NUMBER   5
@@ -28,8 +28,27 @@
 #define SYS_CHANNEL_POST_NUMBER     15
 #define SYS_INTERRUPT_ROUTE_NUMBER  16
 #define SYS_DEVICE_TRANSFER_NUMBER  17
+#define SYS_CHANNEL_CONNECT_NUMBER  18
+#define SYS_CHANNEL_CALL_NUMBER     19
+#define SYS_CHANNEL_RECEIVE_FROM_NUMBER 20
+#define SYS_PROGRAM_TAKE_OVER_NUMBER 21
+#define SYS_PROGRAM_HAND_OVER_NUMBER 22
+#define SYS_SERVER_RESTART_NUMBER   23
+#define SYS_PROGRAM_PASS_STATE_NUMBER 24
+#define SYS_PROGRAM_TAKE_STATE_NUMBER 25
 
-#define NUMBER_OF_SYSTEM_CALLS 18
+#define SYS_CHANNEL_NOTIFY_NUMBER   26
+#define SYS_CHANNEL_MAP_RINGS_NUMBER 27
+#define SYS_EVENT_WAIT_NUMBER       28
+#define SYS_PROGRAM_PASS_MORE_STATE_NUMBER 29
+
+#define SYS_CONSOLE_READ_NUMBER     30
+#define SYS_MANAGE_NUMBER           31
+#define SYS_INSPECT_NUMBER          32
+
+#define NUMBER_OF_SYSTEM_CALLS 33
+
+#define SYS_NOT_PERMITTED           -1
 
 #ifndef __ASSEMBLER__
 
@@ -37,6 +56,9 @@
 #include <stdint.h>
 
 #include "channels.h"
+#include "inspection.h"
+#include "management.h"
+#include "program_swap.h"
 #include "user_devices.h"
 #include "user_statistics.h"
 
@@ -76,6 +98,33 @@ extern "C"
     int sc_ChannelReceive(uint32_t handle, uint64_t timeout_microseconds, uint64_t *data_length);
     int sc_ChannelReply(uint32_t handle, uint64_t length, uint64_t data_length);
     int sc_ChannelPost(uint32_t handle, const void *message, uint64_t length);
+    int sc_ChannelReceiveFrom(uint32_t handle, uint64_t timeout_microseconds, ChannelRequest *request);
+
+    //  The channel calls, for a client.
+
+    int sc_ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size);
+    int sc_ChannelCall(uint32_t handle, ChannelClientCall *call);
+    int sc_ServerRestart(uint32_t handle);
+    int sc_ChannelMapRings(uint32_t handle, uint64_t *data);
+    int sc_EventWait(uint64_t timeout_microseconds, uint64_t *events);
+
+    //  From a driver to a client, or from a client to the driver.
+
+    int sc_ChannelNotify(uint32_t handle, uint32_t client);
+
+    //  Replacing a running driver: see program_swap.h.
+
+    int sc_ProgramTakeOver(void);
+    int sc_ProgramHandOver(void);
+    int sc_ProgramPassState(const void *state, uint64_t length);
+    int sc_ProgramPassMoreState(const void *state, uint64_t length);
+    int sc_ProgramTakeState(void *state, uint64_t capacity, uint64_t *length);
+
+    //  For the command line: see management.h and inspection.h.
+
+    int sc_ConsoleRead(char *buffer, uint64_t length);
+    int sc_Manage(uint32_t operation, const void *request, uint64_t length);
+    int sc_Inspect(uint32_t subject, uint64_t first, void *reply, uint64_t length);
 
 #ifdef __cplusplus
 }

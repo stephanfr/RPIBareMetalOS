@@ -8,10 +8,14 @@
 
 #include "platform/memory_model.h"
 
+#include "devices/console_proxy.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
 #include "task/channels.h"
 
+#include "services/inspection.h"
+#include "services/management.h"
+#include "services/program_manager.h"
 #include "services/stats_db/user_statistics.h"
 
 
@@ -19,14 +23,13 @@ namespace syscall
 {
     namespace
     {
-        //  A kernel task -- no address space, as the user-copy functions test -- sees every user statistic.  A
-        //      USER_TASK or SERVICE_TASK never counts as one, even once its address space is gone.
+        //  The kernel sees every user statistic.
 
         system_stats::UserStatisticReader CurrentStatisticReader()
         {
             const task::TaskImpl &task = task::TaskImpl::GetTask();
 
-            if ((task.UserAddressSpace() == nullptr) && (task.Type() != task::Task::TaskType::USER_TASK) && (task.Type() != task::Task::TaskType::SERVICE_TASK))
+            if (task.TrustedAsKernel())
             {
                 return system_stats::UserStatisticReader::Kernel();
             }
@@ -67,11 +70,19 @@ namespace syscall
             return;                                 //  bad pointer: drop the write
         }
 
-        *stdout << local;
+        WriteStdout(local, strnlen(local, sizeof(local)));
     }
     
     int CloneTask( const char* name, MemoryPagePointer stack, task::TaskResultCodes &result_code, UUID &result)
     {
+        //  The dispatcher already refuses EL0.  A clone gets the caller's type but no address space, so a process's
+        //      would be neither a process nor the kernel's.
+
+        if (!task::TaskImpl::GetTask().TrustedAsKernel())
+        {
+            return SYS_CLONE_FAILURE;
+        }
+
         //  `name` is a USER pointer.  TaskDefinition's const char* constructor strlen()s and
         //      copies it at EL1, so it has to be brought across first -- the same reason
         //      Write() cannot hand `buf` straight to *stdout.
@@ -307,6 +318,148 @@ namespace syscall
         return PostOnChannel(task::TaskImpl::GetTask(), handle, local_message, static_cast<size_t>(length));
     }
 
+    //  request is a USER pointer, written before the wait, so it can't fail once a request or a client's exit is taken.
+
+    int ChannelReceiveFrom(uint32_t handle, uint64_t timeout_microseconds, ChannelRequest *request)
+    {
+        ChannelRequest received = {};
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)request, &received, sizeof(received)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        task::ChannelReceipt receipt;
+
+        const int result = ReceiveFromClients(task::TaskImpl::GetTask(), handle, timeout_microseconds, receipt);
+
+        received.data_length = receipt.data_length_;
+        received.client = receipt.client_;
+        task::CopyToUserSpaceFromKernelSpace((uint64_t)request, &received, sizeof(received));
+
+        return result;
+    }
+
+    //  name, handle and data_size are USER pointers.
+
+    int ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size)
+    {
+        char local_name[CHANNEL_NAME_LENGTH];
+
+        if (!task::CopyStringFromUserSpaceToKernelSpace(local_name, (uint64_t)name, sizeof(local_name)))
+        {
+            return CHANNEL_NOT_FOUND;
+        }
+
+        uint32_t connected_handle = 0;
+        uint64_t channel_data_size = 0;
+
+        const int result = ConnectToChannel(task::TaskImpl::GetTask(), local_name, connected_handle, channel_data_size);
+
+        if (result != CHANNEL_SUCCESS)
+        {
+            return result;
+        }
+
+        //  The caller stays connected: it can connect again for its handle.
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)handle, &connected_handle, sizeof(connected_handle)) ||
+            !task::CopyToUserSpaceFromKernelSpace((uint64_t)data_size, &channel_data_size, sizeof(channel_data_size)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        return CHANNEL_SUCCESS;
+    }
+
+    //  call is a USER pointer, and so are the four in it.  Its last two fields are written before the call as well as
+    //      after, so a bad address is refused before the driver acts on the request.
+
+    int ChannelCall(uint32_t handle, ::ChannelClientCall *call)
+    {
+        ::ChannelClientCall local;
+
+        if (!task::CopyToKernelSpaceFromUserSpace(&local, (uint64_t)call, sizeof(local)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        const uint64_t lengths_address = (uint64_t)call + __builtin_offsetof(::ChannelClientCall, reply_length);
+        uint64_t lengths[2] = {};
+
+        static_assert(__builtin_offsetof(::ChannelClientCall, reply_length) + sizeof(lengths) == sizeof(::ChannelClientCall), "the lengths come last");
+
+        if (!task::CopyToUserSpaceFromKernelSpace(lengths_address, lengths, sizeof(lengths)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        task::ChannelCall channel_call = {.request = local.request,
+                                          .request_length = local.request_length,
+                                          .reply = local.reply,
+                                          .reply_capacity = local.reply_capacity,
+                                          .data_out = local.data_out,
+                                          .data_out_length = local.data_out_length,
+                                          .data_in = local.data_in,
+                                          .data_in_capacity = local.data_in_capacity};
+
+        const int result = CallOnChannel(task::TaskImpl::GetTask(), handle, channel_call, local.timeout_microseconds);
+
+        if (result == CHANNEL_SUCCESS)
+        {
+            lengths[0] = channel_call.reply_length;
+            lengths[1] = channel_call.data_in_length;
+            task::CopyToUserSpaceFromKernelSpace(lengths_address, lengths, sizeof(lengths));
+        }
+
+        return result;
+    }
+
+    int ChannelNotify(uint32_t handle, uint32_t client)
+    {
+        return NotifyOnChannel(task::TaskImpl::GetTask(), handle, client);
+    }
+
+    //  data is a USER pointer.
+
+    int ChannelMapRings(uint32_t handle, uint64_t *data)
+    {
+        uint64_t mapped = 0;
+        const int result = MapChannelRings(task::TaskImpl::GetTask(), handle, mapped);
+
+        //  The rings stay mapped: asking again gives the same answer.
+
+        if ((result == CHANNEL_SUCCESS) && !task::CopyToUserSpaceFromKernelSpace((uint64_t)data, &mapped, sizeof(mapped)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        return result;
+    }
+
+    //  events is a USER pointer, written before the wait, so it can't fail once the events are taken.
+
+    int EventWait(uint64_t timeout_microseconds, uint64_t *events)
+    {
+        uint64_t taken = 0;
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)events, &taken, sizeof(taken)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        const int result = WaitForEvents(task::TaskImpl::GetTask(), timeout_microseconds, taken);
+
+        task::CopyToUserSpaceFromKernelSpace((uint64_t)events, &taken, sizeof(taken));
+
+        return result;
+    }
+
+    int ServerRestart(uint32_t handle)
+    {
+        return RestartHungServer(task::TaskImpl::GetTask(), handle);
+    }
+
     int InterruptRoute(uint32_t handle, uint32_t channel)
     {
         return RouteUserDeviceInterrupt(task::TaskImpl::GetTask(), handle, channel);
@@ -317,6 +470,84 @@ namespace syscall
     int DeviceTransfer(uint32_t handle, uint64_t offset, void *buffer, uint32_t words, uint32_t direction)
     {
         return TransferUserDevice(task::TaskImpl::GetTask(), handle, offset, reinterpret_cast<uint64_t>(buffer), words, direction);
+    }
+
+    int ProgramTakeOver()
+    {
+        return TakeOverProgram(task::TaskImpl::GetTask());
+    }
+
+    int ProgramHandOver()
+    {
+        return HandOverProgram(task::TaskImpl::GetTask());
+    }
+
+    //  state and length are USER pointers.
+
+    int ProgramPassState(const void *state, uint64_t length)
+    {
+        return PassProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, false);
+    }
+
+    int ProgramPassMoreState(const void *state, uint64_t length)
+    {
+        return PassProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), length, true);
+    }
+
+    int ProgramTakeState(void *state, uint64_t capacity, uint64_t *length)
+    {
+        uint64_t state_length = 0;
+        const int result = TakeProgramState(task::TaskImpl::GetTask(), reinterpret_cast<uint64_t>(state), capacity, state_length);
+
+        return task::CopyToUserSpaceFromKernelSpace(reinterpret_cast<uint64_t>(length), &state_length, sizeof(state_length)) ? result : PROGRAM_BAD_ADDRESS;
+    }
+
+    //  buffer is a USER pointer, written before anything is taken, so it can't fail once something is.
+
+    int ConsoleRead(char *buffer, uint64_t length)
+    {
+        const task::TaskImpl &task = task::TaskImpl::GetTask();
+
+        if (!task.HasSystemRights(SYSTEM_CONSOLE_INPUT))
+        {
+            return SYS_NOT_PERMITTED;
+        }
+
+        if (length == 0)
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        uint8_t typed[CONSOLE_READ_MAX] = {};
+        const minstd::byte_region into = minstd::byte_region(typed).subregion(0, length);
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)buffer, typed, into.length()))
+        {
+            return MANAGEMENT_BAD_ADDRESS;
+        }
+
+        const int count = ReadConsole(task, into);
+
+        if (count > 0)
+        {
+            task::CopyToUserSpaceFromKernelSpace((uint64_t)buffer, typed, static_cast<size_t>(count));
+        }
+
+        return count;
+    }
+
+    //  request is a USER pointer.
+
+    int Manage(uint32_t operation, const void *request, uint64_t length)
+    {
+        return ::Manage(task::TaskImpl::GetTask(), operation, reinterpret_cast<uint64_t>(request), length);
+    }
+
+    //  reply is a USER pointer.
+
+    int Inspect(uint32_t subject, uint64_t first, void *reply, uint64_t length)
+    {
+        return ::Inspect(task::TaskImpl::GetTask(), subject, first, reinterpret_cast<uint64_t>(reply), length);
     }
 
     void Exit()
@@ -347,12 +578,58 @@ namespace syscall
     }
 }
 
-extern "C" void *const __system_call_table[] = {(void *)syscall::Write, (void *)syscall::Malloc, (void *)syscall::CloneTask, (void *)syscall::Exit, (void *)syscall::Yield,
-                                               (void *)syscall::FindStatistic, (void *)syscall::ReadStatistic,
-                                               (void *)syscall::FindProcess, (void *)syscall::Sleep,
-                                               (void *)syscall::DeviceOpen, (void *)syscall::InterruptWait, (void *)syscall::InterruptAck,
-                                               (void *)syscall::ChannelOpen, (void *)syscall::ChannelReceive, (void *)syscall::ChannelReply,
-                                               (void *)syscall::ChannelPost, (void *)syscall::InterruptRoute,
-                                               (void *)syscall::DeviceTransfer};
+//  Indexed by system call number and read by the dispatchers in isr_process_management.S.  EL0 gets SYS_NOT_PERMITTED from
+//      an entry that isn't ANY, one that leaves it out included.
+
+typedef enum class SystemCallCallers : uint64_t
+{
+    KERNEL_ONLY = 0,
+    ANY = 1
+} SystemCallCallers;
+
+struct SystemCallEntry
+{
+    void *handler_;
+    SystemCallCallers callers_;
+};
+
+static_assert(sizeof(SystemCallEntry) == (1 << S_SYSTEM_CALL_ENTRY_SHIFT), "the dispatchers index the table by this");
+static_assert(__builtin_offsetof(SystemCallEntry, callers_) == 8, "the EL0 dispatcher loads both fields as a pair");
+
+extern "C" const SystemCallEntry __system_call_table[] = {
+    {(void *)syscall::Write, SystemCallCallers::ANY},
+    {(void *)syscall::Malloc, SystemCallCallers::ANY},
+    {(void *)syscall::CloneTask, SystemCallCallers::KERNEL_ONLY},
+    {(void *)syscall::Exit, SystemCallCallers::ANY},
+    {(void *)syscall::Yield, SystemCallCallers::ANY},
+    {(void *)syscall::FindStatistic, SystemCallCallers::ANY},
+    {(void *)syscall::ReadStatistic, SystemCallCallers::ANY},
+    {(void *)syscall::FindProcess, SystemCallCallers::ANY},
+    {(void *)syscall::Sleep, SystemCallCallers::ANY},
+    {(void *)syscall::DeviceOpen, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptWait, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptAck, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelOpen, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReceive, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReply, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelPost, SystemCallCallers::ANY},
+    {(void *)syscall::InterruptRoute, SystemCallCallers::ANY},
+    {(void *)syscall::DeviceTransfer, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelConnect, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelCall, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelReceiveFrom, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramTakeOver, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramHandOver, SystemCallCallers::ANY},
+    {(void *)syscall::ServerRestart, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramPassState, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramTakeState, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelNotify, SystemCallCallers::ANY},
+    {(void *)syscall::ChannelMapRings, SystemCallCallers::ANY},
+    {(void *)syscall::EventWait, SystemCallCallers::ANY},
+    {(void *)syscall::ProgramPassMoreState, SystemCallCallers::ANY},
+    {(void *)syscall::ConsoleRead, SystemCallCallers::ANY},
+    {(void *)syscall::Manage, SystemCallCallers::ANY},
+    {(void *)syscall::Inspect, SystemCallCallers::ANY},
+};
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

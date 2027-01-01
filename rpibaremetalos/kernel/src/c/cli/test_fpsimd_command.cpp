@@ -412,7 +412,7 @@ namespace cli::commands
             {
                 kernel_checkers[i].Start(0xA500 + i, counter_frequency / HOLDS_PER_SECOND);
 
-                auto forked = context.task_manager_.ForkKernelTask(&kernel_checkers[i], task::TaskDefinition{"FP Kernel Checker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << (i % cores))});
+                auto forked = task::GetTaskManager().ForkKernelTask(&kernel_checkers[i], task::TaskDefinition{"FP Kernel Checker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << (i % cores))});
 
                 failures += Check(context, forked.Successful(), "a kernel checker could not be forked");
                 kernel_ids[i] = forked.Successful() ? forked.Value() : UUID();
@@ -421,7 +421,7 @@ namespace cli::commands
             for (uint32_t i = 0; i < count; i++)
             {
                 const uint64_t seed = 0x5A00 + i;
-                auto forked = context.task_manager_.ForkServiceTask(binary, CHECKER_CASE | (seed << 8),
+                auto forked = task::GetTaskManager().ForkServiceTask(binary, CHECKER_CASE | (seed << 8),
                                                                     task::TaskDefinition{"FP Checker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << (i % cores))});
 
                 checkers[i] = Checker();
@@ -432,7 +432,7 @@ namespace cli::commands
                     checkers[i].id_ = forked.Value();
                     checkers[i].forked_ = true;
 
-                    if (auto found = context.task_manager_.FindTask(forked.Value()))
+                    if (auto found = task::GetTaskManager().FindTask(forked.Value()))
                     {
                         checkers[i].process_id_ = static_cast<task::TaskImpl &>(*found).ProcessId();
                     }
@@ -448,7 +448,7 @@ namespace cli::commands
             {
                 kernel_checkers[i].Stop();
 
-                if (auto found = context.task_manager_.FindTask(kernel_ids[i]))
+                if (auto found = task::GetTaskManager().FindTask(kernel_ids[i]))
                 {
                     found->Join();
                 }
@@ -470,7 +470,7 @@ namespace cli::commands
                     failures++;
                 }
 
-                if (auto found = context.task_manager_.FindTask(checkers[i].id_))
+                if (auto found = task::GetTaskManager().FindTask(checkers[i].id_))
                 {
                     found->Join();
                 }

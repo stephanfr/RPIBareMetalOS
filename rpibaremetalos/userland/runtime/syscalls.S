@@ -115,3 +115,93 @@ sc_DeviceTransfer:
     mov     w8, #SYS_DEVICE_TRANSFER_NUMBER
     svc     #0
     ret
+
+    .globl sc_ChannelConnect
+sc_ChannelConnect:
+    mov     w8, #SYS_CHANNEL_CONNECT_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelCall
+sc_ChannelCall:
+    mov     w8, #SYS_CHANNEL_CALL_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelReceiveFrom
+sc_ChannelReceiveFrom:
+    mov     w8, #SYS_CHANNEL_RECEIVE_FROM_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ProgramTakeOver
+sc_ProgramTakeOver:
+    mov     w8, #SYS_PROGRAM_TAKE_OVER_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ProgramHandOver
+sc_ProgramHandOver:
+    mov     w8, #SYS_PROGRAM_HAND_OVER_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ServerRestart
+sc_ServerRestart:
+    mov     w8, #SYS_SERVER_RESTART_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ProgramPassState
+sc_ProgramPassState:
+    mov     w8, #SYS_PROGRAM_PASS_STATE_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ProgramTakeState
+sc_ProgramTakeState:
+    mov     w8, #SYS_PROGRAM_TAKE_STATE_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelNotify
+sc_ChannelNotify:
+    mov     w8, #SYS_CHANNEL_NOTIFY_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ChannelMapRings
+sc_ChannelMapRings:
+    mov     w8, #SYS_CHANNEL_MAP_RINGS_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_EventWait
+sc_EventWait:
+    mov     w8, #SYS_EVENT_WAIT_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ProgramPassMoreState
+sc_ProgramPassMoreState:
+    mov     w8, #SYS_PROGRAM_PASS_MORE_STATE_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_ConsoleRead
+sc_ConsoleRead:
+    mov     w8, #SYS_CONSOLE_READ_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_Manage
+sc_Manage:
+    mov     w8, #SYS_MANAGE_NUMBER
+    svc     #0
+    ret
+
+    .globl sc_Inspect
+sc_Inspect:
+    mov     w8, #SYS_INSPECT_NUMBER
+    svc     #0
+    ret

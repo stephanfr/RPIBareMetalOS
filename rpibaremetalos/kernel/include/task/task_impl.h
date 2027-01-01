@@ -14,8 +14,10 @@
 #include "devices/physical_timer.h"
 #include "devices/user_device_registry.h"
 #include "devices/user_devices.h"
+#include "task/kernel_trust.h"
 #include "task/channels.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
+#include "services/kept_program_file.h"
 
 #include "platform/exception_manager.h"
 #include "platform/address_space.h"
@@ -282,12 +284,14 @@ namespace task
                 ReleaseUserDevices(user_visible_id_);
             }
 
-            if (channel_capabilities_ != NO_CHANNEL_CAPABILITIES)
+            if (channel_grants_.Any())
             {
-                ReleaseChannels(user_visible_id_);
+                ReleaseChannels(*this);
             }
 
-            if ((device_capabilities_ != NO_DEVICE_CAPABILITIES) || (channel_capabilities_ != NO_CHANNEL_CAPABILITIES))
+            //  A program whose file was refused has no grants to tell it by.
+
+            if (expected_program_.has_value())
             {
                 NotifyProcessReleased(user_visible_id_);
             }
@@ -316,6 +320,29 @@ namespace task
         FullCPUState &ResetTaskInitialFullCPUState();
 
         TaskResultCodes MoveToUserSpace(unsigned long arg);
+
+    protected:
+        const minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> &ProgramToRun() const { return expected_program_; }
+
+        minstd::byte_view KeptProgramFileBytes() const { return kept_program_file_; }
+
+        //  Once: the file it read and runs, for the program manager to take.
+
+        void OfferProgramFile(KeptProgramFilePointer file)
+        {
+            read_program_file_ = minstd::move(file);
+            program_file_offered_.store(true, minstd::memory_order_release);
+        }
+
+        //  Before the task reaches EL0.
+
+        void Grant(const ProgramGrants &grants)
+        {
+            device_capabilities_ = grants.devices_;
+            channel_grants_ = grants.channels_;
+            user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
+            system_rights_ = grants.system_;
+        }
 
     private:
         //  Overridden by ServiceTaskImpl.  Loads the binary into address_space for MoveToUserSpace().
@@ -423,17 +450,27 @@ namespace task
 
         AddressSpace *address_space_ = nullptr;                 //  USER_TASK or SERVICE_TASK only; null = empty TTBR0
         minstd::fixed_string<128> binary_path_;                 //  set by ForkUserTask, read by MoveToUserSpace
-        unsigned long user_arg_ = 0;                            //  the single argument a user task receives in x0
+        unsigned long user_arg_ = 0;                            //  what a user task finds in its start information
         uint64_t user_heap_break_ = USER_HEAP_BASE;
+        uint64_t user_heap_limit_ = USER_HEAP_TOP;              //  a system program's is its record's
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
-        DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, from its fork
-        ChannelCapabilities channel_capabilities_ = NO_CHANNEL_CAPABILITIES;
+        DeviceCapabilities device_capabilities_ = NO_DEVICE_CAPABILITIES;   //  a service task's, set before it reaches EL0
+        ChannelGrants channel_grants_;
+        uint32_t system_rights_ = 0;
+        minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program_;  //  empty: not a system program
+        minstd::byte_view kept_program_file_;                   //  what a program loads from; empty: binary_path_
+        KeptProgramFilePointer read_program_file_;              //  the taker's once program_file_offered_ is set
+        minstd::atomic<bool> program_file_offered_{false};
+        ProcessEvents events_{user_visible_id_};
+        ChannelConnections channel_connections_;
 
         TaskImpl::FullCPUState *initial_full_cpu_state_location_;
 
 
     public:
         AddressSpace *UserAddressSpace() const { return address_space_; }
+
+        bool TrustedAsKernel() const { return IsTrustedAsKernel(type_, address_space_ != nullptr); }
 
         //  The user-visible id: what the task reads from tpidrro_el0, and what its statistics carry.
         //      0 for a task that is not a user task.
@@ -444,9 +481,28 @@ namespace task
 
         DeviceCapabilities GrantedDevices() const { return device_capabilities_; }
 
-        //  The channels it may serve with sc_ChannelOpen.
+        //  The channels it may serve with sc_ChannelOpen, and call with sc_ChannelConnect.
 
-        ChannelCapabilities GrantedChannels() const { return channel_capabilities_; }
+        const ChannelGrants &GrantedChannels() const { return channel_grants_; }
+
+        //  Of uapi/management.h: whether it has all of 'rights'.
+
+        bool HasSystemRights(uint32_t rights) const { return (system_rights_ & rights) == rights; }
+
+        //  For the program manager alone.  Empty if it has read none yet, or loaded from a kept one.
+
+        KeptProgramFilePointer TakeProgramFile()
+        {
+            return program_file_offered_.exchange(false, minstd::memory_order_acquire) ? minstd::move(read_program_file_) : KeptProgramFilePointer();
+        }
+
+        bool Runs(const ExpectedProgram &program) const { return expected_program_.has_value() && (&expected_program_->get() == &program); }
+
+        //  Used only by the task's own system calls, and by the reaper once it can make no more.
+
+        ChannelConnections &ConnectedChannels() { return channel_connections_; }
+
+        ProcessEvents &Events() { return events_; }
 
         bool KillRequested() const { return kill_requested_.load(minstd::memory_order_seq_cst); }
 
@@ -464,6 +520,11 @@ namespace task
         //      faulted in on first touch (demand paging).
 
         uint64_t GrowUserHeap(uint64_t size);
+
+        uint64_t MaxUserHeap() const
+        {
+            return user_heap_limit_ - USER_HEAP_BASE;
+        }
 
         //  Demand-page the page containing user_va if it is an unmapped live-heap or stack
         //      page.  The ONE entry point for both first-touch paths: the EL0 fault handler

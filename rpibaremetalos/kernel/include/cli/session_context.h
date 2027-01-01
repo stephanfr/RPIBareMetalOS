@@ -8,9 +8,7 @@
 
 #include <fixed_string>
 #include <iostream>
-
-#include "services/uuid.h"
-#include "task/tasks.h"
+#include <string_view>
 
 namespace cli
 {
@@ -20,16 +18,8 @@ namespace cli
         CLISessionContext(const CLISessionContext &) = delete;
         CLISessionContext(CLISessionContext &&) = delete;
 
-        CLISessionContext(minstd::istream<char> &input_stream,
-                          minstd::ostream<char> &output_stream,
-                          task::TaskManager &task_manager,
-                          UUID filesystem_id,
-                          const minstd::string &current_directory_path)
-            : input_stream_(input_stream),
-              output_stream_(output_stream),
-              task_manager_(task_manager),
-              current_filesystem_id_(filesystem_id),
-              current_directory_path_(current_directory_path)
+        explicit CLISessionContext(minstd::ostream<char> &output_stream)
+            : output_stream_(output_stream)
         {
         }
 
@@ -52,12 +42,6 @@ namespace cli
             return *this;
         }
 
-        minstd::istream<char> &input_stream_;
         minstd::ostream<char> &output_stream_;
-
-        task::TaskManager &task_manager_;
-
-        UUID current_filesystem_id_;
-        minstd::fixed_string<MAX_FILESYSTEM_PATH_LENGTH> current_directory_path_;
     };
 } // namespace cli

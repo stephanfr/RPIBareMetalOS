@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  Live update.  PREPARE stages and validates a new image, every other core parks in JOIN,
+//  Live update.  PREPARE stages a new image and checks it and its signature, every other core parks in JOIN,
 //      and COMMIT, once they have all arrived, sends every core through the trampoline, which installs the new image.
 //
 //  EL2 reads the kernel's buffer uncached, so the kernel cleans it to the point of coherency before PREPARE.  Code
@@ -26,6 +26,41 @@ static void Publish(void)
 static void WaitForEvent(void)
 {
     __asm__ volatile("wfe" : : : "memory");
+}
+
+//  PREPARE and COMMIT exclude each other and themselves across cores, or one core could restage while another checks or
+//      installs what is staged.  Element n is written only by core n; two cores that try at once may both fail.  It is in
+//      .data, not the state, so a COMMIT that succeeds never lets go: the new image comes with it clear.
+
+static volatile uint32_t updating[MAX_CORES] __attribute__((section(".data"))) = {0};
+
+static void EndUpdateCall(uint32_t core)
+{
+    DSB_SY();
+    updating[core] = 0;
+    DSB_SY();
+}
+
+static int BeginUpdateCall(uint32_t core)
+{
+    if (core >= MAX_CORES)
+    {
+        return 0;
+    }
+
+    updating[core] = 1;
+    DSB_SY();
+
+    for (uint32_t other = 0; other < MAX_CORES; other++)
+    {
+        if ((other != core) && updating[other])
+        {
+            EndUpdateCall(core);
+            return 0;
+        }
+    }
+
+    return 1;
 }
 
 static uint64_t CounterTicks(void)
@@ -85,28 +120,20 @@ static int AllArrived(volatile HypervisorState *state, uint64_t mask)
     return 1;
 }
 
-//  Once stage-2 is on, an unsigned image would let VM 1 replace what protects EL2 from it: only a build that allows
-//      it takes one.  The source must then also be VM 1's own RAM.
+//  Once stage-2 is on, the source must be VM 1's own RAM.
 
 static int64_t Stage2SourceCheck(volatile HypervisorState *state, uint64_t source, uint64_t size)
 {
-    if (!state->stage2_built)
+    if (!state->stage2_built || Stage2RangeIsIdentity(&state->stage2, source, size, STAGE2_ATTRIBUTES_NORMAL))
     {
         return HVC_SUCCESS;
     }
 
-#ifndef HYP_ALLOW_UNSIGNED_UPDATE
-    (void)source;
-    (void)size;
-    return HVC_NOT_SUPPORTED;
-#else
-    return Stage2RangeIsIdentity(&state->stage2, source, size, STAGE2_ATTRIBUTES_NORMAL) ? HVC_SUCCESS
-                                                                                          : HVC_INVALID_PARAMETER;
-#endif
+    return HVC_INVALID_PARAMETER;
 }
 
 //  The trampoline copies the image over EL2's tables while every core walks them, so the image must carry the same.
-//      Checked at COMMIT, not PREPARE, so the ABI tests can stage a hand-built image to exercise COMMIT's refusals.
+//      Checked at COMMIT, not PREPARE, so the ABI tests can stage a small image to exercise COMMIT's refusals.
 
 static int64_t SameTables(uint32_t image_size)
 {
@@ -130,13 +157,10 @@ static int64_t SameTables(uint32_t image_size)
     return HVC_SUCCESS;
 }
 
-//  Copies first and validates the copy, so the kernel can't change the image after the check.
+//  Copies first and checks the copy, so the kernel can't change the image after the check.
 
-uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame)
+static int64_t Prepare(volatile HypervisorState *state, uint64_t source, uint64_t size)
 {
-    volatile HypervisorState *state = HYP_STATE;
-    const uint64_t source = frame->x[1];
-    const uint64_t size = frame->x[2];
     uint32_t image_size = 0;
 
     state->update_staged_image_size = 0;
@@ -159,6 +183,12 @@ uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame)
 
     if (result == HVC_SUCCESS)
     {
+        DSB_SY();
+        result = HypervisorImageAuthenticate((const uint8_t *)HYPERVISOR_STAGING_ADDRESS, image_size);
+    }
+
+    if (result == HVC_SUCCESS)
+    {
         state->update_join_mask = 0;
         state->update_release = 0;
         state->update_abort = 0;
@@ -168,6 +198,19 @@ uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame)
 
         state->update_staged_image_size = image_size;
         DSB_SY();
+    }
+
+    return result;
+}
+
+uint64_t HypervisorUpdatePrepare(HypervisorFrame *frame, uint32_t core)
+{
+    int64_t result = HVC_BUSY;
+
+    if (BeginUpdateCall(core))
+    {
+        result = Prepare(HYP_STATE, frame->x[1], frame->x[2]);
+        EndUpdateCall(core);
     }
 
     frame->x[0] = (uint64_t)result;
@@ -210,24 +253,34 @@ uint64_t HypervisorUpdateJoin(HypervisorFrame *frame, uint32_t board, uint32_t c
     }
 }
 
-//  Any failure aborts the staged update, so no joiner is left waiting.
+//  Stage-2 is on for every core that runs the kernel.
 
-uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t core)
+static uint64_t RunningCores(volatile HypervisorState *state)
 {
-    volatile HypervisorState *state = HYP_STATE;
-    const uint64_t mask = frame->x[1];
+    uint64_t running = 0;
 
-    if ((state->update_staged_image_size == 0) || state->update_release || state->update_abort)
+    for (uint32_t core = 0; core < MAX_CORES; core++)
     {
-        frame->x[0] = (uint64_t)(int64_t)HVC_INVALID_PARAMETER;
-        return HYP_EXIT_ERET;
+        running |= state->stage2_enabled[core] ? (1ull << core) : 0;
     }
 
-    if (HypervisorUpdateMaskCheck(mask, core) != HVC_SUCCESS)
+    return running;
+}
+
+//  Any failure aborts the staged update, so no joiner is left waiting.  On success every core is on its way into the
+//      trampoline.
+
+static int64_t Commit(volatile HypervisorState *state, uint64_t mask, uint32_t core)
+{
+    if ((state->update_staged_image_size == 0) || state->update_release || state->update_abort)
+    {
+        return HVC_INVALID_PARAMETER;
+    }
+
+    if (HypervisorUpdateMaskCheck(mask, core, RunningCores(state)) != HVC_SUCCESS)
     {
         Abort(state);
-        frame->x[0] = (uint64_t)(int64_t)HVC_INVALID_PARAMETER;
-        return HYP_EXIT_ERET;
+        return HVC_INVALID_PARAMETER;
     }
 
     //  Polled rather than WFE: a core that never arrives sends no event to end the wait.
@@ -240,16 +293,14 @@ uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t
         if (CounterTicks() - start > timeout)
         {
             Abort(state);
-            frame->x[0] = (uint64_t)(int64_t)HVC_UPDATE_ABORTED;
-            return HYP_EXIT_ERET;
+            return HVC_UPDATE_ABORTED;
         }
     }
 
     if (SameTables(state->update_staged_image_size) != HVC_SUCCESS)
     {
         Abort(state);
-        frame->x[0] = (uint64_t)(int64_t)HVC_IMAGE_REJECTED;
-        return HYP_EXIT_ERET;
+        return HVC_IMAGE_REJECTED;
     }
 
     InstallTrampoline();
@@ -258,5 +309,26 @@ uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t
     state->update_release = 1;
     Publish();
 
-    return HYP_EXIT_TRAMPOLINE(HYP_UPDATE_ROLE_COMMITTER, board, core);
+    return HVC_SUCCESS;
+}
+
+uint64_t HypervisorUpdateCommit(HypervisorFrame *frame, uint32_t board, uint32_t core)
+{
+    int64_t result = HVC_BUSY;
+
+    if (BeginUpdateCall(core))
+    {
+        result = Commit(HYP_STATE, frame->x[1], core);
+
+        if (result == HVC_SUCCESS)
+        {
+            return HYP_EXIT_TRAMPOLINE(HYP_UPDATE_ROLE_COMMITTER, board, core);
+        }
+
+        EndUpdateCall(core);
+    }
+
+    frame->x[0] = (uint64_t)result;
+
+    return HYP_EXIT_ERET;
 }

@@ -6,6 +6,7 @@
 
 #include "psci.h"
 
+#include "boot_check.h"
 #include "power_management.h"
 
 
@@ -76,6 +77,9 @@ int64_t MonitorHandleSMC(uint64_t function_id,
 
         case SUPERVISOR_SIP_PM_BASE:
             return (int64_t)MonitorPMBaseAddress();
+
+        case SUPERVISOR_SIP_BOOT_CHECK_TICKS:
+            return MonitorBootCheckTicks(arg0);
 
         default:
             return PSCI_RET_NOT_SUPPORTED;

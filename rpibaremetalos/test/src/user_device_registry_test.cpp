@@ -103,6 +103,20 @@ namespace
         CHECK_FALSE(FindUserDevice(RPIBoardType::RPI5, DEVICE_NAME_USB, descriptor));
     }
 
+    TEST(UserDeviceRegistryTests, EveryBoardMayHaveAFramebufferWhoseAddressIsFilledInAtBoot)
+    {
+        for (const RPIBoardType board : BOARDS)
+        {
+            UserDeviceDescriptor descriptor{};
+
+            CHECK_TRUE(FindUserDevice(board, DEVICE_NAME_FRAMEBUFFER, descriptor));
+            CHECK_EQUAL(static_cast<int>(UserDeviceId::FRAMEBUFFER), static_cast<int>(descriptor.id));
+            CHECK_EQUAL(0ULL, descriptor.registers_physical);
+            CHECK_EQUAL(0ULL, descriptor.registers_size);
+            CHECK_EQUAL(static_cast<int>(Interrupts::NO_SUCH_INTERRUPT), static_cast<int>(descriptor.interrupt));
+        }
+    }
+
     TEST(UserDeviceRegistryTests, LookupByNameAndByIdAgree)
     {
         for (RPIBoardType board : BOARDS)
@@ -137,7 +151,7 @@ namespace
             {
                 UserDeviceDescriptor descriptor{};
 
-                if (!FindUserDevice(board, static_cast<UserDeviceId>(id), descriptor))
+                if (!FindUserDevice(board, static_cast<UserDeviceId>(id), descriptor) || (descriptor.id == UserDeviceId::FRAMEBUFFER))
                 {
                     continue;
                 }
@@ -151,6 +165,31 @@ namespace
         }
 
         CHECK_TRUE(USER_DEVICE_BASE + (static_cast<uint64_t>(UserDeviceId::COUNT) * USER_DEVICE_SLOT) <= USER_DEVICE_TOP);
+    }
+
+    TEST(UserDeviceRegistryTests, DmaMemoryLiesBetweenItsRegistersAndTheNextDevice)
+    {
+        uint32_t with_dma_memory = 0;
+
+        for (const RPIBoardType board : BOARDS)
+        {
+            for (uint32_t id = 0; id < static_cast<uint32_t>(UserDeviceId::COUNT); id++)
+            {
+                UserDeviceDescriptor descriptor{};
+
+                if (!FindUserDevice(board, static_cast<UserDeviceId>(id), descriptor) || (descriptor.dma_size == 0))
+                {
+                    continue;
+                }
+
+                CHECK_EQUAL(0ULL, descriptor.dma_size % 0x1000);
+                CHECK_TRUE(descriptor.registers_size <= DEVICE_DMA_OFFSET);
+                CHECK_TRUE(DEVICE_DMA_OFFSET + descriptor.dma_size <= USER_DEVICE_SLOT);
+                with_dma_memory++;
+            }
+        }
+
+        CHECK_TRUE(with_dma_memory != 0);
     }
 
     TEST(UserDeviceRegistryTests, EachDeviceHasItsOwnCapabilityBit)

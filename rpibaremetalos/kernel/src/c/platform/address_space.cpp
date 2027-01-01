@@ -5,6 +5,7 @@
  */
 
 #include "platform/address_space.h"
+#include "platform/user_page_access.h"
 
 #include <atomic>
 #include <string.h>
@@ -323,15 +324,7 @@ bool AddressSpace::MapPages(uint64_t user_va, uint64_t physical_base, uint64_t s
             //      must not keep pointing at it.  The space may be installed (a driver opening a
             //      device), so the walker may have cached them.
 
-            for (uint64_t undo = 0; undo < offset; undo += PAGE_SIZE)
-            {
-                *L3EntryFor(user_va + undo, false) = 0;
-            }
-
-            if (offset != 0)
-            {
-                asm volatile("dsb ishst\n tlbi aside1is, %0\n dsb ish\n isb" ::"r"(static_cast<uint64_t>(asid_) << 48) : "memory");
-            }
+            UnmapPages(user_va, offset);
 
             return false;
         }
@@ -367,6 +360,48 @@ bool AddressSpace::MapPages(uint64_t user_va, uint64_t physical_base, uint64_t s
     {
         owned_[owned_count_++] = OwnedBlock{physical_base, size};
     }
+
+    return true;
+}
+
+void AddressSpace::UnmapPages(uint64_t user_va, uint64_t size)
+{
+    if (size == 0)
+    {
+        return;
+    }
+
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    {
+        uint64_t *entry = L3EntryFor(user_va + offset, false);
+
+        if (entry != nullptr)
+        {
+            *entry = 0;
+        }
+    }
+
+    asm volatile("dsb ishst\n tlbi aside1is, %0\n dsb ish\n isb" ::"r"(static_cast<uint64_t>(asid_) << 48) : "memory");
+}
+
+bool AddressSpace::IsMapped(uint64_t user_va) const
+{
+    const uint64_t *entry = L3EntryFor(user_va);
+
+    return (entry != nullptr) && (*entry != 0);
+}
+
+bool AddressSpace::PrepareTables(uint64_t user_va, uint64_t size)
+{
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    {
+        if (L3EntryFor(user_va + offset, true) == nullptr)
+        {
+            return false;
+        }
+    }
+
+    asm volatile("dsb ishst" ::: "memory");
 
     return true;
 }
@@ -460,6 +495,14 @@ bool AddressSpace::Translate(uint64_t user_va, uint64_t &physical_out) const
         return false;
     }
 
+    VMSAv8_64_DESCRIPTOR desc{};
+    desc.Raw64 = *entry;
+
+    if (!KernelMayCopyThrough(desc.MemAttr))
+    {
+        return false;
+    }
+
     physical_out = DescriptorPhysical(*entry) | (user_va & (PAGE_SIZE - 1));
 
     return true;
@@ -489,7 +532,7 @@ bool AddressSpace::TranslateForWrite(uint64_t user_va, uint64_t &physical_out) c
     //      become a valid destination merely by not being read-only.  UXN == 0 additionally
     //      refuses executable pages, so no I-cache maintenance is ever needed after a write.
 
-    if ((desc.S2AP != EL1_READ_WRITE_EL0_READ_WRITE) || (desc.UXN == 0))
+    if ((desc.S2AP != EL1_READ_WRITE_EL0_READ_WRITE) || (desc.UXN == 0) || !KernelMayCopyThrough(desc.MemAttr))
     {
         return false;
     }

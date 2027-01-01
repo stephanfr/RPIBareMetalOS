@@ -7,8 +7,8 @@
 //  The network stack's limits in this kernel.  The kernel's makefiles build minimaltcpip with it, and everything that
 //      includes the library's headers must see it too.
 //
-//  Each board chooses its TCP buffers' sizes, PlatformInfo::GetTcpBufferSizes(): the two here are only what create()
-//      would use if given none, which must still hold twice MAX_TCP_READ.
+//  The network service gives its stack TCP buffers of a size for the board: the two here are only what create() would use if
+//      given none, which must still hold twice MAX_TCP_READ.
 
 namespace minimaltcpip
 {

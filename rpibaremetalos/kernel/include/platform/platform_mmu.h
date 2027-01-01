@@ -9,6 +9,7 @@
 #include <array>
 
 #include "asm_globals.h"
+#include "boot_bundle_config.h"
 #include "hypervisor_config.h"
 
 #include "platform/address_space_layout.h"
@@ -224,6 +225,19 @@ protected:
         asm volatile("dsb sy" ::: "memory");
     }
 
+    //  Core 0's move from the early tables.  Secondary cores take the published ones in start.S.
+
+    void EnableMMU() override
+    {
+        PublishBootPageTableBases((uint64_t)&kernel_page_table_[0]);
+
+        const uint64_t kernel_table = KernelVirtualAddressToPhysical((uint64_t)&kernel_page_table_[0]);
+
+        ReplaceEarlyPageTables(__boot_ttbr0_base, kernel_table);
+        EnableMMUTables(__boot_ttbr0_base, kernel_table); //  for strict alignment, decided since the first call
+        ForbidWritableExecution();
+    }
+
     //  Normal non-cacheable, for memory something else reads and writes uncached: the DMA block (the VideoCore) and
     //      the hypervisor pool (EL2, MMU off).  A cacheable mapping would let speculative reads bring stale lines back.
 
@@ -237,6 +251,72 @@ protected:
             .AF = AccessFlag::ACCESSED,
             .Address = (uintptr_t)block << granule_size_shift_,
         };
+    }
+
+    //  Last in every board's constructor: whatever mapped a block, no EL executes it.  Then the kernel's own image gets
+    //      its page permissions.
+
+    void RestrictPermissions()
+    {
+        for (uint64_t i = 0; i < number_of_pagetable_entries_; i++)
+        {
+            ForbidExecution(Stage2map1to1_[i].Raw64);
+
+            //  The first level holds tables, and on the Pi 5 1 GB device blocks too.
+
+            ForbidExecution(kernel_page_table_[i]);
+        }
+
+        static_assert(BOOT_BUNDLE_SIZE == BYTES_1M * 2, "the boot bundle is one level-1 block");
+        Stage2map1to1_[BOOT_BUNDLE_ADDRESS / level1_blocksize_].S2AP = Stage2AccessPermission::EL1_READ_ONLY;
+
+        MapKernelImageByPage();
+    }
+
+    static void ForbidExecution(uint64_t &raw_descriptor)
+    {
+        VMSAv8_64_DESCRIPTOR descriptor;
+        descriptor.Raw64 = raw_descriptor;
+
+        if (descriptor.EntryType == TableType::BLOCK_TABLE)
+        {
+            descriptor.UXN = 1;
+            descriptor.PXN = 1;
+            raw_descriptor = descriptor.Raw64;
+        }
+    }
+
+    //  The 2 MB blocks holding code or read-only data go through a page table each, placed after the board's own tables:
+    //      code read-only and executable, read-only data read-only, and the rest of those blocks as before.
+
+    void MapKernelImageByPage()
+    {
+        const uint64_t code = KernelVirtualAddressToPhysical((uint64_t)&__start);
+        const uint64_t read_only_data = KernelVirtualAddressToPhysical((uint64_t)&__rodata_start);
+        const uint64_t writable = KernelVirtualAddressToPhysical((uint64_t)&__rodata_end);
+
+        const uint64_t pages_per_block = level1_blocksize_ / level2_blocksize_;
+        VMSAv8_64_DESCRIPTOR *pages = Stage2map1to1_ + number_of_pagetable_entries_;
+
+        for (uint64_t block = code / level1_blocksize_; block <= (writable - 1) / level1_blocksize_; block++)
+        {
+            VMSAv8_64_DESCRIPTOR page = Stage2map1to1_[block];
+            page.EntryType = TableType::PAGE_TABLE;
+
+            for (uint64_t i = 0; i < pages_per_block; i++)
+            {
+                const uint64_t address = (block * level1_blocksize_) + (i * level2_blocksize_);
+                const bool read_only = (address >= code) && (address < writable);
+
+                page.Address = address / level2_blocksize_;
+                page.S2AP = read_only ? Stage2AccessPermission::EL1_READ_ONLY : Stage2AccessPermission::EL1_READ_WRITE;
+                page.PXN = (read_only && (address < read_only_data)) ? 0 : 1;
+                pages[i] = page;
+            }
+
+            Stage2map1to1_[block].Raw64 = KernelVirtualAddressToPhysical((uintptr_t)pages) | TableType::PAGE_TABLE;
+            pages += pages_per_block;
+        }
     }
 
     //  Each board's constructor declares its own carve-outs once its block
@@ -267,6 +347,7 @@ protected:
         const uint64_t top = (uint64_t)videocore_memory_start_ + videocore_memory_size_;
 
         AddReservedRegion(base, top - base);
+        AddReservedRegion(BOOT_BUNDLE_ADDRESS, BOOT_BUNDLE_SIZE);
     }
 
     minstd::array<ReservedMemoryRegion, MAX_RESERVED_MEMORY_REGIONS> reserved_regions_;

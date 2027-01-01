@@ -16,6 +16,8 @@ SECTIONS
      */
     .text : {
         KEEP(*(.text.boot))
+        ASSERT(. <= MONITOR_BOOT_MAX, "supervisor: .text.boot runs into the area the firmware writes");
+        . = MONITOR_FIRMWARE_AREA_END;
         *(.text .text.*)
     }
 

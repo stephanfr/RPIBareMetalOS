@@ -3,10 +3,13 @@
 // license that can be found in the LICENSE file.
 
 #include "devices/video/video_framebuffer.h"
-#include "platform/address_space_layout.h"
 
-uint64_t VideoFrameBuffer::allocated_physical_base_ = 0;
-uint64_t VideoFrameBuffer::allocated_size_in_bytes_ = 0;
+#include <string.h>
+
+#include "asm_utility.h"
+#include "platform/address_space_layout.h"
+#include "platform/gpu_mailbox.h"
+#include "platform/gpu_mailbox_messages.h"
 
 bool VideoFrameBuffer::Allocate()
 {
@@ -50,7 +53,7 @@ bool VideoFrameBuffer::AllocateBuffers(uint32_t requested_width, uint32_t reques
     SetVirtualOffsetTag setVirtualOffsetTag(0, 0);
     SetColourDepthTag setColourDepthTag(REQUESTED_DEPTH_BITS_PER_PIXEL);
     SetPixelOrderTag setPixelOrderTag(FrameBufferPixelOrder::RGB);
-    AllocateFrameBufferTag allocateFrameBufferTag(ALLOCATE_ALIGNMENT_BYTES);
+    AllocateFrameBufferTag allocateFrameBufferTag(PAGE_SIZE);
     GetPitchTag getPitchTag;
 
     GPUMailboxPropertyMessage allocateMessage(setPhysicalWidthHeightTag,
@@ -108,24 +111,33 @@ bool VideoFrameBuffer::AllocateBuffers(uint32_t requested_width, uint32_t reques
         return false;
     }
 
-    bytes_per_pixel_ = bytes_per_pixel;
-
     //  See AllocateFrameBufferTag's comment in gpu_mailbox_messages.h --
     //      the GPU has historically returned a "bus address" with the top
     //      bits used as a cache-alias selector rather than a plain ARM
     //      physical address. Masking them off is the standard Pi3/4/5
     //      convention.
 
-    allocated_physical_base_ = base_address_raw & 0x3FFFFFFF;
-    allocated_size_in_bytes_ = size_in_bytes;
+    const uint64_t physical_base = base_address_raw & 0x3FFFFFFF;
 
-    base_address_ = reinterpret_cast<volatile uint8_t *>(PhysicalToKernelVirtualAddress(static_cast<uintptr_t>(allocated_physical_base_)));
+    if ((physical_base % PAGE_SIZE) != 0)
+    {
+        return false;
+    }
+
+    //  The kernel maps the VideoCore's memory non-cacheable, but the early page tables didn't.
+
+    const uint64_t pixels = PhysicalToKernelVirtualAddress(physical_base);
+
+    memset(reinterpret_cast<void *>(pixels), 0, size_in_bytes);
+    CleanAndInvalidateToPointOfCoherency(pixels, size_in_bytes);
+
+    physical_base_ = physical_base;
     size_in_bytes_ = size_in_bytes;
     pitch_ = pitch;
     width_ = applied_width;
     height_ = applied_height;
+    bytes_per_pixel_ = bytes_per_pixel;
     buffer_count_ = buffers;
-    draw_buffer_ = 0;
     shown_buffer_ = 0;
 
     return true;
@@ -149,41 +161,4 @@ bool VideoFrameBuffer::Show(uint32_t buffer)
     shown_buffer_ = buffer;
 
     return true;
-}
-
-void VideoFrameBuffer::ScrollUp(uint32_t rows, uint32_t fill_color)
-{
-    if (!IsAllocated() || (rows == 0))
-    {
-        return;
-    }
-
-    uint32_t words_per_row = pitch_ / 4;
-    uint32_t shift_words = words_per_row * rows;
-    uint32_t total_words = words_per_row * height_;
-
-    volatile uint32_t *base = reinterpret_cast<volatile uint32_t *>(RowAt(0));
-
-    //  The copy below moves whole 32-bit words regardless of depth, so the fill
-    //      value must be the native pixel replicated across the word -- at 16bpp
-    //      one word covers two pixels.
-
-    uint32_t i = 0;
-
-    while (i + shift_words < total_words)
-    {
-        base[i] = base[i + shift_words];
-        i++;
-    }
-
-    uint32_t native = NativePixel(fill_color);
-    uint32_t fill_word = (bytes_per_pixel_ == 2) ? ((native & 0xFFFF) | (native << 16)) : native;
-    
-    while (i < total_words)
-    {
-        base[i] = fill_word;
-        i++;
-    }
-
-    FlushRect(0, 0, width_, height_);
 }

@@ -4,7 +4,7 @@
 The Pi 4 and Pi 5's WiFi chip (CYW43455) needs firmware that is under the Cypress/Infineon licence, so it isn't in
 this repository.  Run `make wifi-firmware` in `rpibaremetalos/` once: it downloads a pinned copy into
 `rpibaremetalos/wifi-firmware/` and checks it, and every build after that puts it in `/firmware` on the boot partition
-(`image/firmware/` and `sd.img`).  Copy `image/firmware/` to the SD card's boot partition with the rest of `image/`.
+(`image/debug/firmware/`, and QEMU's `sd.img`).  It goes on the SD card with the rest of `image/debug/`.
 At the CLI, `wifi start` (or `wifi start GB`, with a country code) loads it, and `wifi scan` lists the networks in range.
 
 `wifi join <ssid> [passphrase] [band 2.4|5]` joins an open or WPA2-PSK network (quote either if it has spaces), and
@@ -15,7 +15,8 @@ there (`wifi band any` stops it; `wifi band` alone shows it).
 
 Once joined, the network is the `wlan0` interface: it gets an address by DHCP, and `net`, `ping` and `nslookup` work
 over it.  `test wifi [PEER] [NAME]` checks all of that against the network joined, pinging PEER (the gateway unless
-given; some routers answer no pings) and looking up NAME, then kills the WiFi driver and checks it comes back.
+given; some routers answer no pings) and looking up NAME, then swaps and kills the WiFi driver and the
+network service, and checks that the network comes back each time.
 `net ipv6 wlan0` turns IPv6 on too: a link-local address, then what the network's router advertises, by SLAAC or
 DHCPv6, and `net` shows how it stands.  A link-local address names its interface, as in `ping fe80::1%wlan0`.
 `net trace wlan0` captures the ARP, unicast IPv4 and IPv6 frames that follow, and `net trace wlan0 show` lists them,

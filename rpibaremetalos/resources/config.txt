@@ -12,18 +12,22 @@ armstub=supervisor.bin
 os_check=0
 pciex4_reset=0
 
-#  The EL2 hypervisor, a separate file on this partition (rpibaremetalos/hypervisor).  The kernel refuses to boot
-#      without a compatible one at this address.
-initramfs hypervisor.bin 0x40000
+#  What must be in memory before the SD card can be read: the EL2 hypervisor, and the console's and SD card's drivers
+#      (include/boot_bundle_config.h).  Nothing boots without it at this address.
+initramfs boot_bundle.bin 0x8000000
 
 #  Specify the load address explicitly.
 kernel_address=0x80000
 
 core_freq_min=500
-hdmi_force_hotplug=1
 
 #  The Pi 3's SDHOST runs from SOC_CORE, which scales with load; fixed so the driver's dividers are stable.
 [pi3]
 core_freq=400
 core_freq_min=400
+hdmi_force_hotplug=1
+
+#  Not for the Pi 4: it would claim a monitor on HDMI 0, and one on HDMI 1 alone would show nothing.
+[pi5]
+hdmi_force_hotplug=1
 [all]

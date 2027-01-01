@@ -33,6 +33,8 @@
 
 //  SDEDM (offset 0x34): the FSM in bits 3:0, and the FIFO thresholds.
 
+#define SDEDM_FSM_MASK           0x0000000Fu
+#define SDEDM_IDENTMODE          0x00000000u
 #define SDEDM_DATAMODE           0x00000001u
 #define SDEDM_READWAIT           0x00000004u
 #define SDEDM_WRITESTART1        0x0000000Au
@@ -49,6 +51,21 @@
 //      bits, and NEW always set.
 
 uint32_t SdhostCommandFor(uint32_t sdhci_command);
+
+//  The words the FIFO has for a read, or has room for in a write, from an SDEDM value.
+
+uint32_t SdhostFifoWords(uint32_t edm, bool write);
+
+//  Where a transfer whose last word has gone through the FIFO stands, from an SDEDM value.
+
+typedef enum class SdhostTransferEnd : uint32_t
+{
+    RUNNING = 0,
+    IDLE,
+    WAITING_FOR_MORE //  over, but the FSM needs FORCE_DATA_MODE or it rejects the next command
+} SdhostTransferEnd;
+
+SdhostTransferEnd SdhostTransferEndOf(uint32_t edm, bool write);
 
 //  The SDCDIV divider for 'target_hz' from a 'base_hz' core clock: SD clock = base / (divider + 2), so the divider
 //      is max(0, ceil(base / target) - 2), capped at 0x7FF.

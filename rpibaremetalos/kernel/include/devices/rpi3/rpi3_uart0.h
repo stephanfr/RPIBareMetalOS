@@ -73,6 +73,11 @@ public:
         return PL011UARTBase::TryGetc(c);
     }
 
+    uint32_t LineSpeed() const override
+    {
+        return PL011UARTBase::LineSpeed();
+    }
+
 private:
 
     void RequestGPUClock()

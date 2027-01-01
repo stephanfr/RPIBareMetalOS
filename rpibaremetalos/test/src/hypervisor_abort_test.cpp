@@ -39,7 +39,7 @@ namespace
 #pragma GCC diagnostic ignored "-Wunused-variable"
     TEST_GROUP(HypervisorInjectAbortTests)
     {
-        HypervisorInjectedAbort injected{};
+        HypervisorInjectedException injected{};
     };
 #pragma GCC diagnostic pop
 
@@ -127,6 +127,22 @@ namespace
         CHECK(HypervisorInjectAbort(StageTwoAbort(ESR_EC_DABT_CURRENT, false), SPSR_EL1H, VBAR_EL1, SCTLR_EL1, &injected) != 0);
         CHECK(HypervisorInjectAbort(StageTwoAbort(ESR_EC_DABT_LOWER, false), 0x10, VBAR_EL1, SCTLR_EL1, &injected) != 0);
         CHECK(HypervisorInjectAbort(StageTwoAbort(ESR_EC_DABT_LOWER, false), 0x9, VBAR_EL1, SCTLR_EL1, &injected) != 0);
+    }
+
+    TEST(HypervisorInjectAbortTests, ARefusedInstructionIsUndefinedWhereItRan)
+    {
+        const uint64_t sources[][2] = {{SPSR_EL0T, 0x400}, {SPSR_EL1T, 0x000}, {SPSR_EL1H, 0x200}};
+
+        for (const auto &source : sources)
+        {
+            CHECK_EQUAL(0U, HypervisorInjectUndefined(source[0], VBAR_EL1, SCTLR_EL1, &injected));
+            CHECK_EQUAL(VBAR_EL1 + source[1], injected.vector);
+            CHECK_EQUAL(ESR_IL, injected.esr_el1);
+            CHECK_EQUAL(SPSR_ENTRY_EL1H, injected.spsr_el2);
+        }
+
+        CHECK(HypervisorInjectUndefined(0x10, VBAR_EL1, SCTLR_EL1, &injected) != 0);
+        CHECK(HypervisorInjectUndefined(0x9, VBAR_EL1, SCTLR_EL1, &injected) != 0);
     }
 
 #pragma GCC diagnostic push

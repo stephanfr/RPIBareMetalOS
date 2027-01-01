@@ -5,11 +5,10 @@
 //  The EL0 side of the address-space tests.  Built as a fixed-address flat binary linked
 //      at S_USER_IMAGE_BASE (see user/user.template.ld) and loaded by LoadUserBinary().
 //
-//  main() receives ONE unsigned long in x0 -- there is no argv/envp yet -- so the case
-//      number and its payload are packed into it:
+//  The case number and its payload are packed into the start information's one argument:
 //
-//      case    = arg & 0xFF
-//      payload = arg >> 8
+//      case    = argument & 0xFF
+//      payload = argument >> 8
 //
 //  Cases:
 //
@@ -30,16 +29,34 @@
 //                                                         -> killed by the abort EL2 injects (a service)
 //      18 -> the device calls on the test timer; payload holds CASE_18_* flags.  Reports 0x1800 + its failure count
 //                in the gauge, then waits for the kernel to set it to 2 (a service)
-//      19 -> serves the test-echo channel until asked to exit or crash (a service; the driver manager's test-echo
+//      19 -> serves the test-echo channel until asked to exit or crash (a service; the program manager's test-echo
 //                driver runs it from the copy embedded in the kernel).  With CASE_19_CHECKS it first reports 0x1900 +
 //                its start-up failures in the gauge.  With CASE_19_EXPECT_* it only checks that opening the channel
 //                is refused, and reports 0x1900 + its failure count as case 18 does
 //      20 -> checks its FP/SIMD registers start at zero and survive switches and syscalls; reports 0x2000 + its failure
 //                count in the gauge, then waits for the kernel to set it to 2 (a service)
-
+//      21 -> the kernel-only clone call  -> refused, its result pointers not written
+//      22 -> calls a kernel function that only returns, payload bytes into the kernel's linear map
+//                                                         -> permission fault (UXN)
+//      23 -> a client of the test-echo channel, which a case 19 process serves; payload holds CASE_23_* flags.  Reports
+//                0x2300 + its failure count as case 18 does
+//      24 -> checks its start information; the public statistic holds the first bytes of its random numbers.  Reports
+//                0x2400 + its failure count as case 18 does (a service)
+//      25 -> write the start information       -> permission fault (RO)
+//      26 -> takes the test NIC's packet rings from the kernel and echoes frames through them until the gauge is
+//                CASE_26_STOP; payload holds CASE_26_* flags.  Its counter is the frames echoed, its public statistic the
+//                times it attached.  Reports 0x2600 + its failure count when it starts to echo, and again as case 18 does
+//      27 -> a client of the network service, over the test NIC; payload holds CASE_27_* flags.  Reports 0x2700 + its
+//                failure count as case 18 does; with CASE_27_UNTIL_STOPPED also once connected, and then streams until the
+//                gauge is CASE_27_STOP
+//      28 -> asks for the console's input, a halt, a kernel command and the drivers' state, as only the command line may  -> refused
+//      29 -> reads a debug register            -> EL2 traps it, and it is undefined
 
 #include <stdint.h>
 
+#include "network.h"
+#include "packet_ring.h"
+#include "start_information.h"
 #include "system_calls.h"
 #include "user_address_space.h"
 
@@ -123,6 +140,7 @@ static int WaitForTheKernel(const char *timeout_message)
 
 //  Cases 18 and 19: sets the gauge to 'report', then waits up to 10 s for the kernel to set it to 2.
 
+#define CASE_24_REPORT          0x2400LL
 #define CASE_18_REPORT          0x1800LL
 #define CASE_18_EXPECT_DENIED   0x1             /* forked without the capability */
 #define CASE_18_EXPECT_BUSY     0x2             /* forked while another process owns the timer */
@@ -232,6 +250,15 @@ static int TestDeviceCalls(unsigned long flags)
     failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)KERNEL_VA_BASE, 4, DEVICE_TRANSFER_TO_BUFFER) == DEVICE_BAD_ADDRESS,
                       "case 18: FAIL a transfer into kernel memory was not refused\n");
 
+    //  Its own registers, mapped for it to read and write, but not memory the kernel copies through.
+
+    failures += Check(sc_FindProcess(HELLO_BINARY_PATH, 0, (uint32_t *)(registers + TIMER_C3)) == USER_STATISTIC_BAD_ADDRESS,
+                      "case 18: FAIL a result into the device's registers was not refused\n");
+    failures += Check(sc_FindProcess((const char *)registers, 0, words) == USER_STATISTIC_INVALID_ARGUMENT,
+                      "case 18: FAIL a string in the device's registers was not refused\n");
+    failures += Check(sc_DeviceTransfer(timer, TIMER_CLO, (void *)registers, 1, DEVICE_TRANSFER_TO_DEVICE) == DEVICE_BAD_ADDRESS,
+                      "case 18: FAIL a transfer from the device's registers was not refused\n");
+
     const uint32_t before = DeviceRead32(registers + TIMER_CLO);
     sc_Sleep(2000);
     failures += Check(DeviceRead32(registers + TIMER_CLO) - before >= 2 * TIMER_TICKS_PER_MS, "case 18: FAIL the timer's counter did not advance\n");
@@ -269,16 +296,26 @@ static int TestDeviceCalls(unsigned long flags)
 #define CASE_19_REPORT          0x1900LL
 #define CASE_19_EXPECT_DENIED   0x1             /* forked without the capability */
 #define CASE_19_EXPECT_BUSY     0x2             /* forked while another process serves the channel */
+#define CASE_19_EXPECT_CYCLE    0x8             /* forked with the capability to call the channel too */
 #define CASE_19_CHECKS          0x4             /* nobody calls until it reports its start-up checks in the gauge */
+
+#define CASE_19_NEVER_READY     0x10            /* never takes over */
+#define CASE_19_KEEPS_SERVING   0x20            /* won't hand over the first time it is told to quiesce */
+#define CASE_19_DIES_ADOPTING   0x40            /* exits once it has taken over */
+#define CASE_19_SLOW_TO_QUIESCE 0x80            /* takes 300 ms to hand over */
 
 #define ECHO_OP_ECHO            1               /* replies with each byte of the request plus one */
 #define ECHO_OP_SLOW            2               /* sleeps for the little-endian milliseconds in bytes 1-4, then replies */
 #define ECHO_OP_STATUS          3               /* replies with its failure count, then the replies the kernel dropped */
-#define ECHO_OP_OVERSIZE        4               /* tries replies too long, then replies with 8 bytes of 0x44 */
+#define ECHO_OP_OVERSIZE        4               /* a byte n: replies too long in the n-th of four ways */
 #define ECHO_OP_EXIT            5               /* exits without replying */
 #define ECHO_OP_DATA            6               /* replies with the data's length, and the data with each byte complemented */
 #define ECHO_OP_CRASH           7               /* writes to the kernel's memory, and is killed */
 #define ECHO_OP_HANG            8               /* spins at EL0 without replying, until it is killed */
+#define ECHO_OP_WHO             9               /* replies with the process id of the request's sender */
+#define ECHO_OP_EXITS           10              /* replies with how many clients have exited, then the last one's process id */
+#define ECHO_OP_HEAP            11              /* asks for a page of heap, and replies with 1 if it got one, else 0 */
+#define ECHO_OP_STATE           12              /* replies with the swaps since the driver last started, then the failures all of them counted */
 
 #define ECHO_DATA_SIZE          0x10000         /* the test-echo channel's data area */
 
@@ -296,6 +333,11 @@ static int TestChannelRefused(unsigned long flags)
         return Check(opened == CHANNEL_NOT_PERMITTED, "case 19: FAIL served a channel without the capability\n");
     }
 
+    if (flags & CASE_19_EXPECT_CYCLE)
+    {
+        return Check(opened == CHANNEL_CYCLE, "case 19: FAIL served a channel it may call\n");
+    }
+
     return Check(opened == CHANNEL_BUSY, "case 19: FAIL served a channel another process serves\n");
 }
 
@@ -307,6 +349,112 @@ static void PutWord(volatile uint8_t *bytes, uint32_t value)
     }
 }
 
+static uint32_t GetWord(const volatile uint8_t *bytes)
+{
+    uint32_t value = 0;
+
+    for (int i = 0; i < 4; i++)
+    {
+        value |= (uint32_t)bytes[i] << (8 * i);
+    }
+
+    return value;
+}
+
+//  What the test-echo driver passes on at a swap: how many there have been, its failures, and a pattern, in as many pieces as the
+//      kernel takes.
+
+#define STATE_PIECES        4
+#define LAST_PIECE_LENGTH   100
+
+static uint8_t driver_state[PROGRAM_STATE_MAX];
+
+static uint8_t DriverStateByte(uint32_t index, uint32_t swaps)
+{
+    return (uint8_t)((index * 7) + (index >> 8) + swaps);
+}
+
+static int PassProgramState(uint32_t swaps, uint32_t failures)
+{
+    PutWord(driver_state, swaps);
+    PutWord(driver_state + 4, failures);
+
+    for (uint32_t i = 8; i < sizeof(driver_state); i++)
+    {
+        driver_state[i] = DriverStateByte(i, swaps);
+    }
+
+    int result = sc_ProgramPassState(driver_state, sizeof(driver_state));
+
+    for (uint32_t piece = 1; (piece < STATE_PIECES) && (result == PROGRAM_SUCCESS); piece++)
+    {
+        for (uint32_t i = 0; i < sizeof(driver_state); i++)
+        {
+            driver_state[i] = DriverStateByte(i, swaps + piece);
+        }
+
+        result = sc_ProgramPassMoreState(driver_state, (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH);
+    }
+
+    return result;
+}
+
+static int TakeMorePieces(uint32_t swaps)
+{
+    int same = 1;
+
+    for (uint32_t piece = 1; piece < STATE_PIECES; piece++)
+    {
+        const uint64_t expected = (piece < STATE_PIECES - 1) ? sizeof(driver_state) : LAST_PIECE_LENGTH;
+        uint64_t length = 0;
+
+        same = same && (sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == expected);
+
+        for (uint32_t i = 0; i < expected; i++)
+        {
+            same = same && (driver_state[i] == DriverStateByte(i, swaps + piece));
+        }
+    }
+
+    return same;
+}
+
+static uint32_t TakeProgramState(uint32_t *swaps)
+{
+    uint32_t failures = 0;
+    uint64_t length = 1;
+
+    *swaps = 0;
+
+    const int too_small = sc_ProgramTakeState(driver_state, sizeof(driver_state) - 1, &length);
+
+    if (length != 0)
+    {
+        int same = 1;
+
+        failures += Check((too_small == PROGRAM_STATE_TOO_LONG) && (length == sizeof(driver_state)), "case 19: FAIL state over the capacity was not refused\n");
+        failures += Check((sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == sizeof(driver_state)),
+                          "case 19: FAIL the passed state was not given\n");
+
+        *swaps = GetWord(driver_state) + 1;
+        failures += GetWord(driver_state + 4);
+
+        for (uint32_t i = 8; i < sizeof(driver_state); i++)
+        {
+            same = same && (driver_state[i] == DriverStateByte(i, *swaps - 1));
+        }
+
+        failures += Check(same, "case 19: FAIL the passed state differs\n");
+        failures += Check(TakeMorePieces(*swaps - 1), "case 19: FAIL a further piece of state differs\n");
+    }
+
+    failures += Check((sc_ProgramTakeState(driver_state, sizeof(driver_state), &length) == PROGRAM_SUCCESS) && (length == 0), "case 19: FAIL state was given twice\n");
+    failures += Check(sc_ProgramTakeState(driver_state, sizeof(driver_state), (uint64_t *)KERNEL_VA_BASE) == PROGRAM_BAD_ADDRESS,
+                      "case 19: FAIL a kernel address for the state's length was not refused\n");
+
+    return failures;
+}
+
 static void ServeEchoChannel(unsigned long flags)
 {
     uint32_t channel = 0;
@@ -315,16 +463,41 @@ static void ServeEchoChannel(unsigned long flags)
     uint64_t data_length = 0;
     uint32_t failures = 0;
     uint32_t abandoned = 0;
+    uint32_t exited_clients = 0;
+    uint32_t last_exited = 0;
+    uint32_t swaps = 0;
+    int kept_serving = 0;
+    int passes_nothing = 0;
+    ChannelRequest from;
+
+    if (flags & CASE_19_NEVER_READY)
+    {
+        for (;;)
+        {
+            sc_Sleep(1000000);
+        }
+    }
+
+    //  Before it takes over: from then on it serves the channel, opened or not.
 
     failures += Check(sc_ChannelOpen("no-such-channel", &channel, &page, &data_size) == CHANNEL_NOT_FOUND, "case 19: FAIL an unknown channel was not refused\n");
     failures += Check(sc_ChannelReceive(0, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a receive on an unopened channel was not refused\n");
     failures += Check(sc_ChannelReply(0x100, 0, 0) == CHANNEL_INVALID_HANDLE, "case 19: FAIL a bad handle was not refused\n");
+
+    failures += Check(sc_ProgramTakeOver() == PROGRAM_SUCCESS, "case 19: FAIL it could not take over\n");
+
+    if (flags & CASE_19_DIES_ADOPTING)
+    {
+        return;
+    }
 
     if (sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &channel, &page, &data_size) != CHANNEL_SUCCESS)
     {
         sc_Write("case 19: FAIL the test-echo channel did not open\n");
         return;
     }
+
+    failures += TakeProgramState(&swaps);
 
     uint32_t reopened = 0xFFFFFFFF;
     uint64_t page_again = 0;
@@ -336,15 +509,22 @@ static void ServeEchoChannel(unsigned long flags)
     failures += Check(data_size == ECHO_DATA_SIZE, "case 19: FAIL the data area is the wrong size\n");
     failures += Check((page >= S_USER_CHANNEL_BASE) && (page + CHANNEL_DATA_OFFSET + data_size <= S_USER_CHANNEL_TOP),
                       "case 19: FAIL mapped outside the channel memory\n");
+    failures += Check(sc_ProgramTakeOver() == PROGRAM_SUCCESS, "case 19: FAIL taking over again was refused\n");
     failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a reply with no request was not refused\n");
-    failures += Check(sc_ChannelReply(channel, 0, data_size + 1) == CHANNEL_TOO_LONG, "case 19: FAIL a reply with too much data was not refused\n");
     failures += Check(sc_ChannelReceive(channel, 20000, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
                       "case 19: FAIL a kernel address for the data length was not refused\n");
+    failures += Check(sc_ChannelReceiveFrom(channel, 20000, (ChannelRequest *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 19: FAIL a kernel address for the request was not refused\n");
 
     //  Only while nobody calls: as a managed driver, its first request may already be waiting.
 
     if (flags & CASE_19_CHECKS)
     {
+        failures += Check(sc_ChannelNotify(channel, 0xFFFFFFFE) == CHANNEL_NO_CLIENT, "case 19: FAIL notified a process that isn't a client\n");
+        failures += Check(sc_ChannelNotify(channel, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 19: FAIL signalled itself\n");
+        failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handed over with no swap\n");
+        failures += Check(sc_ProgramPassState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed state on with no swap\n");
+        failures += Check(sc_ProgramPassMoreState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed more state on with no swap\n");
         failures += Check(sc_ChannelReceive(channel, 20000, &data_length) == CHANNEL_TIMED_OUT, "case 19: FAIL a receive with no caller did not time out\n");
         UserGaugeSet(&hello_gauge, CASE_19_REPORT + failures);
     }
@@ -355,7 +535,55 @@ static void ServeEchoChannel(unsigned long flags)
 
     for (;;)
     {
-        const int length = sc_ChannelReceive(channel, ECHO_IDLE_US, &data_length);
+        const int length = sc_ChannelReceiveFrom(channel, ECHO_IDLE_US, &from);
+
+        data_length = from.data_length;
+
+        if (length == CHANNEL_CLIENT_EXITED)
+        {
+            exited_clients++;
+            last_exited = from.client;
+            continue;
+        }
+
+        if (length == CHANNEL_QUIESCE)
+        {
+            if (flags & CASE_19_KEEPS_SERVING)
+            {
+                failures += (kept_serving == 0) ? Check(PassProgramState(1000, 1000) == PROGRAM_SUCCESS, "case 19: FAIL passing state on was refused\n") : 0;
+                kept_serving = 1;
+                sc_Sleep(10000);
+                continue;
+            }
+
+            if (flags & CASE_19_SLOW_TO_QUIESCE)
+            {
+                sc_Sleep(300000);
+            }
+
+            //  After a swap called off, whose state must be gone, it hands over without any.
+
+            if (!passes_nothing)
+            {
+                failures += Check(sc_ProgramPassState(driver_state, PROGRAM_STATE_MAX + 1) == PROGRAM_STATE_TOO_LONG, "case 19: FAIL too much state was not refused\n");
+                failures += Check(sc_ProgramPassState((const void *)KERNEL_VA_BASE, 8) == PROGRAM_BAD_ADDRESS, "case 19: FAIL state from the kernel was not refused\n");
+                failures += Check(PassProgramState(swaps + 1, failures) == PROGRAM_SUCCESS, "case 19: FAIL passing state on was refused\n");
+                failures += Check(PassProgramState(swaps, failures) == PROGRAM_SUCCESS, "case 19: FAIL passing state on again was refused\n");
+                failures += Check(sc_ProgramPassMoreState(driver_state, 1) == PROGRAM_STATE_TOO_LONG, "case 19: FAIL too many pieces of state were not refused\n");
+            }
+
+            failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handing over returned\n");
+            continue;
+        }
+
+        if (kept_serving)
+        {
+            failures += Check(sc_ProgramHandOver() == PROGRAM_NO_SWAP, "case 19: FAIL handed over to a swap called off\n");
+            failures += Check(sc_ProgramPassState(driver_state, 8) == PROGRAM_NO_SWAP, "case 19: FAIL passed state to a swap called off\n");
+            passes_nothing = 1;
+            flags &= ~(unsigned long)CASE_19_KEEPS_SERVING;
+            kept_serving = 0;
+        }
 
         if (length == CHANNEL_TIMED_OUT)
         {
@@ -419,18 +647,47 @@ static void ServeEchoChannel(unsigned long flags)
                 result = sc_ChannelReply(channel, 8, 0);
                 break;
 
-            case ECHO_OP_OVERSIZE:
-                failures += Check(sc_ChannelReply(channel, CHANNEL_MESSAGE_MAX + 1, 0) == CHANNEL_TOO_LONG, "case 19: FAIL an overlong reply was not refused\n");
-                failures += Check(sc_ChannelReply(channel, 16, 0) == CHANNEL_TOO_LONG, "case 19: FAIL a reply longer than the caller takes was not refused\n");
-                failures += Check(sc_ChannelReply(channel, 8, 1) == CHANNEL_TOO_LONG, "case 19: FAIL data the caller doesn't take was not refused\n");
+            case ECHO_OP_WHO:
+                PutWord(reply, from.client);
+                result = sc_ChannelReply(channel, 4, 0);
+                break;
 
-                for (int i = 0; i < 8; i++)
-                {
-                    reply[i] = 0x44;
-                }
-
+            case ECHO_OP_HEAP:
+                PutWord(reply, ((long)sc_Malloc(4096) > 0) ? 1 : 0);
+                PutWord(reply + 4, 0);
                 result = sc_ChannelReply(channel, 8, 0);
                 break;
+
+            case ECHO_OP_STATE:
+                PutWord(reply, swaps);
+                PutWord(reply + 4, failures);
+                result = sc_ChannelReply(channel, 8, 0);
+                break;
+
+            case ECHO_OP_EXITS:
+                PutWord(reply, exited_clients);
+                PutWord(reply + 4, last_exited);
+                result = sc_ChannelReply(channel, 8, 0);
+                break;
+
+            case ECHO_OP_OVERSIZE:
+            {
+                //  For a caller with room for 8 bytes and no data.
+
+                static const struct
+                {
+                    uint64_t length;
+                    uint64_t data_length;
+                } replies[] = {{CHANNEL_MESSAGE_MAX + 1, 0}, {16, 0}, {8, 1}, {8, ECHO_DATA_SIZE + 1}};
+
+                const uint32_t way = request[1] % 4;
+
+                //  The refused reply answered the request all the same.
+
+                failures += Check(sc_ChannelReply(channel, replies[way].length, replies[way].data_length) == CHANNEL_TOO_LONG, "case 19: FAIL a reply too long was not refused\n");
+                failures += Check(sc_ChannelReply(channel, 8, 0) == CHANNEL_NOT_SERVING, "case 19: FAIL a second reply was not refused\n");
+                break;
+            }
 
             case ECHO_OP_EXIT:
                 return;
@@ -454,6 +711,812 @@ static void ServeEchoChannel(unsigned long flags)
 
         failures += Check(result == CHANNEL_SUCCESS, "case 19: FAIL a reply was refused\n");
     }
+}
+
+//  Case 23.
+
+#define CASE_23_REPORT          0x2300LL
+#define CASE_23_EXPECT_DENIED   0x1             /* forked without the capability */
+#define CASE_23_EXPECT_UNSERVED 0x2             /* forked while no process serves the channel */
+#define CASE_23_HOLD            0x4             /* reports, then makes a call it is killed in */
+#define CASE_23_HUNG            0x8             /* hangs the driver, and has it restarted */
+
+#define CLIENT_TIMEOUT_US       1000000
+
+static uint8_t client_out[ECHO_DATA_SIZE + 8];
+static uint8_t client_in[ECHO_DATA_SIZE + 8];
+
+static int EchoWorks(uint32_t channel)
+{
+    const uint8_t question[3] = {ECHO_OP_ECHO, 20, 30};
+    uint8_t answer[8] = {0};
+    ChannelClientCall call = {.request = question, .request_length = sizeof(question), .reply = answer, .reply_capacity = sizeof(answer),
+                              .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+    return (sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (call.reply_length == 3) && (call.data_in_length == 0) &&
+           (answer[0] == ECHO_OP_ECHO + 1) && (answer[1] == 21) && (answer[2] == 31);
+}
+
+static int DataWorks(uint32_t channel, uint64_t length)
+{
+    const uint8_t question[1] = {ECHO_OP_DATA};
+    uint8_t answer[4] = {0};
+
+    //  Off a page boundary, so the copies cross pages unevenly.
+
+    uint8_t *out = client_out + 3;
+    uint8_t *in = client_in + 5;
+
+    for (uint64_t i = 0; i < length; i++)
+    {
+        out[i] = (uint8_t)((i * 11) + (i >> 8));
+        in[i] = 0;
+    }
+
+    ChannelClientCall call = {.request = question, .request_length = sizeof(question), .reply = answer, .reply_capacity = sizeof(answer),
+                              .data_out = out, .data_out_length = length, .data_in = in, .data_in_capacity = length,
+                              .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+    if ((sc_ChannelCall(channel, &call) != CHANNEL_SUCCESS) || (call.data_in_length != length) || (GetWord(answer) != length))
+    {
+        return 0;
+    }
+
+    for (uint64_t i = 0; i < length; i++)
+    {
+        if (in[i] != (uint8_t)~out[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+//  A call with one of its addresses replaced: refused, and the channel still works.
+
+static int BadAddressRefused(uint32_t channel, ChannelClientCall call)
+{
+    return (sc_ChannelCall(channel, &call) == CHANNEL_BAD_ADDRESS) && EchoWorks(channel);
+}
+
+static int CallEchoChannel(unsigned long flags)
+{
+    uint32_t channel = 0xFFFFFFFF;
+    uint64_t data_size = 0;
+    int failures = 0;
+
+    if (flags & CASE_23_EXPECT_DENIED)
+    {
+        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) == CHANNEL_NOT_PERMITTED,
+                          "case 23: FAIL connected without the capability\n");
+        failures += Check(channel == 0xFFFFFFFF, "case 23: FAIL a refused connect wrote a handle\n");
+
+        //  Every handle there could be.
+
+        const uint8_t question[1] = {ECHO_OP_ECHO};
+        ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = 1000};
+
+        for (uint32_t handle = 0; handle < 32; handle++)
+        {
+            failures += Check(sc_ChannelCall(handle, &call) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called a channel without connecting\n");
+            failures += Check(sc_ServerRestart(handle) == CHANNEL_INVALID_HANDLE, "case 23: FAIL restarted a driver without connecting\n");
+        }
+
+        return failures;
+    }
+
+    failures += Check(sc_ChannelConnect("no-such-channel", &channel, &data_size) == CHANNEL_NOT_FOUND, "case 23: FAIL an unknown channel was not refused\n");
+
+    const uint8_t early[1] = {ECHO_OP_ECHO};
+    ChannelClientCall unconnected = {.request = early, .request_length = sizeof(early), .timeout_microseconds = 1000};
+
+    for (uint32_t handle = 0; handle < 32; handle++)
+    {
+        failures += Check(sc_ChannelCall(handle, &unconnected) == CHANNEL_INVALID_HANDLE, "case 23: FAIL called before connecting\n");
+    }
+
+    failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, (uint32_t *)KERNEL_VA_BASE, &data_size) == CHANNEL_BAD_ADDRESS,
+                      "case 23: FAIL a kernel address for the handle was not refused\n");
+
+    if (sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) != CHANNEL_SUCCESS)
+    {
+        return failures + Check(0, "case 23: FAIL the test-echo channel did not connect\n");
+    }
+
+    uint32_t again = 0xFFFFFFFF;
+
+    failures += Check((sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &again, &data_size) == CHANNEL_SUCCESS) && (again == channel),
+                      "case 23: FAIL connecting again gave a different answer\n");
+    failures += Check(data_size == ECHO_DATA_SIZE, "case 23: FAIL the data area is the wrong size\n");
+
+    uint8_t answer[8] = {0};
+
+    if (flags & CASE_23_EXPECT_UNSERVED)
+    {
+        const uint8_t question[1] = {ECHO_OP_ECHO};
+        ChannelClientCall call = {.request = question, .request_length = sizeof(question), .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+        return failures + Check(sc_ChannelCall(channel, &call) == CHANNEL_NO_SERVER, "case 23: FAIL a call nobody serves was not refused\n");
+    }
+
+    if (flags & CASE_23_HOLD)
+    {
+        const uint8_t slow[5] = {ECHO_OP_SLOW, 0xD0, 0x07, 0, 0};       //  2 s
+        ChannelClientCall call = {.request = slow, .request_length = sizeof(slow), .reply = answer, .reply_capacity = sizeof(answer),
+                                  .timeout_microseconds = CHANNEL_WAIT_FOREVER};
+
+        UserGaugeSet(&hello_gauge, CASE_23_REPORT + failures);
+        sc_ChannelCall(channel, &call);
+
+        return failures + Check(0, "case 23: FAIL NOT KILLED\n");
+    }
+
+    if (flags & CASE_23_HUNG)
+    {
+        const uint8_t hang[1] = {ECHO_OP_HANG};
+        ChannelClientCall call = {.request = hang, .request_length = sizeof(hang), .reply = answer, .reply_capacity = sizeof(answer),
+                                  .timeout_microseconds = CHANNEL_HUNG_US};
+
+        failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a call to a hung driver did not time out\n");
+        failures += Check(sc_ServerRestart(channel) == CHANNEL_SUCCESS, "case 23: FAIL a hung driver was not restarted\n");
+        failures += Check(sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED, "case 23: FAIL one call allowed two restarts\n");
+        failures += Check(EchoWorks(channel), "case 23: FAIL the hung driver's successor did not answer\n");
+
+        return failures;
+    }
+
+    uint64_t page = 0;
+
+    failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &again, &page, &data_size) == CHANNEL_NOT_PERMITTED,
+                      "case 23: FAIL served a channel it may only call\n");
+    failures += Check(sc_ChannelReceive(channel, 1000, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL received from a channel it may only call\n");
+    failures += Check(sc_ChannelReply(channel, 0, 0) == CHANNEL_INVALID_HANDLE, "case 23: FAIL replied on a channel it may only call\n");
+
+    for (int i = 0; i < 20; i++)
+    {
+        failures += Check(EchoWorks(channel), "case 23: FAIL an echo came back wrong\n");
+    }
+
+    failures += Check(DataWorks(channel, 1) && DataWorks(channel, 4096) && DataWorks(channel, ECHO_DATA_SIZE), "case 23: FAIL data came back wrong\n");
+
+    const uint8_t who[1] = {ECHO_OP_WHO};
+    const ChannelClientCall ask = {.request = who, .request_length = sizeof(who), .reply = answer, .reply_capacity = sizeof(answer),
+                                   .timeout_microseconds = CLIENT_TIMEOUT_US};
+    ChannelClientCall call = ask;
+
+    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (GetWord(answer) == ProcessId()),
+                      "case 23: FAIL the driver was given another sender\n");
+
+    void *const kernel = (void *)KERNEL_VA_BASE;
+
+    failures += Check((sc_ChannelCall(channel, (ChannelClientCall *)kernel) == CHANNEL_BAD_ADDRESS) && EchoWorks(channel),
+                      "case 23: FAIL a call in kernel memory was not refused\n");
+
+    call = ask;
+    call.request = kernel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a request in kernel memory was not refused\n");
+
+    call = ask;
+    call.reply = kernel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a reply into kernel memory was not refused\n");
+
+    call = ask;
+    call.reply = (void *)CallEchoChannel;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL a reply over read-only memory was not refused\n");
+
+    call = ask;
+    call.data_out = kernel;
+    call.data_out_length = 16;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL data from kernel memory was not refused\n");
+
+    const uint8_t data_request[1] = {ECHO_OP_DATA};
+
+    call = ask;
+    call.request = data_request;
+    call.data_out = client_out;
+    call.data_out_length = 16;
+    call.data_in = kernel;
+    call.data_in_capacity = 16;
+    failures += Check(BadAddressRefused(channel, call), "case 23: FAIL data into kernel memory was not refused\n");
+
+    call = ask;
+    call.request = client_out;
+    call.request_length = CHANNEL_MESSAGE_MAX + 1;
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG, "case 23: FAIL a request too long was not refused\n");
+
+    call = ask;
+    call.data_out = client_out;
+    call.data_out_length = ECHO_DATA_SIZE + 1;
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG, "case 23: FAIL too much data was not refused\n");
+
+    uint8_t small_answer[8] = {0};
+    const uint8_t oversize[2] = {ECHO_OP_OVERSIZE, 1};
+
+    call = ask;
+    call.request = oversize;
+    call.request_length = sizeof(oversize);
+    call.reply = small_answer;
+    call.reply_capacity = sizeof(small_answer);
+    failures += Check((sc_ChannelCall(channel, &call) == CHANNEL_TOO_LONG) && (call.reply_length == 0) && EchoWorks(channel),
+                      "case 23: FAIL a reply too long for its buffer didn't end the call\n");
+
+    //  The driver sleeps 300 ms and this gives up after 50.  The next call waits for the late reply.
+
+    const uint8_t slow[5] = {ECHO_OP_SLOW, 0x2C, 0x01, 0, 0};
+
+    call = ask;
+    call.request = slow;
+    call.request_length = sizeof(slow);
+    call.timeout_microseconds = 50000;
+    failures += Check(sc_ChannelCall(channel, &call) == CHANNEL_TIMED_OUT, "case 23: FAIL a slow call did not time out\n");
+    failures += Check((sc_ServerRestart(channel) == CHANNEL_NOT_PERMITTED) && EchoWorks(channel), "case 23: FAIL a slow driver could be restarted\n");
+
+    return failures;
+}
+
+//  Case 26.
+
+#define CASE_26_REPORT          0x2600LL
+#define CASE_26_SERVES          0x1             /* serves the test-echo channel too, and waits for both in one receive */
+#define CASE_26_EXPECT_BUSY     0x2             /* forked while another client has the rings */
+#define CASE_26_STOP            3               /* what the kernel sets the gauge to */
+
+#define RING_FRAMES             200             /* in a round */
+#define RING_IN_FLIGHT          24              /* so an echo always finds room */
+#define RING_WAIT_US            100000
+#define RING_POLL_US            1               /* 0 waits forever */
+#define RING_ROUND_SECONDS      10
+
+typedef struct RingClient
+{
+    uint32_t nic;
+    uint32_t echo;                              /* the channel it serves, with CASE_26_SERVES */
+    volatile uint8_t *echo_page;
+    uint32_t serves;
+    volatile uint8_t *data;
+    uint32_t token;
+    uint32_t tx_head;
+    uint32_t rx_tail;
+    uint32_t attached;                          /* how many times */
+} RingClient;
+
+static volatile uint32_t *RingIndex(const RingClient *client, uint32_t offset)
+{
+    return (volatile uint32_t *)(client->data + offset);
+}
+
+static uint32_t RingToken(const RingClient *client)
+{
+    volatile PacketRingStatus *status = (volatile PacketRingStatus *)(client->data + PACKET_RING_STATUS_OFFSET);
+
+    for (;;)
+    {
+        const uint32_t before = __atomic_load_n(&status->sequence, __ATOMIC_ACQUIRE);
+        const uint32_t token = status->token;
+
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+
+        if (((before & 1) == 0) && (status->sequence == before))
+        {
+            return token;
+        }
+
+        sc_Yield();
+    }
+}
+
+static int TryAttach(const RingClient *client, uint32_t token, int32_t *result)
+{
+    const PacketRingAttachRequest request = {PACKET_RING_REQUEST_ATTACH, token};
+    PacketRingAttachReply reply = {0};
+    ChannelClientCall call = {.request = &request, .request_length = sizeof(request), .reply = &reply, .reply_capacity = sizeof(reply),
+                              .timeout_microseconds = 2 * CLIENT_TIMEOUT_US};
+    const int called = sc_ChannelCall(client->nic, &call);
+
+    *result = reply.result;
+
+    return called;
+}
+
+//  The driver may be killed while it has the request, so this tries again.
+
+static int AttachRings(RingClient *client)
+{
+    for (int i = 0; i < 5; i++)
+    {
+        int32_t result = -1;
+
+        client->token++;
+
+        if ((TryAttach(client, client->token, &result) == CHANNEL_SUCCESS) && (result == 0))
+        {
+            client->tx_head = 0;
+            client->rx_tail = 0;
+            client->attached++;
+            UserGaugeSet(&hello_public, client->attached);
+            return 1;
+        }
+
+        sc_Sleep(RING_WAIT_US);
+    }
+
+    return 0;
+}
+
+//  Returns the events, or 0 at the timeout.  A request that comes meanwhile is answered.
+
+static uint64_t AwaitRingEvent(const RingClient *client, uint64_t timeout_us)
+{
+    uint64_t events = 0;
+
+    if (!client->serves)
+    {
+        return (sc_EventWait(timeout_us, &events) == CHANNEL_SUCCESS) ? events : 0;
+    }
+
+    const int length = sc_ChannelReceive(client->echo, timeout_us, 0);
+
+    if (length >= 0)
+    {
+        client->echo_page[CHANNEL_REPLY_OFFSET] = (uint8_t)(client->echo_page[CHANNEL_REQUEST_OFFSET] + 1);
+        sc_ChannelReply(client->echo, 1, 0);
+        return CHANNEL_EVENT_BIT(client->nic);
+    }
+
+    return ((length == CHANNEL_EVENT) && (sc_EventWait(EVENT_NO_WAIT, &events) == CHANNEL_SUCCESS)) ? events : 0;
+}
+
+static uint32_t RingFrameLength(uint32_t index)
+{
+    return 60 + (index * 13) % (PACKET_RING_MAX_FRAME - 60 + 1);
+}
+
+static void SendRingFrame(RingClient *client, uint32_t index)
+{
+    volatile uint8_t *slot = client->data + PACKET_RING_TX_OFFSET + (client->tx_head & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
+    volatile uint8_t *frame = slot + PACKET_RING_FRAME_OFFSET;
+    const uint32_t length = RingFrameLength(index);
+
+    *(volatile uint16_t *)slot = (uint16_t)length;
+
+    for (uint32_t i = 0; i < length; i++)
+    {
+        frame[i] = (uint8_t)((index * 7) + i);
+    }
+
+    frame[12] = (uint8_t)(TEST_NIC_ETHERTYPE >> 8);
+    frame[13] = (uint8_t)TEST_NIC_ETHERTYPE;
+
+    client->tx_head++;
+    __atomic_store_n(RingIndex(client, PACKET_RING_TX_HEAD_OFFSET), client->tx_head, __ATOMIC_RELEASE);
+}
+
+//  The echo is the frame with its two addresses swapped.
+
+static int TakeRingFrame(RingClient *client, uint32_t index)
+{
+    const volatile uint8_t *slot = client->data + PACKET_RING_RX_OFFSET + (client->rx_tail & (PACKET_RING_SLOTS - 1)) * PACKET_RING_SLOT_SIZE;
+    const volatile uint8_t *frame = slot + PACKET_RING_FRAME_OFFSET;
+    const uint32_t length = RingFrameLength(index);
+    int intact = (*(const volatile uint16_t *)slot == length);
+
+    for (uint32_t i = 0; intact && (i < length); i++)
+    {
+        const uint32_t sent_at = (i < PACKET_RING_MAC_LENGTH) ? (i + PACKET_RING_MAC_LENGTH)
+                                                             : (i < 2 * PACKET_RING_MAC_LENGTH) ? (i - PACKET_RING_MAC_LENGTH) : i;
+
+        intact = (i == 12) || (i == 13) || (frame[i] == (uint8_t)((index * 7) + sent_at));
+    }
+
+    client->rx_tail++;
+    __atomic_store_n(RingIndex(client, PACKET_RING_RX_TAIL_OFFSET), client->rx_tail, __ATOMIC_RELEASE);
+
+    return intact;
+}
+
+//  RING_FRAMES frames out and back, started again if a new driver has to be attached to.  Returns how many checks failed.
+
+static int EchoRound(RingClient *client)
+{
+    const uint64_t deadline = CounterTicks() + (RING_ROUND_SECONDS * CounterFrequency());
+    uint32_t sent = 0;
+    uint32_t echoed = 0;
+    int missed = 0;
+
+    while (echoed < RING_FRAMES)
+    {
+        if (CounterTicks() > deadline)
+        {
+            return Check(0, "case 26: FAIL echoes stopped arriving\n");
+        }
+
+        if (RingToken(client) != client->token)
+        {
+            if (!AttachRings(client))
+            {
+                return Check(0, "case 26: FAIL a new driver could not be attached to\n");
+            }
+
+            sent = 0;
+            echoed = 0;
+        }
+
+        const uint32_t before = sent;
+
+        while ((sent < RING_FRAMES) && (sent - echoed < RING_IN_FLIGHT))
+        {
+            SendRingFrame(client, sent++);
+        }
+
+        if (sent != before)
+        {
+            const int notified = sc_ChannelNotify(client->nic, CHANNEL_SERVER);
+
+            if ((notified != CHANNEL_SUCCESS) && (notified != CHANNEL_NO_SERVER))
+            {
+                return Check(0, "case 26: FAIL the driver could not be signalled\n");
+            }
+        }
+
+        //  Every time, as a driver on the same core can have a frame waiting whenever this looks.  An event it takes is for
+        //      frames that the next line sees.
+
+        if (client->serves)
+        {
+            (void)AwaitRingEvent(client, RING_POLL_US);
+        }
+
+        const uint32_t waiting = __atomic_load_n(RingIndex(client, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) - client->rx_tail;
+
+        if (waiting == 0)
+        {
+            const uint64_t events = AwaitRingEvent(client, RING_WAIT_US);
+
+            if ((events & ~CHANNEL_EVENT_BIT(client->nic)) != 0)
+            {
+                return Check(0, "case 26: FAIL an event for a channel it is no client of\n");
+            }
+
+            //  Once, the frame may have come just as the wait ended.
+
+            missed = ((events == 0) && (__atomic_load_n(RingIndex(client, PACKET_RING_RX_HEAD_OFFSET), __ATOMIC_ACQUIRE) != client->rx_tail)) ? missed + 1 : 0;
+
+            if (missed > 1)
+            {
+                return Check(0, "case 26: FAIL no event came for a frame\n");
+            }
+
+            continue;
+        }
+
+        if (RingToken(client) != client->token)
+        {
+            continue;
+        }
+
+        if (waiting > PACKET_RING_SLOTS)
+        {
+            return Check(0, "case 26: FAIL the receive ring's head was impossible\n");
+        }
+
+        for (uint32_t i = 0; i < waiting; i++)
+        {
+            if (!TakeRingFrame(client, echoed++))
+            {
+                return Check(0, "case 26: FAIL an echo was not the frame sent\n");
+            }
+        }
+    }
+
+    UserCounterIncrement(&hello_counter, RING_FRAMES);
+
+    return 0;
+}
+
+//  Before it is a client of anything.
+
+static int CheckUnconnected(void)
+{
+    uint64_t result = 0;
+    int failures = 0;
+
+    for (uint32_t handle = 0; handle < 32; handle++)
+    {
+        failures += Check(sc_ChannelMapRings(handle, &result) == CHANNEL_INVALID_HANDLE, "case 26: FAIL mapped rings without connecting\n");
+        failures += Check(sc_ChannelNotify(handle, CHANNEL_SERVER) == CHANNEL_INVALID_HANDLE, "case 26: FAIL signalled a driver without connecting\n");
+        failures += Check(sc_ChannelNotify(handle, ProcessId()) == CHANNEL_INVALID_HANDLE, "case 26: FAIL notified a client without serving\n");
+    }
+
+    failures += Check(sc_EventWait(EVENT_NO_WAIT, &result) == CHANNEL_TIMED_OUT, "case 26: FAIL an event before it was a client\n");
+    failures += Check(sc_EventWait(20000, &result) == CHANNEL_TIMED_OUT, "case 26: FAIL a wait for events did not time out\n");
+    failures += Check(sc_EventWait(EVENT_NO_WAIT, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 26: FAIL a kernel address for the events was not refused\n");
+
+    return failures;
+}
+
+static int UseRings(unsigned long flags)
+{
+    static RingClient client;
+    uint64_t data_size = 0;
+    uint64_t data = 0;
+    uint64_t again = 0;
+    int32_t result = 0;
+    int failures = CheckUnconnected();
+
+    client.serves = (flags & CASE_26_SERVES) != 0;
+    client.token = ProcessId() << 8;
+
+    if (client.serves)
+    {
+        uint64_t page = 0;
+
+        failures += Check(sc_ChannelOpen(CHANNEL_NAME_TEST_ECHO, &client.echo, &page, &data_size) == CHANNEL_SUCCESS,
+                          "case 26: FAIL the test-echo channel did not open\n");
+        client.echo_page = (volatile uint8_t *)page;
+    }
+    else
+    {
+        failures += Check(sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &client.echo, &data_size) == CHANNEL_SUCCESS,
+                          "case 26: FAIL the test-echo channel did not connect\n");
+        failures += Check(sc_ChannelMapRings(client.echo, &data) == CHANNEL_NOT_PERMITTED, "case 26: FAIL mapped rings a channel doesn't have\n");
+        failures += Check(sc_ChannelNotify(client.echo, CHANNEL_SERVER) == CHANNEL_NOT_PERMITTED, "case 26: FAIL signalled a driver without rings\n");
+    }
+
+    if ((failures != 0) || (sc_ChannelConnect(CHANNEL_NAME_TEST_NIC, &client.nic, &data_size) != CHANNEL_SUCCESS))
+    {
+        return failures + Check(0, "case 26: FAIL no test-nic channel\n");
+    }
+
+    if (flags & CASE_26_EXPECT_BUSY)
+    {
+        failures += Check(sc_ChannelMapRings(client.nic, &data) == CHANNEL_BUSY, "case 26: FAIL mapped rings another client has\n");
+        failures += Check((TryAttach(&client, 1, &result) == CHANNEL_SUCCESS) && (result == -1), "case 26: FAIL attached to rings another client has\n");
+        return failures;
+    }
+
+    failures += Check(sc_ChannelNotify(client.nic, ProcessId()) == CHANNEL_INVALID_HANDLE, "case 26: FAIL notified a client as a client\n");
+    failures += Check(sc_ChannelMapRings(client.nic, (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS,
+                      "case 26: FAIL a kernel address for the rings was not refused\n");
+
+    if ((sc_ChannelMapRings(client.nic, &data) != CHANNEL_SUCCESS) || (data < S_USER_CHANNEL_BASE) || (data + data_size > S_USER_CHANNEL_TOP))
+    {
+        return failures + Check(0, "case 26: FAIL the rings could not be mapped\n");
+    }
+
+    failures += Check((sc_ChannelMapRings(client.nic, &again) == CHANNEL_SUCCESS) && (again == data), "case 26: FAIL mapping again gave a different answer\n");
+    client.data = (volatile uint8_t *)data;
+
+    failures += Check((TryAttach(&client, 0, &result) == CHANNEL_SUCCESS) && (result == -1), "case 26: FAIL attached with token 0\n");
+
+    if (!AttachRings(&client))
+    {
+        return failures + Check(0, "case 26: FAIL could not attach\n");
+    }
+
+    const volatile PacketRingStatus *status = (const volatile PacketRingStatus *)(client.data + PACKET_RING_STATUS_OFFSET);
+
+    failures += Check((status->token == client.token) && (status->link_up == 1) && (status->mtu == PACKET_RING_MAX_FRAME - 14) && (status->mac[0] == 0x02),
+                      "case 26: FAIL the driver's status was wrong\n");
+    failures += EchoRound(&client);
+
+    UserGaugeSet(&hello_gauge, CASE_26_REPORT + failures);
+
+    while ((failures == 0) && (UserStatisticGet(&hello_gauge) != CASE_26_STOP))
+    {
+        failures += EchoRound(&client);
+    }
+
+    return failures;
+}
+
+//  Case 27.
+
+#define CASE_27_REPORT          0x2700LL
+#define CASE_27_LEAVE_OPEN      0x1             /* exits with its connections open */
+#define CASE_27_UNTIL_STOPPED   0x2
+#define CASE_27_STOP            3
+
+#define NETWORK_SHARE           4               /* the connections one program may have */
+#define NETWORK_WAIT_SECONDS    10
+#define NETWORK_EVENT_WAIT_US   100000
+
+static int AskService(uint32_t channel, const NetworkRequest *request, uint64_t out_length, NetworkReply *reply)
+{
+    ChannelClientCall call = {.request = request, .request_length = sizeof(*request), .reply = reply, .reply_capacity = sizeof(*reply),
+                              .data_out = client_out, .data_out_length = out_length, .data_in = client_in, .data_in_capacity = ECHO_DATA_SIZE,
+                              .timeout_microseconds = CHANNEL_HUNG_US};
+
+    return (sc_ChannelCall(channel, &call) == CHANNEL_SUCCESS) && (call.reply_length == sizeof(*reply)) && (call.data_in_length == reply->length);
+}
+
+//  Asks until it isn't NETWORK_WOULD_BLOCK, waiting for an event each time.
+
+static int32_t AwaitService(uint32_t channel, const NetworkRequest *request, NetworkReply *reply)
+{
+    const uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+
+    for (;;)
+    {
+        uint64_t events = 0;
+
+        if (!AskService(channel, request, 0, reply))
+        {
+            return NETWORK_BAD_REQUEST;
+        }
+
+        if ((reply->result != NETWORK_WOULD_BLOCK) || (CounterTicks() > deadline))
+        {
+            return reply->result;
+        }
+
+        sc_EventWait(NETWORK_WAIT_SECONDS * 1000000ULL, &events);
+    }
+}
+
+static NetworkRequest RequestFor(uint32_t operation, uint64_t handle)
+{
+    const NetworkRequest request = {.operation = operation, .handle = handle};
+
+    return request;
+}
+
+//  64 KB out and back, or as much as goes until the gauge is CASE_27_STOP.
+
+static int StreamEchoes(uint32_t channel, uint64_t connection, int until_stopped)
+{
+    uint64_t deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+    uint64_t total = until_stopped ? UINT64_MAX : ECHO_DATA_SIZE;
+    NetworkRequest request;
+    NetworkReply reply;
+    uint64_t sent = 0;
+    uint64_t received = 0;
+
+    while (CounterTicks() <= deadline)
+    {
+        uint64_t events = 0;
+        int blocked = 1;
+
+        if (sent < total)
+        {
+            const uint64_t length = (total - sent < 10000) ? total - sent : 10000;
+
+            for (uint64_t i = 0; i < length; i++)
+            {
+                client_out[i] = (uint8_t)(((sent + i) * 13) + ((sent + i) >> 8));
+            }
+
+            request = RequestFor(NETWORK_SEND, connection);
+
+            if (!AskService(channel, &request, length, &reply) || ((reply.result != NETWORK_SUCCESS) && (reply.result != NETWORK_WOULD_BLOCK)))
+            {
+                return 0;
+            }
+
+            blocked = (reply.size == 0);
+            sent += reply.size;
+
+            if (until_stopped && (UserStatisticGet(&hello_gauge) == CASE_27_STOP))
+            {
+                total = sent;
+            }
+
+            if (sent == total)
+            {
+                request = RequestFor(NETWORK_SHUTDOWN, connection);
+
+                if (!AskService(channel, &request, 0, &reply) || (reply.result != NETWORK_SUCCESS))
+                {
+                    return 0;
+                }
+            }
+        }
+
+        request = RequestFor(NETWORK_RECEIVE, connection);
+        request.length = ECHO_DATA_SIZE;
+
+        if (!AskService(channel, &request, 0, &reply))
+        {
+            return 0;
+        }
+
+        if (reply.result == NETWORK_ENDED)
+        {
+            return received == total;
+        }
+
+        if (reply.result == NETWORK_SUCCESS)
+        {
+            for (uint64_t i = 0; i < reply.length; i++)
+            {
+                if (client_in[i] != (uint8_t)(((received + i) * 13) + ((received + i) >> 8)))
+                {
+                    return 0;
+                }
+            }
+
+            received += reply.length;
+            deadline = CounterTicks() + (NETWORK_WAIT_SECONDS * CounterFrequency());
+        }
+        else if (reply.result != NETWORK_WOULD_BLOCK)
+        {
+            return 0;
+        }
+        else if (blocked)
+        {
+            sc_EventWait(NETWORK_EVENT_WAIT_US, &events);
+        }
+    }
+
+    return 0;
+}
+
+static int UseNetwork(unsigned long flags)
+{
+    uint64_t connections[NETWORK_SHARE + 1];
+    uint32_t channel = 0;
+    uint64_t data_size = 0;
+    NetworkRequest request = RequestFor(NETWORK_CONFIGURE, 0);
+    NetworkReply reply;
+    int failures = 0;
+    int opened = 0;
+
+    if ((sc_ChannelConnect(CHANNEL_NAME_NETWORK, &channel, &data_size) != CHANNEL_SUCCESS) || (data_size != NETWORK_DATA_SIZE))
+    {
+        return Check(0, "case 27: FAIL the network channel did not connect\n");
+    }
+
+    request.interface = 1;
+    failures += Check(AskService(channel, &request, sizeof(NetworkConfiguration), &reply) && (reply.result == NETWORK_NOT_PERMITTED),
+                      "case 27: FAIL a program could configure the network\n");
+
+    request = RequestFor(NETWORK_CONNECT, 0);
+    request.address.family = NETWORK_IPV4;
+    request.address.port = TEST_NIC_TCP_ECHO_PORT;
+
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        request.address.bytes[i] = (uint8_t)(TEST_NIC_PEER_ADDRESS >> (24 - (8 * i)));
+    }
+
+    while ((opened <= NETWORK_SHARE) && AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS))
+    {
+        connections[opened++] = reply.handle;
+    }
+
+    failures += Check((opened == NETWORK_SHARE) && (reply.result == NETWORK_NO_ROOM), "case 27: FAIL it got more connections than its share, or fewer\n");
+
+    for (int i = 0; i < opened; i++)
+    {
+        request = RequestFor(NETWORK_STATE, connections[i]);
+        failures += Check(AwaitService(channel, &request, &reply) == NETWORK_SUCCESS, "case 27: FAIL a connection was not made\n");
+    }
+
+    if ((flags & CASE_27_LEAVE_OPEN) || (opened == 0))
+    {
+        return failures;
+    }
+
+    if (flags & CASE_27_UNTIL_STOPPED)
+    {
+        UserGaugeSet(&hello_gauge, CASE_27_REPORT + failures);
+        failures += Check(StreamEchoes(channel, connections[0], 1), "case 27: FAIL a stream's echo was wrong, or stopped, before the kernel stopped it\n");
+    }
+
+    failures += Check(StreamEchoes(channel, connections[opened - 1], 0), "case 27: FAIL the stream's echo was wrong, or stopped\n");
+
+    request = RequestFor(NETWORK_EVENTS, 0);
+    failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS) && ((reply.length % sizeof(NetworkEvent)) == 0),
+                      "case 27: FAIL no list of events\n");
+
+    for (int i = 0; i < opened; i++)
+    {
+        request = RequestFor(NETWORK_CLOSE, connections[i]);
+        failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS), "case 27: FAIL a connection was not closed\n");
+    }
+
+    return failures;
 }
 
 //  1MB of stack, touched one page at a time from the top down: 256 demand faults.
@@ -634,10 +1697,49 @@ static long long TestFPRegisters(uint64_t seed)
     return (failures < CASE_20_MAX_FAILURES) ? failures : CASE_20_MAX_FAILURES;
 }
 
-int main(unsigned long arg)
+//  payload: the board type to expect.
+
+static int TestStartInformation(const StartInformation *start, uint32_t board_type)
 {
-    const unsigned long test_case = arg & 0xFF;
-    const unsigned long payload = arg >> 8;
+    uint64_t first = 0;
+    uint8_t all = 0;
+    int failures = 0;
+
+    for (int i = 0; i < START_RANDOM_SIZE; i++)
+    {
+        all |= start->random_[i];
+        first = (i < 8) ? ((first << 8) | start->random_[i]) : first;
+    }
+
+    failures += Check((uint64_t)start == S_USER_START_BASE, "case 24: FAIL the page is elsewhere\n");
+    failures += Check(start->size_ == sizeof(StartInformation), "case 24: FAIL wrong size\n");
+    failures += Check(start->abi_version_ == USER_ABI_VERSION, "case 24: FAIL wrong ABI version\n");
+    failures += Check(start->board_type_ == board_type, "case 24: FAIL wrong board type\n");
+    failures += Check(all != 0, "case 24: FAIL no random numbers\n");
+    failures += Check(start->heap_limit_ == S_USER_HEAP_TOP - S_USER_HEAP_BASE, "case 24: FAIL wrong heap limit\n");
+    failures += Check(start->stack_limit_ == S_USER_STACK_SIZE, "case 24: FAIL wrong stack limit\n");
+
+    //  The kernel fills in no more than it says, and leaves nothing of what the page held before.
+
+    const uint8_t *page = (const uint8_t *)start;
+    uint8_t rest = 0;
+
+    for (uint32_t i = start->size_; i < 4096; i++)
+    {
+        rest |= page[i];
+    }
+
+    failures += Check(rest == 0, "case 24: FAIL the rest of the page isn't zero\n");
+
+    UserGaugeSet(&hello_public, (long long)first);
+
+    return failures;
+}
+
+int main(const StartInformation *start)
+{
+    const unsigned long test_case = start->argument_ & 0xFF;
+    const unsigned long payload = start->argument_ >> 8;
 
     switch (test_case)
     {
@@ -1016,6 +2118,7 @@ int main(unsigned long arg)
             }
 
             sc_Write("case 16: writing to a page stage-2 blocks\n");
+            sc_Sleep(20000);    //  for the line to go out, as EL2's report of the write doesn't wait for it
             *(volatile uint64_t *)payload = 0x16;
             sc_Write("case 16: NOT KILLED\n");
             break;
@@ -1050,7 +2153,7 @@ int main(unsigned long arg)
 
         case 19:
         {
-            if (payload & (CASE_19_EXPECT_DENIED | CASE_19_EXPECT_BUSY))
+            if (payload & (CASE_19_EXPECT_DENIED | CASE_19_EXPECT_BUSY | CASE_19_EXPECT_CYCLE))
             {
                 const int failures = TestChannelRefused(payload);
 
@@ -1066,6 +2169,97 @@ int main(unsigned long arg)
         case 20:
             ReportToTheKernel(CASE_20_REPORT + TestFPRegisters(payload));
             break;
+
+        case 21:
+        {
+            //  No stub in the runtime: the user ABI doesn't offer it.
+
+            static const char name[] = "clone";
+            uint64_t results[3] = {0x21212121, 0x21212121, 0x21212121};
+
+            register uint64_t x0 __asm__("x0") = (uint64_t)name;
+            register uint64_t x1 __asm__("x1") = 0;
+            register uint64_t x2 __asm__("x2") = (uint64_t)&results[0];
+            register uint64_t x3 __asm__("x3") = (uint64_t)&results[1];
+            register uint64_t x8 __asm__("x8") = SYS_CLONE_NUMBER;
+
+            __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory", "cc");
+
+            const int refused = ((int)x0 == SYS_NOT_PERMITTED) && (results[0] == 0x21212121) && (results[1] == 0x21212121) &&
+                                (results[2] == 0x21212121);
+
+            sc_Write(refused ? "case 21: clone refused OK\n" : "case 21: FAIL clone was not refused\n");
+            break;
+        }
+
+        case 22:
+        {
+            sc_Write("case 22: calling a kernel function\n");
+            ((void (*)(void))(KERNEL_VA_BASE + payload))();
+            sc_Write("case 22: NOT KILLED\n");
+            break;
+        }
+
+        case 23:
+        {
+            const int failures = CallEchoChannel(payload);
+
+            sc_Write(failures == 0 ? "case 23: channel client OK\n" : "case 23: channel client WRONG\n");
+            ReportToTheKernel(CASE_23_REPORT + failures);
+            break;
+        }
+
+        case 24:
+        {
+            const int failures = TestStartInformation(start, (uint32_t)payload);
+
+            sc_Write(failures == 0 ? "case 24: start information OK\n" : "case 24: start information WRONG\n");
+            ReportToTheKernel(CASE_24_REPORT + failures);
+            break;
+        }
+
+        case 25:
+        {
+            sc_Write("case 25: writing the start information\n");
+            *(volatile uint64_t *)&start->argument_ = 0;
+            sc_Write("case 25: NOT KILLED\n");
+            break;
+        }
+
+        case 26:
+            ReportToTheKernel(CASE_26_REPORT + UseRings(payload));
+            break;
+
+        case 27:
+            ReportToTheKernel(CASE_27_REPORT + UseNetwork(payload));
+            break;
+
+        case 28:
+        {
+            static const char command[] = "list tasks";
+            char typed[8];
+            ProgramInformation driver;
+
+            const int refused = (sc_ConsoleRead(typed, sizeof(typed)) == SYS_NOT_PERMITTED) &&
+                                (sc_Manage(MANAGEMENT_HALT, 0, 0) == SYS_NOT_PERMITTED) &&
+                                (sc_Inspect(INSPECT_PROGRAMS, 0, &driver, sizeof(driver)) == SYS_NOT_PERMITTED) &&
+                                (sc_Manage(MANAGEMENT_START_COMMAND, command, sizeof(command) - 1) == SYS_NOT_PERMITTED);
+
+            sc_Write(refused ? "case 28: management refused OK\n" : "case 28: FAIL management was not refused\n");
+            break;
+        }
+
+        case 29:
+        {
+            uint64_t status;
+
+            sc_Write("case 29: reading a debug register\n");
+            sc_Sleep(20000);    //  for the line to go out, as EL2's report doesn't wait for it
+            __asm__ volatile("mrs %0, mdccsr_el0" : "=r"(status));
+
+            sc_Write("case 29: NOT KILLED\n");
+            break;
+        }
 
         default:
             sc_Write("unknown case\n");

@@ -9,5 +9,3 @@
 constexpr uint32_t MAX_CLI_COMMAND_TOKEN_LENGTH = 16;
 
 constexpr uint32_t MAX_CLI_COMMAND_LENGTH = 1024;
-
-constexpr uint32_t MAX_CLI_FILESYSTEMS_TO_LIST = 32;

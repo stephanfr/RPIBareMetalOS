@@ -87,11 +87,17 @@ namespace task
             return false;
         }
 
-        const AddressSpace *space = TaskImpl::GetTask().UserAddressSpace();
+        const TaskImpl &caller = TaskImpl::GetTask();
+        const AddressSpace *space = caller.UserAddressSpace();
+
+        if ((space == nullptr) && !caller.TrustedAsKernel())
+        {
+            return false;
+        }
 
         if (space == nullptr)
         {
-            //  Kernel task: user_va is already a kernel pointer and the caller is trusted.
+            //  user_va is already a kernel pointer.
 
             memcpy(dst, (const void *)user_va, size);
             return true;
@@ -134,7 +140,13 @@ namespace task
             return false;
         }
 
-        const AddressSpace *space = TaskImpl::GetTask().UserAddressSpace();
+        const TaskImpl &caller = TaskImpl::GetTask();
+        const AddressSpace *space = caller.UserAddressSpace();
+
+        if ((space == nullptr) && !caller.TrustedAsKernel())
+        {
+            return false;
+        }
 
         if (space == nullptr)
         {
@@ -209,7 +221,13 @@ namespace task
 
         const size_t budget = max_length - 1;               //  reserve the terminator
 
-        const AddressSpace *space = TaskImpl::GetTask().UserAddressSpace();
+        const TaskImpl &caller = TaskImpl::GetTask();
+        const AddressSpace *space = caller.UserAddressSpace();
+
+        if ((space == nullptr) && !caller.TrustedAsKernel())
+        {
+            return false;
+        }
 
         uint64_t va = user_va;
         size_t copied = 0;

@@ -33,6 +33,9 @@ static uint32_t LayoutSize(uint32_t layout_version)
     case 3:
         return (uint32_t)HYPERVISOR_STATE_LAYOUT_3_SIZE;
 
+    //  Layout 5 has layout 4's fields.  Its tables may say that EL1 can't execute RAM, which an older hypervisor doesn't
+    //      take for RAM.
+
     default:
         return (uint32_t)sizeof(HypervisorState);
     }

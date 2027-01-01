@@ -13,7 +13,7 @@ SECTIONS
 {
     . = HYPERVISOR_LOAD_ADDRESS;
 
-    .header : { KEEP(*(.header)) }                          /*  must be first: the 64-byte image header  */
+    .header : { KEEP(*(.header)) }                          /*  must be first: the image header  */
 
     /*  At the same place in every image: a live update copies the new image over them while they are in use.  */
     .el2_tables ALIGN(4096) : { KEEP(*(.el2_tables)) }

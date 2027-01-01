@@ -9,8 +9,12 @@
 #include <fixed_string>
 #include <string.h>
 #include <string_view>
+#include "asm_utility.h"
+#include "psci.h"
+#include "signed_image.h"
 
 #include "net/network.h"
+#include "net/network_client.h"
 #include "platform/address_space_layout.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/hypervisor.h"
@@ -21,12 +25,13 @@
 
 #include "devices/character_io.h"
 #include "devices/power_manager.h"
-#include "devices/video/video_framebuffer.h"
+#include "devices/video/screen.h"
 #include "devices/std_streams.h"
 #include "devices/user_devices.h"
 #include "devices/wifi_proxy.h"
+#include "devices/wifi_requests.h"
 #include "task/channels.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "devices/scheduler_clock.h"
 
 #include "devices/deadline_timer.h"
@@ -40,9 +45,7 @@
 
 #include "task/tasks.h"
 
-#include "filesystem/filesystems.h"
-
-#include "cli/cli.h"
+#include "cli/kernel_commands.h"
 
 #include "minimalstdio.h"
 
@@ -109,6 +112,23 @@ extern "C" void kernel_main()
     printf("Hypervisor v%u.%u (ABI %u.%u)\n", hypervisor_version.major, hypervisor_version.minor,
            hypervisor_version.abi_major, hypervisor_version.abi_minor);
 
+    //  Any other EL3 checks nothing, and says so with a negative answer.
+
+    const int64_t hypervisor_check = PSCICall(SUPERVISOR_SIP_BOOT_CHECK_TICKS, SIGNED_IMAGE_TYPE_HYPERVISOR);
+    const int64_t kernel_check = PSCICall(SUPERVISOR_SIP_BOOT_CHECK_TICKS, SIGNED_IMAGE_TYPE_KERNEL);
+
+    if ((hypervisor_check > 0) && (kernel_check > 0))
+    {
+        const int64_t ticks_per_millisecond = GetCounterFrequency() / 1000;
+
+        printf("Signatures checked at EL3: hypervisor in %ld ms, kernel in %ld ms\n", hypervisor_check / ticks_per_millisecond,
+               kernel_check / ticks_per_millisecond);
+    }
+    else
+    {
+        printf("Signatures NOT checked at EL3: supervisor.bin is not this build's\n");
+    }
+
     const FirmwareDeviceTreeCapture &device_tree = GetFirmwareDeviceTreeCapture();
 
     if (device_tree.status == FirmwareDeviceTreeStatus::CAPTURED)
@@ -143,7 +163,7 @@ extern "C" void kernel_main()
     //  Before the task manager starts, so no core runs a task, at EL0 or EL1, without stage-2.
 
     const int64_t stage2_result =
-        Hypervisor::StartStage2(VideoFrameBuffer::AllocatedPhysicalBase(), VideoFrameBuffer::AllocatedSizeInBytes());
+        Hypervisor::StartStage2(GetVideoFrameBuffer().PhysicalBase(), GetVideoFrameBuffer().SizeInBytes());
 
     if (stage2_result != HVC_SUCCESS)
     {
@@ -173,12 +193,9 @@ extern "C" void kernel_main()
 
     InitializeUserDevices();
     InitializeChannels();
-    if (!InitializeNetwork())
-    {
-        printf("The network could not be initialized\n");
-        PowerManager().Halt();
-    }
+    InitializeNetworkClient();
 
+    InitializeNetwork();
     InitializeWiFi();
 
     //  This registers an ISR too.  The ISR map is not locked against concurrent dispatch, so every registration
@@ -223,50 +240,36 @@ extern "C" void kernel_main()
 
     printf("Interrupts enabled\n");
 
-    if (!StartDriverManager())
+    if (!StartProgramManager())
     {
-        printf("Failed to start the driver manager\n");
+        printf("Failed to start the program manager\n");
     }
 
     StartNetworkTask();
     StartWiFiTask();
+    StartWiFiRequests();
 
-    //  The SD card's driver runs at EL0, so the filesystems mount once the driver manager has it serving.
+    if (!AwaitBundlePrograms())
+    {
+        printf("The console's or SD card's driver, or the filesystem service, is not serving\n");
+    }
 
-    filesystems::MountSDCardFilesystems();
+    NotifyBootFilesystemServed();
 
     JoinWiFiAtBoot();
 
     //  Start the command line interface
 
-    EchoingCharacterIODevice echoing_stdin(*stdin, *stdout);
+    printf("Starting the command line\n");
 
-    auto boot_filesystem = filesystems::GetBootFilesystem();
-
-    if (boot_filesystem.Failed())
+#ifdef WITH_TESTS
+    if (!cli::StartKernelCommands())
     {
-        printf("Failed to get boot filesystem\n");
-        PowerManager().Halt();
+        printf("Failed to start the kernel's tests\n");
     }
+#endif
 
-    auto start_cli_result = cli::InitializeCommandLineInterface(echoing_stdin, boot_filesystem->Id(), minstd::fixed_string<>("/"));
-
-    if (start_cli_result.Failed())
-    {
-        printf("Failed to start CLI\n");
-        PowerManager().Halt();
-    }
-
-    cli::CommandLineInterface &cli = *start_cli_result;
-
-    printf("Forking CLI\n");
-
-    auto new_kernel_process = task::GetTaskManager().ForkKernelTask(&cli, "CLI");
-    if (new_kernel_process.Failed())
-    {
-        printf("error while starting cli");
-        return;
-    }
+    StartProgram(ProgramId::CLI);
 
     //  Nothing is left for this task to do.  Block for good rather than idle in WFI: a runnable task at priority 1
     //      competes with every task on core 0 and wins ties against tasks just woken there.

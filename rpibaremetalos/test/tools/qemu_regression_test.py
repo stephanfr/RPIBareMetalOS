@@ -9,9 +9,11 @@
 #
 # Runs the suite twice for the requested machine -- the default (relaxed)
 # alignment policy with stage-2's device allow-list enforced and the SD card at
-# high speed, then strict_align=1 with the allow-list in audit mode and the SD
-# card at default speed (sd_speed=default) -- so regressions in either are caught.  On raspi3b pass 1 attaches
+# high speed, then strict_align=1 with the allow-list in audit mode, the SD
+# card at default speed (sd_speed=default) and the console at 115200 -- so regressions in either are caught.  On raspi3b pass 1 attaches
 # a USB stick to the root port and pass 2 puts it behind a hub.
+# --release runs a short suite instead, once, on a RELEASE=1 build: that it boots, that its commands work,
+# and that the tests and their programs are gone.
 # The kernel has a single memory model, so the command line does not name
 # one. Board selection in the OS is runtime (MIDR_EL1
 # PARTNUM), so the same kernel8.img and sd.img serve every machine.
@@ -23,6 +25,8 @@
 #   python3 qemu_regression_test.py --qemu <qemu-binary> \
 #                                   --armstub <supervisor.elf> \
 #                                   --kernel <kernel8.img> \
+#                                   --bundle <boot_bundle.bin> \
+#                                   --bundle-audit <boot_bundle.bin with a hypervisor built for audit mode> \
 #                                   --sdimage <sd.img> \
 #                                   [--machine raspi3b] [--memory 2G]
 
@@ -37,8 +41,12 @@ from qemu_machines import cpu_flags
 
 PROMPT = '> '
 
+# Seconds a refused boot is watched for output.  A good one prints in well under one.
+REFUSAL_WAIT = 4
+
 # Where QEMU's generic loader puts the device tree: below both machines' VideoCore memory, clear of the kernel
 DTB_ADDRESS = 0x30000000
+BUNDLE_ADDRESS = 0x8000000     # include/boot_bundle_config.h
 
 
 def hypervisor_abi() -> str:
@@ -63,6 +71,7 @@ USB_HUB = 'usb: device 1 port 1 full-speed 0409:55aa class 09/00/00'          # 
 USB_STICK_BEHIND_HUB = 'usb: device 2 port 1.1 full-speed 46f4:0001 class 08/06/50'
 USB_BOOT_LINES = {'direct': ('usb: root port connected, high-speed', USB_STICK_DIRECT),
                   'hub': ('usb: root port connected, full-speed', USB_HUB, USB_STICK_BEHIND_HUB)}
+USB_CORE_LINE = 'usb: DWC2 core 4f54294a, 8 host channels'
 USB_DEVICES = {'direct': 1, 'hub': 2}
 
 
@@ -121,13 +130,16 @@ def case4_result_ok(output: str) -> bool:
     return is_interleaving_of_two(re.sub(r'\s+', '', match.group(1)), 'case4:isolated')
 
 
-def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
+def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         machine: str = 'raspi3b',
         memory: str = '',
         extra_cmdline: str = '',
         dtb: str = '',
-        usb: str = '') -> int:
-    audit = 'stage2=audit' in extra_cmdline
+        usb: str = '',
+        baud: int = 57600,
+        audit: bool = False) -> int:
+    # Every pass asks for audit mode; only a hypervisor built for it agrees
+    extra_cmdline += ' stage2=audit'
     # QEMU loads the supervisor's ELF over the word the firmware would fill, so the address goes on the command line
     if dtb:
         extra_cmdline += f' devicetree={DTB_ADDRESS:#x}'
@@ -154,14 +166,14 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         f'{f" -m {memory}" if memory else ""}'
         f' -kernel {armstub}'
         f' -device loader,file={kernel},addr=0x80000,force-raw=on'
-        f' -device loader,file={hypervisor},addr=0x40000,force-raw=on'
+        f' -device loader,file={bundle},addr={BUNDLE_ADDRESS:#x},force-raw=on'
         f'{f" -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on" if dtb else ""}'
         f' -drive file={sdimage},if=sd,format=raw'
         f'{usb_args}'
         f' -serial stdio'
         f' -display none'
         f' -no-reboot'
-        f' -append "console=ttys0,57600 host=qemu{extra_cmdline}"'
+        f' -append "console=ttys0,{baud} host=qemu{extra_cmdline}"'
     )
 
     print(f'Launching: {cmd}')
@@ -186,9 +198,12 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
 
     try:
         # Wait for the OS to boot and reach the CLI prompt
-        child.expect(BOOT_READY_MARKER, timeout=TIMEOUT)
+        # A driver starting at the same time can write into the middle of either marker, or of the first prompt
+        child.expect(f'Starting the command line|{BOOT_READY_MARKER}', timeout=TIMEOUT)
         boot_output = child.before
-        child.expect(PROMPT, timeout=TIMEOUT)  # consume the initial prompt
+        if child.expect([PROMPT, pexpect.TIMEOUT], timeout=10) == 1:
+            child.sendline('')
+            child.expect(PROMPT, timeout=TIMEOUT)
         prompt_output = child.before
 
         # The hypervisor's banner is the first output, ahead of the kernel's
@@ -200,37 +215,51 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         else:
             print('\nPASS [boot]: hypervisor banner precedes the kernel banner')
 
+        check('boot', boot_output, 'Signatures checked at EL3: hypervisor in ')
+
         # The kernel's first calls into EL2: the version query and a console write through hvc
         check('boot', boot_output, 'Hypervisor v0.', 'HYP console: hello from EL1', 'Stage-2 protection enabled',
-              'HYP S2: VideoCore memory 0x',
-              'Stage-2 lockdown done', *(['Stage-2 AUDIT mode'] if audit else []))
+              'HYP S2: VideoCore memory 0x', 'HYP: trusts the public TEST KEY',
+              'Stage-2 lockdown done', 'Stage-2 AUDIT mode' if audit else 'Stage-2 audit mode refused: -1')
 
-        # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The core
-        # line can interleave with the sd-card driver's, which starts at the same time.
+        # The console runs at the command line's speed, read back from the UART's divisors, whose rounding is under 1%.
+        # QEMU's serial port ignores it.
+        speed = re.search(r'Console speed: (\d+) baud \((\d+) requested\)', boot_output)
+        if speed is None or int(speed.group(2)) != baud or abs(int(speed.group(1)) - baud) > baud / 100:
+            print(f'\nFAIL [boot]: expected a console speed of {baud}, got "{speed.group(0) if speed else "no speed line"}"')
+            failures += 1
+        else:
+            print(f'\nPASS [boot]: found "{speed.group(0)}"')
+
+        screen = re.search(r'Screen: [1-9]\d*x[1-9]\d*, (16|32) bits per pixel', boot_output)
+        if screen is None:
+            print('\nFAIL [boot]: no line with the size of the screen')
+            failures += 1
+        else:
+            print(f'\nPASS [boot]: found "{screen.group(0)}"')
+
+        # The USB driver: the Pi 3's DWC2 core, identified at start; the Pi 4 and Pi 5 have no USB device.  The
+        # driver is read from the SD card once that is mounted, so its lines come around or after the CLI's first prompt.
         if machine == 'raspi3b':
-            if contains_in_order(boot_output, 'usb: DWC2 core 4f54294a, 8 host channels'):
-                print('\nPASS [boot]: found "usb: DWC2 core 4f54294a, 8 host channels"')
-            else:
-                print('\nFAIL [boot]: expected "usb: DWC2 core 4f54294a, 8 host channels" not found in output')
-                failures += 1
-            # The root port is polled every 100 ms, so its line can arrive before the CLI marker or just after the
-            # prompt.
             seen = boot_output + prompt_output
-            if usb in USB_BOOT_LINES:
-                # The port reset, then each device enumerated: QEMU's usb-storage is 46f4:0001, a mass-storage BOT
-                # interface (class 08/06/50).  Behind the hub it is found by polling the hub's ports, every 250 ms.
-                for line in USB_BOOT_LINES[usb]:
-                    if line in seen:
-                        print(f'\nPASS [boot]: found "{line}"')
+            # The port reset, then each device enumerated: QEMU's usb-storage is 46f4:0001, a mass-storage BOT
+            # interface (class 08/06/50).  Behind the hub it is found by polling the hub's ports, every 250 ms.
+            for line in (USB_CORE_LINE, *USB_BOOT_LINES.get(usb, ())):
+                if line in seen:
+                    print(f'\nPASS [boot]: found "{line}"')
+                    continue
+                try:
+                    child.expect_exact(line, timeout=10)
+                    seen += child.before + line
+                    print(f'\nPASS [boot]: found "{line}"')
+                except pexpect.TIMEOUT:
+                    # Written while the CLI printed its banner and prompt, the line is there but not in one piece
+                    if contains_in_order(seen[-400:] + child.before, line):
+                        print(f'\nPASS [boot]: found "{line}", interleaved')
                         continue
-                    try:
-                        child.expect_exact(line, timeout=10)
-                        seen += child.before + line
-                        print(f'\nPASS [boot]: found "{line}"')
-                    except pexpect.TIMEOUT:
-                        print(f'\nFAIL [boot]: expected "{line}" not found in output')
-                        failures += 1
-            else:
+                    print(f'\nFAIL [boot]: expected "{line}" not found in output')
+                    failures += 1
+            if usb not in USB_BOOT_LINES:
                 if 'usb: root port connected' in seen:
                     print('\nFAIL [boot]: a device connected with no stick attached')
                     failures += 1
@@ -268,9 +297,17 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('list filesystems')
         check('list filesystems', output, 'Filesystem:')
 
+        # A command of the command line's own without its second word, and with one it doesn't have; and one that nobody has
+        for command, expected in (('list', 'Incomplete Command'), ('list nothing', 'Unrecognized token: nothing'), ('nothing', 'Unrecognized token: nothing')):
+            check(command, send_command(command), expected)
+
         # list tasks
         output = send_command('list tasks')
         check('list tasks', output, 'Tasks:', 'Kernel Main Task', 'Idle Task', 'CLI')
+
+        # Backspace as Ctrl-H, and keys that show nothing: the left arrow and Delete
+        output = send_command('lisx\bt ta\x1b[Ds\x1b[3~ks')
+        check('command line editing', output, 'Tasks:', 'Kernel Main Task')
 
         # show diagnostics
         output = send_command('show diagnostics')
@@ -311,53 +348,119 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check_stage2('test stage2')
 
         # test drivers -- a service process opens the test timer, has its interrupts forwarded, and gives it back on
-        # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Second owners and
-        # processes without the capability are refused.  Then the driver manager runs the embedded test-echo driver,
-        # restarts it after two crashes and a kill when it hangs, and kills it to stop it.  Last, the HWRNG entity reads
+        # exit; another serves the test-echo channel for the kernel's calls, and exits holding one.  Other processes call that
+        # channel, and one is killed in a call.  Second owners and
+        # processes without the capability are refused.  Then the program manager runs the test-echo driver,
+        # restarts it after two crashes and a kill when it hangs, and kills it to stop it, then starts, crashes and
+        # stops it again.  Starts and a swap from files the kernel must refuse, and a start from a missing one, come next.  Last, the HWRNG entity reads
         # through the hw-rng driver, which is killed and restarted.  QEMU's raspi4b has no RNG200, so there the kernel's
         # software generator serves and no hw-rng driver runs.  Then the console driver is killed: what the CLI writes
-        # while it restarts goes out through EL2, and every command after this one is typed through its successor.  Last,
-        # the sd-card driver is killed during a 1 MB read, which fails; the next read waits for its successor, and every
+        # while it restarts goes out through EL2, and every command after this one is typed through its successor.  The video
+        # driver is swapped, then stopped and the screen blanked: the next one draws the text again.  Last,
+        # the sd-card driver is killed during a 1 MB read, which fails if the driver held a call of it; the next waits for its successor, and every
         # file read after this goes through it.
         # On raspi3b the usb driver is killed too, 50 ms into back-to-back reads of the stick: a read fails, its
         # successor enumerates the bus again and lists what it listed, and the next read returns what the stick held.
         output = send_command('test drivers', timeout=120)
+        # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
+        killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel calls OK', 'case 19: channel refused OK', 'driver manager OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 8 is back',
+              'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
-              'console: written after its driver restarted', 'console OK',
-              'sd-card: a read failed when its driver was killed', 'sd-card OK',
+              'console: written after its driver restarted', 'console OK', 'video OK: ',
+              'sd-card: a read failed when its driver was killed' if killed_reads else 'sd-card: a read outlived its driver, and was intact',
+              'sd-card OK',
               *(['case 18: device interrupts OK', 'hw-rng OK', 'usb OK',
+                 f'usb: {USB_DEVICES.get(usb, 0)} device(s) listed before and after its driver was swapped',
                  f'usb: {USB_DEVICES.get(usb, 0)} device(s) listed before and after its driver was killed',
                  *(['usb: a read failed when its driver was killed', 'usb: the next read returned what the device held']
                    if usb else [])]
                 if machine == 'raspi3b'
                 else ['hw-rng: no hardware RNG', 'usb: no USB controller here']))
 
-        # test net -- the packet rings through the test NIC driver: echoes and generated frames in sequence, the link
-        # following the driver's status posts, the driver killed mid-burst, and three protocol violations, each caught
-        # and the driver restarted.  Then the IPv4 stack over it: a static address another host has, refused, and one
-        # checked by ARP before use; ARP, pings out and in, an ICMP error, a silent neighbour, a lost ARP request,
-        # malformed frames, a burst, TCP to the peer's echo and discard services, and a driver restart while
-        # configured, which ends the TCP connection open across it.  Then a DHCP lease after a lost DISCOVER,
-        # DNS lookups, cached and lost, UDP echoes, one of them in fragments, port unreachable ending an exchange and a
-        # lookup, a renewal, a NAK and the release.  Then IPv6, the test NIC its router: link-local and SLAAC addresses,
-        # pings both ways, DNS, UDP and TCP, a name's IPv4 address tried once its IPv6 one refused, the peer's own address
-        # found taken, and DHCPv6, first for the other configuration and then a lease, its renewal and release.
+        # driver swap -- the SD card's driver again, from its file on the card it serves; then names that are no driver's or
+        # service's, or belong to the other kind.
+        output = send_command('driver swap sd-card', timeout=30)
+        check('driver swap', output, "Driver 'sd-card' swapped: version 7")
+        output = send_command('driver swap nothing')
+        check('driver swap', output, "There is no driver 'nothing'")
+        output = send_command('driver swap network')
+        check('driver swap', output, "'network' is a service: use `service swap network`")
+        output = send_command('service swap wifi')
+        check('service swap', output, "'wifi' is a driver: use `driver swap wifi`")
+        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+
+        if listed == {'drivers': ['test-echo', 'test-nic', 'hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
+            print('\nPASS [list drivers, list services]')
+        else:
+            print(f'\nFAIL [list drivers, list services]: {listed}')
+            failures += 1
+
+        # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
+        # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
+        # open, and the SD card's driver is killed under a write.
+        output = send_command('test filesystem', timeout=60)
+        check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
+              'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
+              "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',
+              "after a restart an open file's handle is stale, and the file opens again",
+              'files stayed open, and no read failed')
+
+        # test bootfile -- what the kernel reads files with, as the service is killed under it.
+        output = send_command('test bootfile', timeout=60)
+        check('test bootfile', output, 'PASS: boot file test', "a kernel reader's 32768 bytes are the same across a restart")
+
+        # The CLI's file commands, which are the service's clients.  They leave nothing behind.
+        for command, *expected in (('create directory cli_test',), ('create directory cli_test', 'the name is in use'),
+                                   ('create file cli_test/first.txt',), ('change directory cli_test',),
+                                   ('rename file first.txt a_longer_name.txt',), ('list directory', 'for /cli_test', 'a_longer_name.txt'),
+                                   ('delete file first.txt', "Unable to delete file 'first.txt': not found"),
+                                   ('change filesystem "RPI BOOT"', "Filesystem changed to 'RPI BOOT'"),
+                                   ('delete directory cli_test', 'the directory is not empty'),
+                                   ('delete file cli_test/a_longer_name.txt',), ('rename directory cli_test cli_test_2',),
+                                   ('delete directory cli_test_2',), ('list directory cli_test_2', 'not found')):
+            output = send_command(command)
+            if expected:
+                check(command, output, *expected)
+            elif 'Unable' in output or 'not found' in output:
+                print(f'\nFAIL [{command}]: {output.strip()}')
+                failures += 1
+
+        # test netclient -- hello.bin as a client of the network service, which is swapped under it, and then with the test NIC's
+        # rings itself, alone and while it serves a channel.  It leaves a new service, whose counters start with test net's.
+        output = send_command('test netclient', timeout=120)
+        check('test netclient', output, 'PASS: network client test',
+              'a program: kept to its share, its stream echoed intact, and what two others left open was closed',
+              "a program's connections were kept as the service was swapped twice", 'ring client: ', 'through a swap and a kill',
+              'ring client that serves a channel: 200 calls answered between its frames')
+
+        # test net -- the network service on the test NIC's rings: generated frames, the link following the driver, the driver killed mid-burst, and
+        # two protocol violations, each caught and the driver restarted.  Then the service's IPv4 stack: a static
+        # address another host has, refused, and one checked by ARP before use; ARP, pings out and in, an ICMP error,
+        # a silent neighbour, a lost ARP request, malformed frames, the driver swapped under pings, a burst, TCP to
+        # the peer's echo and discard services, and a driver restart while configured, which ends the TCP connection
+        # open across it.  Then a DHCP lease after a lost DISCOVER, DNS lookups, cached and lost, UDP echoes, one of
+        # them in fragments, port unreachable ending an exchange and a lookup, a renewal, a NAK and the release.  Then
+        # IPv6, the test NIC its router: link-local and SLAAC addresses, pings both ways, DNS, UDP and TCP, a name's
+        # IPv4 address tried once its IPv6 one refused, the peer's own address found taken, and DHCPv6, first for the
+        # other configuration and then a lease, its renewal and release.
         output = send_command('test net', timeout=300)
         # Its blast sends as many datagrams as the machine manages in a second; the exact statistics below add them
         blast = re.search(r'blast: (\d+) datagrams in \d+ ms, the ring full (\d+) time', output)
         blast_datagrams, blast_full = (int(blast.group(1)), int(blast.group(2))) if blast else (0, 0)
+        # So do its pings until the driver has been swapped
+        swapped_under = re.search(r'swapped for \d+: (\d+) pings answered meanwhile', output)
+        swap_pings = int(swapped_under.group(1)) if swapped_under else 0
         # Its IPv6 part prints what it added to the counters below, TCP's segments left out, as its timers make them vary
         ipv6_line = re.search(r'ipv6 counts:(.*)', output)
         v6 = {name: int(value) for name, value in re.findall(r'(\w+)=(\d+)', ipv6_line.group(1))} if ipv6_line else {}
         v6 = {name: v6.get(name, 0) for name in ('frames_sent', 'frames_received', 'ip_sent', 'ip_received', 'ip_dropped', 'udp_sent',
                                                  'udp_received', 'icmp_echo_replies', 'icmp_echoes_answered', 'dns_queries_sent',
                                                  'arp_requests_sent')}
-        check('test net', output, 'PASS: net test', 'echo: 10000 frames echoed intact',
-              '10000 generated frames received in sequence', 'link down and up through status posts',
-              'killed mid-burst', 'after the kill: 100 frames echoed intact',
-              'receive head out of range: caught', 'oversize slot: caught', 'unknown post: caught',
+        check('test net', output, 'PASS: net test', '10000 generated frames taken by the network service, which answered meanwhile',
+              'link down and up as the driver says', 'pings answered meanwhile', 'killed mid-burst',
+              'receive head out of range: caught', 'oversize slot: caught',
               "static address: the gateway's refused, another host answered its probe",
               'static address: probed by ARP before use, then announced', 'ping the gateway: 5 of 5 replied', 'ping off-link, through the gateway: 3 of 3 replied',
               'ping 192.0.2.1: host unreachable, from the gateway', 'ping a silent neighbour: 1 of 1 next hop did not answer',
@@ -371,7 +474,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
               'tcp: a closed port refused the connection', 'tcp: a dropped segment was sent again, the echo intact',
               'tcp: data held by a zero window went when it opened', "tcp: the peer's RST ended the connection",
               'tcp: the restart ended the open connection, and a new one echoed',
-              'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied', 'raw frames after deconfiguring: 50 frames echoed intact',
+              'link up again: the address checked by ARP before use', 'ping after a driver restart: 3 of 3 replied',
               'dhcp: 10.0.2.15/24 leased after a lost DISCOVER, gateway and DNS 10.0.2.2', 'dhcp: the address probed by ARP before use, then announced', 'ping over the lease: 3 of 3 replied',
               'nslookup peer.tnic: 10.0.2.2, then from the cache',
               'nslookup nowhere.tnic: not found; a lost query sent again; a bad name refused', 'ping peer.tnic: 3 of 3 replied',
@@ -465,7 +568,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net ipv6 tnic0 off')
         check('net ipv6', output, 'tnic0: IPv6 off')
         output = send_command('net down tnic0')
-        check('net down', output, 'tnic0: deconfigured')
+        check('net down', output, 'tnic0: not configured')
 
         # wifi: QEMU has no chip, and on raspi4b the chip's controller holds the SD card.
         output = send_command('wifi status')
@@ -480,6 +583,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('wifi', output, 'wifi: no WiFi chip here')
         output = send_command('test wifi')
         check('test wifi', output, 'test wifi: no WiFi chip here')
+        output = send_command('test wifi 192.168.0.500')
+        check('test wifi', output, "'192.168.0.500' is not an address, or a name to look up")
         output = send_command('net dhcp wlan0')
         check('wifi', output, 'wlan0: no such interface')
 
@@ -533,15 +638,15 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('net blast')
         check('net blast', output, 'Usage: net blast ADDRESS[%INTERFACE] [SECONDS]')
         output = send_command('net blast 10.0.2.2 1')
-        check('net blast', output, "10.0.2.2: no route, or the next hop didn't resolve")
+        check('net blast', output, '10.0.2.2: no route')
         output = send_command('net rate tnic0 1')
         check('net rate', output, 'tnic0: received 0 frames, 0.00 Mbit/s; sent 0 frames, 0.00 Mbit/s')
 
         # The WiFi firmware, when `make wifi-firmware` has put it on the image: the boot partition's /firmware, which the
         # kernel loads it from on a Pi 4 or Pi 5, lists with its long names.  `hypervisor update` opens a file the way
-        # the WiFi task does (filesystems::OpenOnBootPartition), so the NVRAM, which is no hypervisor, is found and
+        # the WiFi task does (BootFile), so the NVRAM, which is no hypervisor, is found and
         # rejected, and the running hypervisor stays as it was.
-        if os.path.exists(os.path.join(os.path.dirname(sdimage), 'firmware', 'brcmfmac43455-sdio.bin')):
+        if os.path.exists(os.path.join(os.path.dirname(kernel), 'firmware', 'brcmfmac43455-sdio.bin')):
             output = send_command('list directory firmware')
             check('wifi firmware', output, 'brcmfmac43455-sdio', '548728')
             output = send_command('hypervisor update /firmware/brcmfmac43455-sdio.txt')
@@ -553,6 +658,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         check('hypervisor update, missing file', output, 'Hypervisor update failed: file not found')
         output = send_command('hypervisor update /hello.bin')
         check('hypervisor update, not a hypervisor', output, 'Hypervisor update failed: image rejected')
+        output = send_command('hypervisor update /hypervisor_unsigned.bin')
+        check('hypervisor update, unsigned', output, 'Hypervisor update failed: not signed by a key the running hypervisor trusts')
         output = send_command('hypervisor version')
         check('hypervisor version after failed updates', output, f'Hypervisor v0.1 (ABI {ABI})')
 
@@ -632,9 +739,18 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # and none of them is registered, so the system calls do not find them.
         check('test usertask', output, 'case 14: statistics private to an ordinary process')
 
+        # Cases 24 and 25: a process's start information is right, read-only and has random numbers of its own.
+        check('test usertask', output, 'case 24: start information OK', 'start information: each process got its own random numbers')
+
         if 'case 14: FAIL' in output:
             print('\nFAIL [test usertask]: case 14 reported a failure')
             failures += 1
+
+        # Case 21: the clone system call, kernel tasks only, refused to a process.
+        check('test usertask', output, 'case 21: clone refused OK')
+
+        # Case 28: the console's input, a halt and a kernel command, refused to a program without the rights.
+        check('test usertask', output, 'case 28: management refused OK')
 
         # The demand-paging cases must report OK in every pass.
         # Cases 8 and 9 (wild heap pointer, guard gap) are caught by the 'NOT KILLED' scan below.
@@ -645,7 +761,7 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                 print(f'\nFAIL [test usertask]: missing "{good}"')
                 failures += 1
 
-        # Seven cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9).  Each announces
+        # Nine cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 29).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
         # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
@@ -658,10 +774,14 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
                           'case 3: executing from the stack',
                           'case 5: invalid syscall',
                           'case 8: writing above the heap break',
-                          'case 9: writing into the guard gap'):
+                          'case 9: writing into the guard gap',
+                          'case 22: calling a kernel function',
+                          'case 29: reading a debug register'):
             if output.count(announced) != 1:
                 print(f'\nFAIL [test usertask]: expected exactly one "{announced}"')
                 failures += 1
+
+        check('test usertask', output, 'HYP TRAP core=', ' el=0 esr=0x62')
 
         for bad in ('Failed to move task to user space', 'NOT KILLED', 'FAILED'):
             if bad in output:
@@ -682,10 +802,10 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         output = send_command('test mutex', timeout=60)
         check('test mutex', output, 'PASS: mutex test')
 
-        # list statistics — the kernel counts every user task a fault killed: the seven test usertask cases
-        # above, the case 16 task each of the two test stage2 runs kills, and the two crashes of the test-echo
+        # list statistics — the kernel counts every user task a fault killed: the ten test usertask cases
+        # above, the case 16 task each of the two test stage2 runs kills, and the three crashes of the test-echo
         # driver in test drivers.
-        expected_user_faults = 7 + 2 + 2
+        expected_user_faults = 10 + 2 + 3
         output = send_command('list statistics')
         check('list statistics', output, 'Statistics:', 'tasks.user_faults')
 
@@ -697,16 +817,33 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         else:
             print(f'\nPASS [list statistics]: tasks.user_faults is {expected_user_faults}')
 
-        # The driver manager started the test-echo driver once and restarted it after two crashes and a kill, and
-        # killed it again to stop it.  It started the console and sd-card drivers at boot and restarted each after test
-        # drivers killed it.  On raspi3b the same goes for the hw-rng and usb drivers.
-        # test net started the test NIC driver and restarted it six times, each after a kill, then killed it again to
-        # stop it; three of those restarts were for protocol errors.
+        # The program manager started the test-echo driver once and restarted it after two crashes and a kill, and
+        # killed it again to stop it; then started it once more, restarted it after a crash and killed it to stop it.
+        # The swap test started the driver, 13 processes to replace it, one of them let down by a test flag and
+        # restarted, and one more it was stopped in the middle of: 16 starts, 1 restart, 15 kills.  On raspi3b the
+        # hw-rng driver was swapped once too.
+        # The refused files test started it from two bad files, a missing one and its own, swapped it to a bad one and
+        # killed it to stop it: 5 starts, 1 kill, and no restart, as a refused driver stays down.
+        # It started the console and sd-card drivers at boot and restarted each after test
+        # drivers killed it.  It started the video driver at boot too, and again after test drivers killed it to stop it.  On raspi3b the same goes for the hw-rng and usb drivers.
+        # The rollback test started it, had a swap refused after the new process started, swapped it and stopped it, and
+        # restarted it after 3 exits: 6 starts, 3 restarts, 3 kills.
+        # The filesystem service started at boot, test filesystem killed it twice to restart it and swapped it twice, and killed
+        # the sd-card driver once, and test bootfile killed the service once: 7 starts, 4 restarts, 6 kills.
+        # The console, video and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
+        # twice, once by `driver swap`: a start and a kill each.
+        # test drivers also killed a channel client in a call.
+        # test netclient started the test NIC driver, swapped it and restarted it after a kill, then stopped it.  test net
+        # started it again and restarted it five times, each after a kill, twice for a protocol error, and stopped it:
+        # 9 starts, 6 restarts, 9 kills, besides the swap counted above.
+        # The network service started at boot, and test netclient swapped it twice, stopped it and started it again: 4 starts, 3 kills.
+        # The command line started at boot.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
-        for stat_id, name, expected in ((48, 'drivers.starts', 8 + 2 * hw_rng + 7 + 2 * usb_driver),
-                                        (49, 'drivers.restarts', 5 + hw_rng + 6 + usb_driver),
-                                        (50, 'tasks.kills', 4 + hw_rng + 7 + usb_driver), (55, 'net.protocol_errors', 3)):
+        swapped = 5 + usb_driver
+        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
+                                        (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
+                                        (50, 'tasks.kills', 7 + 15 + 1 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -720,8 +857,8 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # are correctness canaries that must stay zero -- a nonzero value means a double free or a
         # stray pointer freed a page the kernel did not own.  (The console wraps the 82-column
         # listing lines, so the value lands on the line after the name; \s+ spans that.)
-        def stat_value(stat_id: int, kind: str, name: str) -> int | None:
-            m = re.search(rf'^\s*0\s+{stat_id}\s+{kind}\s+{re.escape(name)}\s+(\d+)\s*$',
+        def stat_value(stat_id: int, kind: str, name: str, process: str = '0') -> int | None:
+            m = re.search(rf'^\s*{process}\s+{stat_id}\s+{kind}\s+{re.escape(name)}\s+(\d+)\s*$',
                           output, re.MULTILINE)
             return int(m.group(1)) if m else None
 
@@ -759,9 +896,9 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # but it can never exceed it.  Each core's run list keeps its idle task forever, so its
         # depth never reaches zero.  dropped_zombies is a correctness canary that must stay zero
         # -- a nonzero value means a zombie leaked its stack and address space.
-        def expect_stat(stat_id: int, kind: str, name: str, ok, describe: str) -> None:
+        def expect_stat(stat_id: int, kind: str, name: str, ok, describe: str, process: str = '0') -> None:
             nonlocal failures
-            value = stat_value(stat_id, kind, name)
+            value = stat_value(stat_id, kind, name, process)
             if value is None or not ok(value):
                 print(f'\nFAIL [list statistics]: {name} {describe}, got {value}')
                 failures += 1
@@ -801,38 +938,32 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # frame or table allocation.  address_spaces is racy in the instant sense (a zombie
         # keeps its space for the reaper's one-second grace), but it must never accumulate:
         # a space not returned once its task is gone is an ASID leak, which no page count
-        # would show.
-        expect_stat(17, 'gauge', 'mmu.address_spaces', lambda v: v <= 8, '<= 8')
+        # would show.  The limit is the raspi3b's 8 drivers and services, and 2 zombies.
+        expect_stat(17, 'gauge', 'mmu.address_spaces', lambda v: v <= 10, '<= 10')
         expect_stat(18, 'counter', 'mmu.demand_page_faults', lambda v: v > 0, '> 0')
         expect_stat(19, 'counter', 'mmu.demand_page_failures', lambda v: v == 0, '== 0')
 
-        # The SD card metrics.  Mounting the filesystem and loading every user binary read the
-        # card, so reads and blocks_read must have moved, and the time spent must be nonzero.
-        # The run never writes, so the write statistics need only be present.  io_failures and
-        # last_io_failure are correctness canaries: test drivers fails exactly one read by
-        # killing the driver in it, and any other failure means a read gave up after all its
-        # retries; transfer_aborts means a data command hit an error at all.  The card must
-        # have come up, so there was at least one reset.
-        expect_stat(21, 'counter', 'emmc.reads', lambda v: v > 0, '> 0')
-        expect_stat(22, 'counter', 'emmc.writes', lambda v: v >= 0, 'present')
-        expect_stat(23, 'counter', 'emmc.blocks_read', lambda v: v >= stat_value(21, 'counter', 'emmc.reads'), '>= reads')
-        expect_stat(24, 'counter', 'emmc.blocks_written', lambda v: v >= 0, 'present')
-        expect_stat(25, 'counter', 'emmc.io_failures', lambda v: v == 1, '== 1')
-        expect_stat(26, 'timestamp', 'emmc.last_io_failure', lambda v: v > 0, '> 0')
-        expect_stat(27, 'counter', 'emmc.command_retries', lambda v: v >= 0, 'present')
-        expect_stat(28, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0')
-        expect_stat(29, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(28, 'counter', 'emmc.io_time_us'), 'in 1..io_time_us')
-        expect_stat(30, 'counter', 'emmc.controller_waits', lambda v: v >= 0, 'present')
-        expect_stat(31, 'counter', 'emmc.card_resets', lambda v: v >= 1, '>= 1')
-        expect_stat(32, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0')
+        # The SD card metrics are the driver's own, since its process started: test filesystem was the last to kill it, and
+        # wrote the card after that.  io_failures and last_io_failure are correctness canaries: any failure means a request
+        # gave up after all its retries; transfer_aborts means a data command hit an error at all.
+        sd_card = r'[1-9]\d*'
+        expect_stat(1, 'counter', 'emmc.reads', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(2, 'counter', 'emmc.writes', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(3, 'counter', 'emmc.blocks_read', lambda v: v >= stat_value(1, 'counter', 'emmc.reads', sd_card), '>= reads', sd_card)
+        expect_stat(4, 'counter', 'emmc.blocks_written', lambda v: v >= stat_value(2, 'counter', 'emmc.writes', sd_card), '>= writes', sd_card)
+        expect_stat(5, 'counter', 'emmc.io_failures', lambda v: v == 0, '== 0', sd_card)
+        expect_stat(6, 'timestamp', 'emmc.last_io_failure', lambda v: v == 0, 'never set', sd_card)
+        expect_stat(7, 'counter', 'emmc.command_retries', lambda v: v >= 0, 'present', sd_card)
+        expect_stat(8, 'counter', 'emmc.io_time_us', lambda v: v > 0, '> 0', sd_card)
+        expect_stat(9, 'gauge', 'emmc.max_io_time_us', lambda v: 0 < v <= stat_value(8, 'counter', 'emmc.io_time_us', sd_card), 'in 1..io_time_us', sd_card)
+        expect_stat(10, 'counter', 'emmc.card_resets', lambda v: v == 1, '== 1', sd_card)
+        expect_stat(11, 'counter', 'emmc.transfer_aborts', lambda v: v == 0, '== 0', sd_card)
         # High speed unless the command line keeps the card at default speed
-        if 'sd_speed=default' in extra_cmdline:
-            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 25000, '== 25000')
-        else:
-            expect_stat(67, 'gauge', 'emmc.bus_clock_khz', lambda v: v == 50000, '== 50000')
+        khz = 25000 if 'sd_speed=default' in extra_cmdline else 50000
+        expect_stat(12, 'gauge', 'emmc.bus_clock_khz', lambda v: v == khz, f'== {khz}', sd_card)
 
-        # test net's frames: 10,300 echoed out and back, 10,000 generated plus at least 500 of the killed burst, and
-        # the frames it tried to send with the link down or the driver broken.  Over the static configuration the stack
+        # The network service's own counters, since test netclient started it: that test's own frames aren't among them.  It
+        # received 10,000 generated frames and at least 500 of the killed burst.  Over the static configuration the stack
         # sent 226 IPv4 datagrams (216 pings and 10 answers), 7 ARP requests (two for the gateway, the second once the
         # link came back up and emptied the cache, three for the silent neighbour, two around the lost one) and one ARP
         # reply, and dropped 7 of the malformed datagrams at the IP layer.
@@ -865,37 +996,91 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
         # The blast pings the peer once, answered, then sends N datagrams the ring took; the K it found full count as
         # UDP sent but never reach the IP count or the ring.  Each TCP segment is one frame and one IP datagram.
         #
+        # The pings while the driver was swapped, 'swap_pings', were all answered.
+        #
         # The IPv6 part adds what it printed, 'v6'.
+        def expect_net_stat(stat_id: int, name: str, ok, describe: str) -> None:
+            expect_stat(stat_id, 'counter', f'net.{name}', ok, describe, r'[1-9]\d*')
+
         blast_sent = blast_datagrams + 1
-        frames_sent = 10632 + blast_sent + tcp_sent + v6['frames_sent']
-        expect_stat(52, 'counter', 'net.frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
-        expect_stat(53, 'counter', 'net.frames_received', lambda v: v >= 21018 + v6['frames_received'], f">= {21018 + v6['frames_received']}")
-        expect_stat(54, 'counter', 'net.transmit_drops', lambda v: v >= 5 + blast_full, f'>= {5 + blast_full}')
-        ip_received = 289 + tcp_received + v6['ip_received']
-        expect_stat(56, 'probe', 'net.ip_received', lambda v: v == ip_received, f'== {ip_received}')
-        ip_sent = 283 + blast_sent + tcp_sent + v6['ip_sent']
-        expect_stat(57, 'probe', 'net.ip_sent', lambda v: v == ip_sent, f'== {ip_sent}')
-        expect_stat(58, 'probe', 'net.ip_dropped', lambda v: v == 7 + v6['ip_dropped'], f"== {7 + v6['ip_dropped']}")
-        expect_stat(59, 'probe', 'net.arp_requests_sent', lambda v: v == 12 + v6['arp_requests_sent'], f"== {12 + v6['arp_requests_sent']}")
-        expect_stat(60, 'probe', 'net.arp_failures', lambda v: v == 1, '== 1')
-        expect_stat(61, 'probe', 'net.icmp_echoes_answered', lambda v: v == 10 + v6['icmp_echoes_answered'], f"== {10 + v6['icmp_echoes_answered']}")
-        expect_stat(62, 'probe', 'net.icmp_echo_replies', lambda v: v == 233 + v6['icmp_echo_replies'], f"== {233 + v6['icmp_echo_replies']}")
+        frames_sent = 332 + swap_pings + blast_sent + tcp_sent + v6['frames_sent']
+        expect_net_stat(1, 'frames_sent', lambda v: v == frames_sent, f'== {frames_sent}')
+        expect_net_stat(2, 'frames_received', lambda v: v >= 10718 + v6['frames_received'], f">= {10718 + v6['frames_received']}")
+        expect_net_stat(3, 'transmit_drops', lambda v: v >= blast_full, f'>= {blast_full}')
+        expect_net_stat(4, 'protocol_errors', lambda v: v == 2, '== 2')
+        ip_received = 289 + swap_pings + tcp_received + v6['ip_received']
+        expect_net_stat(5, 'ip_received', lambda v: v == ip_received, f'== {ip_received}')
+        ip_sent = 283 + swap_pings + blast_sent + tcp_sent + v6['ip_sent']
+        expect_net_stat(6, 'ip_sent', lambda v: v == ip_sent, f'== {ip_sent}')
+        expect_net_stat(7, 'ip_dropped', lambda v: v == 7 + v6['ip_dropped'], f"== {7 + v6['ip_dropped']}")
+        expect_net_stat(8, 'arp_requests_sent', lambda v: v == 12 + v6['arp_requests_sent'], f"== {12 + v6['arp_requests_sent']}")
+        expect_net_stat(9, 'arp_failures', lambda v: v == 1, '== 1')
+        expect_net_stat(10, 'icmp_echoes_answered', lambda v: v == 10 + v6['icmp_echoes_answered'], f"== {10 + v6['icmp_echoes_answered']}")
+        expect_net_stat(11, 'icmp_echo_replies', lambda v: v == 233 + swap_pings + v6['icmp_echo_replies'], f"== {233 + swap_pings + v6['icmp_echo_replies']}")
         udp_sent = 39 + blast_datagrams + blast_full + v6['udp_sent']
-        expect_stat(63, 'probe', 'net.udp_sent', lambda v: v == udp_sent, f'== {udp_sent}')
-        expect_stat(64, 'probe', 'net.udp_received', lambda v: v == 33 + v6['udp_received'], f"== {33 + v6['udp_received']}")
-        expect_stat(65, 'probe', 'net.dhcp_leases', lambda v: v == 2, '== 2')
-        expect_stat(66, 'probe', 'net.dns_queries_sent', lambda v: v == 5 + v6['dns_queries_sent'], f"== {5 + v6['dns_queries_sent']}")
+        expect_net_stat(12, 'udp_sent', lambda v: v == udp_sent, f'== {udp_sent}')
+        expect_net_stat(13, 'udp_received', lambda v: v == 33 + v6['udp_received'], f"== {33 + v6['udp_received']}")
+        expect_net_stat(14, 'dhcp_leases', lambda v: v == 2, '== 2')
+        expect_net_stat(15, 'dns_queries_sent', lambda v: v == 5 + v6['dns_queries_sent'], f"== {5 + v6['dns_queries_sent']}")
 
         # test addrspace — checks the address space / page table layer, including
         # that the syscall boundary range-checks before it walks.
         output = send_command('test addrspace')
-        check('test addrspace', output, 'PASS: address space test', 'loaded statistics: 4 registered')
+        check('test addrspace', output, 'PASS: address space test', 'a page unmapped: refused by the MMU', 'loaded statistics: 4 registered')
 
         # test fpsimd -- each task's FP/SIMD registers, across switches and syscalls, with kernel sections on every core.
         # After the exact statistics above, as its tasks would change them.
         output = send_command('test fpsimd', timeout=120)
         check('test fpsimd', output, 'PASS: fpsimd test', 'FP and SIMD arithmetic and float formatting work',
               'kept their registers across preemption', 'started clean and kept their registers')
+
+        # test signature -- the SHA-512 and Ed25519 code signed images rely on, built as EL2 and EL3 will build it.
+        output = send_command('test signature', timeout=60)
+        check('test signature', output, 'PASS: signature test', '20 of 20 valid signatures accepted')
+
+        # test wxn -- on every core, writes to kernel code and read-only data fault, and so do calls into kernel data.
+        output = send_command('test wxn', timeout=30)
+        # Then the kernel's own tables are changed to allow them, and stage-2 refuses, but for a call into other memory: no
+        # core here has FEAT_XNX.
+        check('test wxn', output, 'PASS: wxn test', 'and data refused calls, on 4 cores', "nor could it with its page tables changed",
+              "can't keep EL1 from running other code", 'reason=read-only', 'reason=no-execute')
+
+        # test netservice -- the network service at EL0, a TCP/IP stack on the test NIC's rings: its sockets, then the NIC's driver killed and breaking the ring protocol under it, and the service killed and
+        # swapped: without its state, and with it, under open connections.  Also after the exact statistics.
+        output = send_command('test netservice', timeout=240)
+        check('test netservice', output, 'PASS: network service test', 'ping the gateway: 5 of 5 replied', 'udp echo: 20 datagrams back intact',
+              'udp blast:', 'tcp stream: 65536 bytes echoed, in order', 'tcp blast:', 'all acknowledged',
+              'a closed port refused the connection; bad requests refused', 'lookup: peer.tnic is 10.0.2.2',
+              'dhcp: 10.0.2.15 leased', "ipv6: an address made from the router's prefix", 'ping6 the peer: 5 of 5 replied',
+              'tcp over IPv6: 65536 bytes echoed, in order', 'reports: a lease from 10.0.2.2, ',
+              "trace: a ping's frame, as the service describes it", 'ping after the NIC driver was killed: 5 of 5 replied',
+              'ping after the NIC driver broke the ring protocol: 5 of 5 replied',
+              'the NIC driver restarted 2 times, and its link went down and up, under one service',
+              'the service killed: old handles are stale; the new one was told to use DHCP, and has a lease',
+              'the service swapped, its state dropped: old handles are stale; the new one was told to use DHCP, and has a lease',
+              'the service swapped 3 times under a stream:', 'bytes echoed, in order, in',
+              'a listener and a UDP socket were kept, and so was the address')
+
+        # The command line swapped by its own command.  `test cli` follows at once, before that swap may have been counted.
+        check('service swap cli', send_command('service swap cli', timeout=30), 'A new command line takes over', 'Command Line Interface')
+
+        # test cli -- the command line killed and swapped under a kernel command.  What is typed meanwhile waits for the new one,
+        # which prompts only once the command has ended.  Also after the exact statistics.
+        child.sendline('test cli')
+        child.expect('test cli: the command line is', timeout=TIMEOUT)
+        child.sendline('list filesystems')
+        child.expect(PROMPT, timeout=60)
+        output = child.before
+        check('test cli', output, 'PASS: command line test', 'handed over to', 'killed: process ')
+        if output.count('Command Line Interface') != 1 or output.find('Command Line Interface') < output.find('PASS: command line test'):
+            print('\nFAIL [test cli]: a command line prompted while the kernel command ran')
+            failures += 1
+        child.expect(PROMPT, timeout=TIMEOUT)
+        check('test cli, typed ahead', child.before, 'list filesystems', 'Filesystem:')
+
+        # `service swap` of what the command line's commands need
+        check('service swap filesystem', send_command('service swap filesystem', timeout=30), "Service 'filesystem' swapped: version")
+        check('list directory after the swaps', send_command('list directory services'), 'Directory Listing for /services', 'cli.svc'.upper())
 
         # test soak — two rounds of the scheduling, memory and concurrency soak that
         # make qemu-cli-soak and make hw-cli-soak run for an hour.  Last, so its tasks and statistics cannot
@@ -938,12 +1123,241 @@ def run(qemu: str, armstub: str, kernel: str, hypervisor: str, sdimage: str,
     return 0 if failures == 0 else 1
 
 
+def run_release(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str, dtb: str) -> int:
+    """A release boots, runs its commands, and has neither the tests nor what only they use."""
+    child = pexpect.spawn(
+        f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+        f' -device loader,file={kernel},addr=0x80000,force-raw=on'
+        f' -device loader,file={bundle},addr={BUNDLE_ADDRESS:#x},force-raw=on'
+        f' -device loader,file={dtb},addr={DTB_ADDRESS:#x},force-raw=on'
+        f' -drive file={sdimage},if=sd,format=raw -snapshot'
+        f' -serial stdio -display none -no-reboot'
+        f' -append "console=ttys0,57600 host=qemu stage2=audit devicetree={DTB_ADDRESS:#x}"',
+        encoding='utf-8', timeout=TIMEOUT)
+    child.logfile = sys.stdout
+
+    failures = 0
+
+    def check(label: str, output: str, expected: tuple = (), absent: tuple = ()) -> None:
+        nonlocal failures
+        problems = [f'"{text}" not found' for text in expected if text not in output] + [f'"{text}" found' for text in absent if text in output]
+        failures += len(problems)
+        print(f'\nFAIL [{label}]: {"; ".join(problems)}' if problems else f'\nPASS [{label}]')
+
+    def send_command(command: str) -> str:
+        child.sendline(command)
+        child.expect(PROMPT)
+        return child.before
+
+    try:
+        child.expect('Starting the command line')
+        check('boot', child.before, ('Signatures checked at EL3', 'Stage-2 protection enabled', 'Stage-2 audit mode refused'), ('TEST KEY',))
+        child.expect(PROMPT)
+
+        # Every test is unknown: one the program had, one the kernel had, and none
+        for command in ('test filesystem', 'test memory', 'test'):
+            check(command, send_command(command), ('Unrecognized token: test',))
+
+        check('list tasks', send_command('list tasks'), ('Kernel Main Task', '\ncli '), ('Kernel CLI',))
+
+        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+        wanted = {'drivers': ['hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}
+        check(f'list drivers, list services: {listed}', '', () if listed == wanted else (str(wanted),))
+
+        check('list directory', send_command('list directory'), ('KERNEL8.IMG',), ('HELLO.BIN',))
+        check('list directory drivers', send_command('list directory drivers'), ('SD_CARD.DRV',), ('TEST',))
+        check('create file', send_command('create file release.txt'))
+        check('list directory', send_command('list directory'), ('release.txt',))
+        check('delete file', send_command('delete file release.txt'))
+        check('list directory', send_command('list directory'), (), ('release.txt',))
+
+        check('driver swap test-nic', send_command('driver swap test-nic'), ("There is no driver 'test-nic'",))
+        check('driver swap sd-card', send_command('driver swap sd-card'), ("Driver 'sd-card' swapped",))
+
+        for service in ('filesystem', 'network'):
+            check(f'service swap {service}', send_command(f'service swap {service}'), (f"Service '{service}' swapped",))
+
+        check('service swap cli', send_command('service swap cli'), ('A new command line takes over', 'Command Line Interface'))
+
+        # QEMU's machines have no WiFi chip, so a release has no interface on them
+        check('net', send_command('net'), (), ('tnic0',))
+        check('net up', send_command('net up tnic0 10.0.2.15/24'), (), ('10.0.2.15/24 on',))
+        check('ping', send_command('ping 10.0.2.2 1'), ('10.0.2.2: 1 sent, 0 received',))
+
+        check('show diagnostics', send_command('show diagnostics'), ('Board Info:',))
+        check('list statistics', send_command('list statistics'), ('programs.starts',))
+        check('hypervisor update', send_command('hypervisor update /hypervisor.bin'), ('HYP: live update', f'(ABI {ABI})'))
+        check('list directory after the update', send_command('list directory services'), ('CLI.SVC',))
+
+        child.sendline('halt')
+        child.expect('Halting')
+    except (pexpect.TIMEOUT, pexpect.EOF) as error:
+        print(f'\nFAIL [release]: {type(error).__name__}')
+        failures += 1
+    finally:
+        child.terminate(force=True)
+
+    print(f'\n{"PASSED" if failures == 0 else "FAILED"} — {failures} failure(s)')
+    return 0 if failures == 0 else 1
+
+
+def core_addresses(monitor: str) -> list:
+    """Where each core is, asked of QEMU's monitor on a Unix socket."""
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(monitor)
+        connection.sendall(b'info registers -a\nquit\n')
+        answer = b''
+
+        try:
+            while chunk := connection.recv(65536):
+                answer += chunk
+        except (socket.timeout, ConnectionResetError):
+            pass
+
+    return [int(address, 16) for address in re.findall(rb'\bPC=([0-9a-f]+)', answer)]
+
+
+def bundled_files(bundle: bytes) -> list[tuple[int, int]]:
+    """Where the hypervisor and then each driver and service lie in a boot bundle: (offset, signed length)."""
+    files = []
+    offset, header = 0, 0x40
+
+    while bundle[offset + header:offset + header + 4] == b'SIMG':
+        length = int.from_bytes(bundle[offset + header + 0x10:offset + header + 0x18], 'little')
+        files.append((offset, length))
+        offset, header = (offset + length + 0xFFF) & ~0xFFF, 0
+
+    return files
+
+
+def bundle_refusals(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str, machine: str, memory: str) -> int:
+    """The kernel stops, and says why, if a driver or service in the boot bundle is missing or altered.  Only without the screen's does it go on."""
+    import tempfile
+
+    with open(bundle, 'rb') as image:
+        good = image.read()
+
+    _, (console, console_length), (video, video_length), (sd_card, sd_card_length), (filesystem, filesystem_length), \
+        (command_line, command_line_length) = bundled_files(good)
+
+    def flipped(offset: int) -> bytes:
+        return good[:offset] + bytes([good[offset] ^ 1]) + good[offset + 1:]
+
+    cases = (
+        ('console driver altered', flipped(console + console_length - 1), 'console', 'is not signed by a key'),
+        ('SD card driver altered', flipped(sd_card + sd_card_length - 1), 'sd-card', 'is not signed by a key'),
+        ('SD card driver missing', good[:sd_card] + good[filesystem:], 'sd-card', 'is not in the boot bundle'),
+        ('filesystem service altered', flipped(filesystem + filesystem_length - 1), 'filesystem', 'is not signed by a key'),
+        ('filesystem service missing', good[:filesystem] + good[command_line:], 'filesystem', 'is not in the boot bundle'),
+        ('command line altered', flipped(command_line + command_line_length - 1), 'cli', 'is not signed by a key'),
+        ('command line missing', good[:command_line] + bytes(0x1000), 'cli', 'is not in the boot bundle'),
+        ('video driver altered', flipped(video + video_length - 1), None, "'bundle:video' is not signed by a key"),
+        ('video driver missing', good[:video] + good[sd_card:], None, "'bundle:video' is not in the boot bundle"),
+    )
+
+    failures = 0
+
+    for label, image, program, reason in cases:
+        with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
+            path = os.path.join(directory, 'boot_bundle.bin')
+
+            with open(path, 'wb') as output:
+                output.write(image)
+
+            child = pexpect.spawn(
+                f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+                f' -device loader,file={kernel},addr=0x80000,force-raw=on'
+                f' -device loader,file={path},addr={BUNDLE_ADDRESS:#x},force-raw=on'
+                f' -drive file={sdimage},if=sd,format=raw'
+                f' -serial stdio -display none -no-reboot -append "console=ttys0,57600 host=qemu"',
+                encoding='utf-8', timeout=TIMEOUT)
+
+            try:
+                stopped = child.expect([f"The system can't run without the '{program}' (?:driver|service): check", PROMPT, pexpect.EOF, pexpect.TIMEOUT])
+                output = child.before
+                went_on = child.expect([PROMPT, pexpect.EOF, pexpect.TIMEOUT], timeout=3) == 0 if stopped == 0 else True
+            finally:
+                child.terminate(force=True)
+
+        kind = 'stopped' if program is not None else 'went on'
+
+        if (stopped == (0 if program is not None else 1)) and (went_on == (program is None)) and (reason in output):
+            print(f'PASS [boot {kind}: {label}]')
+        else:
+            print(f'FAIL [boot {kind}: {label}]: outcome {stopped}, output:\n{output}')
+            failures += 1
+
+    return failures
+
+
+def boot_refusals(qemu: str, armstub: str, kernel: str, bundle: str, machine: str, memory: str) -> int:
+    """The supervisor starts nothing if either image isn't signed: no output, and every core still in its region."""
+    import tempfile
+
+    with open(kernel, 'rb') as image:
+        good_kernel = image.read()
+    with open(bundle, 'rb') as image:
+        good_bundle = image.read()
+
+    hypervisor_length = bundled_files(good_bundle)[0][1]
+
+    def flipped(image: bytes, offset: int) -> bytes:
+        return image[:offset] + bytes([image[offset] ^ 1]) + image[offset + 1:]
+
+    # The signed-image header is at 0x40 in both, and 0x80 bytes long
+    cases = (
+        ('kernel, last byte changed', flipped(good_kernel, len(good_kernel) - 1), good_bundle),
+        ('hypervisor, one byte changed', good_kernel, flipped(good_bundle, hypervisor_length // 2)),
+        ('hypervisor of an impossible length', good_kernel, good_bundle[:0x50] + b'\xff' * 8 + good_bundle[0x58:]),
+        ('no boot bundle', good_kernel, bytes(0x1000)),
+        ('kernel, not signed', good_kernel[:0x40] + bytes(0x80) + good_kernel[0xC0:], good_bundle),
+        ('hypervisor in the place of the kernel', good_bundle[:hypervisor_length], good_bundle),
+    )
+
+    failures = 0
+
+    for label, kernel_image, bundle_image in cases:
+        with tempfile.TemporaryDirectory(prefix='refusal-') as directory:
+            paths = [os.path.join(directory, name) for name in ('kernel8.img', 'boot_bundle.bin', 'monitor')]
+
+            for path, image in zip(paths, (kernel_image, bundle_image)):
+                with open(path, 'wb') as output:
+                    output.write(image)
+
+            child = pexpect.spawn(
+                f'{qemu} -M {machine}{cpu_flags(machine)}{f" -m {memory}" if memory else ""} -kernel {armstub}'
+                f' -device loader,file={paths[0]},addr=0x80000,force-raw=on'
+                f' -device loader,file={paths[1]},addr={BUNDLE_ADDRESS:#x},force-raw=on'
+                f' -monitor unix:{paths[2]},server,nowait -serial stdio -display none -no-reboot',
+                encoding='utf-8', timeout=REFUSAL_WAIT)
+
+            try:
+                outcome = child.expect([r'\S', pexpect.EOF, pexpect.TIMEOUT])
+                cores = core_addresses(paths[2]) if outcome == 2 else []
+            finally:
+                child.terminate(force=True)
+
+        if (outcome == 2) and (len(cores) == 4) and all(address < 0x40000 for address in cores):
+            print(f'PASS [boot refused: {label}]')
+        else:
+            print(f'FAIL [boot refused: {label}]: outcome {outcome}, cores at {[hex(address) for address in cores]}')
+            failures += 1
+
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='RPIBareMetalOS QEMU regression test')
     parser.add_argument('--qemu',    required=True, help='Path to qemu-system-aarch64')
     parser.add_argument('--armstub', required=True, help='Path to armstub_minimal.elf')
     parser.add_argument('--kernel',  required=True, help='Path to kernel8.img')
-    parser.add_argument('--hypervisor', required=True, help='Path to hypervisor.bin, loaded at 0x40000')
+    parser.add_argument('--bundle', required=True, help='Path to boot_bundle.bin')
+    parser.add_argument('--release', action='store_true', help='The images are a RELEASE=1 build')
+    parser.add_argument('--bundle-audit', default='',
+                        help='Path to a boot_bundle.bin whose hypervisor is built with HYP_ALLOW_STAGE2_AUDIT=1, for pass 2')
     parser.add_argument('--sdimage', required=True, help='Path to sd.img')
     parser.add_argument('--machine', default='raspi3b',
                         help='QEMU machine model (default: raspi3b)')
@@ -953,18 +1367,32 @@ def main() -> int:
                         help='Device tree loaded for pass 1; pass 2 always runs without one')
     args = parser.parse_args()
 
-    print(f'=== {args.machine} Pass 1: default alignment ===')
-    result = run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
+    if not args.release and not args.bundle_audit:
+        parser.error('--bundle-audit is needed without --release')
+
+    print(f'=== {args.machine}: images the supervisor must refuse ===')
+    if boot_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.machine, args.memory) != 0:
+        return 1
+
+    print(f'\n=== {args.machine}: drivers the kernel must stop without ===')
+    if bundle_refusals(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory) != 0:
+        return 1
+
+    if args.release:
+        print(f'\n=== {args.machine}: release ===')
+        return run_release(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage, args.machine, args.memory, args.dtb)
+
+    print(f'\n=== {args.machine} Pass 1: default alignment ===')
+    result = run(args.qemu, args.armstub, args.kernel, args.bundle, args.sdimage,
                  machine=args.machine, memory=args.memory, dtb=args.dtb, usb='direct')
     if result != 0:
         return result
 
     usb_topology = ', USB stick behind a hub' if args.machine == 'raspi3b' else ''
-    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed{usb_topology} ===')
-    return run(args.qemu, args.armstub, args.kernel, args.hypervisor, args.sdimage,
+    print(f'\n=== {args.machine} Pass 2: strict_align=1, stage-2 audit mode, SD card at default speed, console at 115200 baud{usb_topology} ===')
+    return run(args.qemu, args.armstub, args.kernel, args.bundle_audit, args.sdimage,
                machine=args.machine, memory=args.memory,
-               extra_cmdline=' strict_align=1 stage2=audit sd_speed=default', usb='hub')
+               extra_cmdline=' strict_align=1 sd_speed=default', usb='hub', baud=115200, audit=True)
 
 if __name__ == '__main__':
     sys.exit(main())
-    

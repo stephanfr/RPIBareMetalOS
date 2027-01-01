@@ -7,10 +7,13 @@
 #include <stdint.h>
 
 #include <basic_string>
+#include <result>
 
 #include "result.h"
 
 #include "platform/address_space.h"
+#include "services/kept_program_file.h"
+#include "services/program_file.h"
 #include "services/stats_db/user_statistics.h"
 #include "task/task_errors.h"
 #include "uapi/user_image.h"
@@ -21,6 +24,8 @@ namespace task
     //      USER_IMAGE_BASE, then the .stats pages RW+XN, then data+bss RW+XN.  Returns the user
     //      VA of the entry point.  Not an ELF loader by design: a fixed-VA flat image needs no
     //      relocation, and ELF earns its complexity only with shared libraries or PIC.
+    //
+    //  The file isn't signed, so only the tests' build loads one: a release returns PROGRAM_REFUSED.
     //
     //  For an ordinary user process: the .stats pages are private data like the rest, owned by
     //      address_space, and none of the statistics is registered.
@@ -40,4 +45,26 @@ namespace task
                                                           AddressSpace &address_space,
                                                           uint32_t process_id,
                                                           system_stats::UserStatisticsRegion *&statistics);
+
+    struct LoadedProgram
+    {
+        uint64_t entry_;
+        ProgramGrants grants_;
+    };
+
+    using ProgramFileReadResult = minstd::pointer_result<TaskResultCodes, KeptProgramFile>;
+
+    //  From the boot partition, or for a path of "bundle:<program>" where it lies in the boot bundle.  Unchecked.
+
+    ProgramFileReadResult ReadProgramFile(const minstd::string &path);
+
+    //  As for a service, from a program's file that is in memory: PROGRAM_REFUSED if the kernel won't run it.  'path' is only
+    //      for messages.
+
+    ValueResult<TaskResultCodes, LoadedProgram> LoadProgram(const minstd::string &path,
+                                                            minstd::byte_view bytes,
+                                                            const ExpectedProgram &expected,
+                                                            AddressSpace &address_space,
+                                                            uint32_t process_id,
+                                                            system_stats::UserStatisticsRegion *&statistics);
 } // namespace task

@@ -28,6 +28,15 @@
 #define RP1_CLK_UART0_CTRL 0x54
 #define RP1_CLK_UART0_DIV_INT 0x58
 #define RP1_FUNCSEL_UART0 4
+
+//  RP1's root complex: n is an outbound window.
+
+#define PCIE2_BASE 0x1000120000ul
+#define PCIE_WINDOW_PCI_LOW(n) (PCIE2_BASE + 0x400C + 8ul * (n))
+#define PCIE_WINDOW_PCI_HIGH(n) (PCIE2_BASE + 0x4010 + 8ul * (n))
+#define PCIE_WINDOW_BASE_LIMIT(n) (PCIE2_BASE + 0x4070 + 4ul * (n))
+#define PCIE_WINDOW_BASE_HIGH(n) (PCIE2_BASE + 0x4080 + 8ul * (n))
+#define PCIE_WINDOW_LIMIT_HIGH(n) (PCIE2_BASE + 0x4084 + 8ul * (n))
 #define RP1_GPIO_CTRL_FUNCSEL_MASK 0x1Fu
 #define RP1_PADS_BANK0_OFFSET 0x04
 #define RP1_PAD_PULL_MASK 0x0Cu
@@ -102,6 +111,60 @@ static void ConfigureBCMPins(uint64_t peripheral_base)
     HypWrite32(gpfsel1, (HypRead32(gpfsel1) & ~BCM_GPFSEL1_PIN14_15_MASK) | BCM_GPFSEL1_PIN14_15_ALT0);
 }
 
+//  Before anything touches RP1, at EL2 or EL1.  base_limit goes last: until then the window's limit is below its base.
+
+static void MapRP1(void)
+{
+    HypPcieWindow windows[HYP_PCIE_WINDOWS];
+
+    for (uint32_t n = 0; n < HYP_PCIE_WINDOWS; n++)
+    {
+        windows[n].pci_low = HypRead32(PCIE_WINDOW_PCI_LOW(n));
+        windows[n].pci_high = HypRead32(PCIE_WINDOW_PCI_HIGH(n));
+        windows[n].base_limit = HypRead32(PCIE_WINDOW_BASE_LIMIT(n));
+        windows[n].base_high = HypRead32(PCIE_WINDOW_BASE_HIGH(n));
+        windows[n].limit_high = HypRead32(PCIE_WINDOW_LIMIT_HIGH(n));
+    }
+
+    HypPcieWindow added;
+    const uint32_t n = HypRP1WindowToAdd(windows, &added);
+
+    if (n == HYP_PCIE_WINDOWS)
+    {
+        return;
+    }
+
+    HypWrite32(PCIE_WINDOW_BASE_LIMIT(n), 0x10);
+    HypWrite32(PCIE_WINDOW_PCI_LOW(n), added.pci_low);
+    HypWrite32(PCIE_WINDOW_PCI_HIGH(n), added.pci_high);
+    HypWrite32(PCIE_WINDOW_BASE_HIGH(n), added.base_high);
+    HypWrite32(PCIE_WINDOW_LIMIT_HIGH(n), added.limit_high);
+    HypWrite32(PCIE_WINDOW_BASE_LIMIT(n), added.base_limit);
+
+    (void)HypRead32(PCIE_WINDOW_BASE_LIMIT(n)); //  the write has arrived
+    DSB_SY();
+}
+
+//  The firmware may leave the clock off.  The kernel's driver works its divisor out from the same registers.
+
+static uint32_t RP1UartClockHz(void)
+{
+    const uint32_t clock_hz = HypRP1ClockRateHz(HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_CTRL),
+                                                HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_DIV_INT));
+
+    if (clock_hz != 0)
+    {
+        return clock_hz;
+    }
+
+    HypWrite32(RP1_CLOCKS_BASE + RP1_CLK_UART0_CTRL, 0);
+    HypWrite32(RP1_CLOCKS_BASE + RP1_CLK_UART0_DIV_INT, 1);
+    HypWrite32(RP1_CLOCKS_BASE + RP1_CLK_UART0_CTRL, HYP_RP1_CLOCK_XOSC_CTRL);
+
+    return HypRP1ClockRateHz(HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_CTRL),
+                             HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_DIV_INT));
+}
+
 //  The same pin and pad settings as the kernel's RPi5UART0 driver.
 
 static void ConfigureRP1Pins(void)
@@ -118,6 +181,43 @@ static void ConfigureRP1Pins(void)
 
     HypWrite32(tx_pad, HypRead32(tx_pad) & ~(RP1_PAD_PULL_MASK | RP1_PAD_IN_ENABLE | RP1_PAD_OUT_DISABLE));
     HypWrite32(rx_pad, (HypRead32(rx_pad) & ~RP1_PAD_PULL_MASK) | RP1_PAD_PULL_UP | RP1_PAD_IN_ENABLE | RP1_PAD_OUT_DISABLE);
+}
+
+//  The console driver at EL0 owns the UART and could keep it busy for good.  Sized for the slowest console speed, 9600
+//      baud: about 1 ms a character and 33 ms a full FIFO.
+
+#define SEND_LIMIT_MS 5u
+#define DRAIN_LIMIT_MS 50u
+
+static volatile uint32_t transmit_stalled __attribute__((section(".data"))) = 0;
+
+static uint32_t TransmitFifoFull(void *base)
+{
+    return HypRead32((uint64_t)(uintptr_t)base + PL011_FR) & PL011_FR_TXFF;
+}
+
+static uint32_t Transmitting(void *base)
+{
+    return HypRead32((uint64_t)(uintptr_t)base + PL011_FR) & PL011_FR_BUSY;
+}
+
+static uint64_t CounterTicks(void *base)
+{
+    (void)base;
+
+    return READ_SYSREG(CNTPCT_EL0);
+}
+
+static uint64_t MillisecondsToTicks(uint32_t milliseconds)
+{
+    return (READ_SYSREG(CNTFRQ_EL0) * milliseconds) / 1000;
+}
+
+static void DrainUart(uint64_t base)
+{
+    const HypTimedWait wait = {Transmitting, CounterTicks, (void *)(uintptr_t)base};
+
+    HypWaitWhileBusy(&wait, MillisecondsToTicks(DRAIN_LIMIT_MS));
 }
 
 uint32_t HypUartInit(uint32_t board)
@@ -137,8 +237,8 @@ uint32_t HypUartInit(uint32_t board)
         break;
 
     case RPI_BOARD_ENUM_RPI5:
-        clock_hz = HypRP1ClockRateHz(HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_CTRL),
-                                     HypRead32(RP1_CLOCKS_BASE + RP1_CLK_UART0_DIV_INT));
+        MapRP1();
+        clock_hz = RP1UartClockHz();
         if (clock_hz == 0)
         {
             return 0;
@@ -157,10 +257,7 @@ uint32_t HypUartInit(uint32_t board)
     HypPL011Divisors(clock_hz, CONSOLE_BAUD, &ibrd, &fbrd);
 
     HypWrite32(base + PL011_CR, 0);
-
-    while (HypRead32(base + PL011_FR) & PL011_FR_BUSY)
-    {
-    }
+    DrainUart(base);
 
     HypWrite32(base + PL011_ICR, PL011_ICR_ALL);
     HypWrite32(base + PL011_IBRD, ibrd);
@@ -186,11 +283,12 @@ void HypUartPutc(uint32_t board, char c)
         HypUartPutc(board, '\r');
     }
 
-    while (HypRead32(base + PL011_FR) & PL011_FR_TXFF)
-    {
-    }
+    const HypTimedWait wait = {TransmitFifoFull, CounterTicks, (void *)(uintptr_t)base};
 
-    HypWrite32(base + PL011_DR, (uint32_t)(uint8_t)c);
+    if (HypWaitToSend(&wait, MillisecondsToTicks(SEND_LIMIT_MS), &transmit_stalled))
+    {
+        HypWrite32(base + PL011_DR, (uint32_t)(uint8_t)c);
+    }
 }
 
 void HypUartPuts(uint32_t board, const char *s)
@@ -221,12 +319,8 @@ void HypUartDrain(uint32_t board)
 {
     uint64_t base = UartBase(board);
 
-    if (base == 0)
+    if (base != 0)
     {
-        return;
-    }
-
-    while (HypRead32(base + PL011_FR) & PL011_FR_BUSY)
-    {
+        DrainUart(base);
     }
 }

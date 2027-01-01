@@ -55,6 +55,13 @@ public:
         return false;
     }
 
+    //  Bits per second, for a device on a serial line; 0 for any other.
+
+    virtual uint32_t LineSpeed() const
+    {
+        return 0;
+    }
+
     //  Text that another writer's output can't land inside, where the device can manage it.
 
     virtual void Write(const char *text, size_t length)
@@ -76,49 +83,9 @@ public:
     } 
 };
 
-class EchoingCharacterIODevice : public minstd::character_io_interface<unsigned int>
-{
-public:
-    EchoingCharacterIODevice(minstd::character_io_interface<unsigned int> &input_device,
-                             minstd::character_io_interface<unsigned int> &output_device)
-        : input_device_(input_device),
-          output_device_(output_device)
-    {
-    }
-
-    void putc(unsigned int c) override
-    {
-        output_device_.putc(c);
-    }
-
-    unsigned int getc(void) override
-    {
-        unsigned int c = input_device_.getc();
-
-        //  Handle the delete character
-        
-        if( c == 0x7F )
-        {
-            output_device_.putc(0x08);
-            output_device_.putc(' ');
-            output_device_.putc(0x08);
-        }
-        else
-        {
-            output_device_.putc(c);
-        }
-
-        return c;
-    }
-
-private:
-    minstd::character_io_interface<unsigned int> &input_device_;
-    minstd::character_io_interface<unsigned int> &output_device_;
-};
-
 //  Fans output (putc) out to two CharacterIODevices; input (getc) comes
 //      only from the primary device, since a secondary output-only sink
-//      (e.g. ConsoleVideoFrameBuffer) has no way to produce input.
+//      (the screen) has no way to produce input.
 
 class TeeCharacterIODevice : public CharacterIODevice
 {

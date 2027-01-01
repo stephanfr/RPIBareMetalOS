@@ -12,6 +12,7 @@
 //  It never writes to the console itself: its own output would wait on itself.
 
 #include "console.h"
+#include "start_information.h"
 #include "system_calls.h"
 
 #define PL011_DR                0x00
@@ -126,21 +127,47 @@ static void TransmitOutput(Console *console)
         DeviceWrite32(console->uart + PL011_DR, byte);
         console->cr_sent = 0;
         console->tail++;
-    }
 
-    __atomic_store_n(tail_index, console->tail, __ATOMIC_RELEASE);
+        //  Byte by byte: the kernel sends again what a killed driver hadn't owned up to.
+
+        __atomic_store_n(tail_index, console->tail, __ATOMIC_RELEASE);
+    }
 
     SetTransmitInterrupt(console, console->tail != head);
 }
 
-int main(unsigned long arg)
+//  Before handing over: only this driver knows that the '\r' of the "\n" at the tail has gone.
+
+static void FinishLineEnd(Console *console)
 {
-    (void)arg;
+    if (!console->cr_sent)
+    {
+        return;
+    }
+
+    while (TransmitFifoFull(console))
+    {
+    }
+
+    DeviceWrite32(console->uart + PL011_DR, '\n');
+    console->cr_sent = 0;
+    console->tail++;
+    __atomic_store_n((volatile uint32_t *)(console->data + CONSOLE_TX_TAIL_OFFSET), console->tail, __ATOMIC_RELEASE);
+}
+
+int main(const StartInformation *start)
+{
+    (void)start;
 
     Console console = {0};
     uint32_t device;
     uint64_t page;
     uint64_t data_size;
+
+    if (sc_ProgramTakeOver() != PROGRAM_SUCCESS)
+    {
+        return 1;
+    }
 
     if (sc_DeviceOpen(DEVICE_NAME_CONSOLE_UART, &device, &console.uart) != DEVICE_SUCCESS)
     {
@@ -178,6 +205,11 @@ int main(unsigned long arg)
         if (received >= 0)
         {
             sc_ChannelReply(console.channel, 0, 0);
+        }
+        else if (received == CHANNEL_QUIESCE)
+        {
+            FinishLineEnd(&console);
+            sc_ProgramHandOver();
         }
         else if (received != CHANNEL_EVENT)
         {

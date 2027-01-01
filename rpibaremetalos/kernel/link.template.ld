@@ -4,6 +4,7 @@
  *      include only preprocessor directives.
  */
 
+#include "boot_bundle_config.h"
 #include "os_config.h"
 #include "os_memory_config.h"
 
@@ -40,14 +41,19 @@ SECTIONS
     .text : AT(ADDR(.text) - S_KERNEL_VA_BASE) {
         . = ALIGN(4);
         KEEP(*(.text.boot)) *(.text .text.* .gnu.linkonce.t*)
+        __text_end = .;
     } > OS_RAM_VIRT
 
-    .rodata : AT(ADDR(.rodata) - S_KERNEL_VA_BASE) {
-        . = ALIGN(4);
+    /*   .text, .rodata and the rest have different page permissions (platform_mmu.h), so no two share a page. */
+
+    .rodata ALIGN(4096) : AT(ADDR(.rodata) - S_KERNEL_VA_BASE) {
+        __rodata_start = .;
         *(.rodata .rodata.* .gnu.linkonce.r*)
+        . = ALIGN(4096);
+        __rodata_end = .;
     } > OS_RAM_VIRT
 
-    .data : AT(ADDR(.data) - S_KERNEL_VA_BASE) {
+    .data ALIGN(4096) : AT(ADDR(.data) - S_KERNEL_VA_BASE) {
         . = ALIGN(4);
         *(.data .data.* .gnu.linkonce.d*)
     } > OS_RAM_VIRT
@@ -117,21 +123,6 @@ SECTIONS
 
     __dynamic_heap_size_in_bytes = __dynamic_heap_end - __dynamic_heap_start;
 
-    /*  Filesystem cache heap is a dedicated arena reserved for the kernel-side
-     *      filesystem cache (directory entries, file metadata, etc).  Eventually
-     *      this region is intended to be handed off to a userspace filesystem
-     *      service, so it is partitioned away from the general dynamic heap.
-     */
-
-    .filesystem_cache_heap : AT(ADDR(.filesystem_cache_heap) - S_KERNEL_VA_BASE) {
-        . = ALIGN(4);
-        __filesystem_cache_heap_start = .;
-        . = . + FILESYSTEM_CACHE_HEAP_SIZE_IN_BYTES;
-        __filesystem_cache_heap_end = .;
-    } > OS_RAM_VIRT
-
-    __filesystem_cache_heap_size_in_bytes = __filesystem_cache_heap_end - __filesystem_cache_heap_start;
-
     /* There is probably a better way to do this, but I am just carving out enough space for MAX_CORES of
      * stack space to be used on boot-up for division amongst active cores.  If MAX_CORES == 16 but with only 4 active cores, then 12 cores
      * of stack space will be 'wasted' but this will be fixed when we add virtual memory. */
@@ -163,5 +154,10 @@ SECTIONS
 
    /DISCARD/ : { *(.comment) *(.gnu*) *(.note*) *(.eh_frame*) }
 }
+
+ASSERT((__start & 0xFFF) == 0, "the kernel image must start on a page")
+ASSERT(__rodata_start >= __text_end, "read-only data must follow the code")
+ASSERT(__os_process_start - S_KERNEL_VA_BASE <= BOOT_BUNDLE_ADDRESS, "the kernel must end below the boot bundle")
+ASSERT(ADDR(.data) >= __rodata_end, "writable data must follow the read-only data")
 
 __bss_size_in_double_words = (__bss_end - __bss_start) >> 3;

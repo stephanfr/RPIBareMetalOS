@@ -4,7 +4,7 @@
 
 #pragma once
 
-//  The sd-card channel: the kernel's block device calls the SD card driver for 512-byte blocks.  Part of the user ABI
+//  The sd-card channel: the filesystem service calls the SD card driver for 512-byte blocks.  Part of the user ABI
 //      (include/uapi): plain C, also included by the kernel.
 //
 //  A request is an SDCardRequest.  A write's blocks come with it in the data area; a read's go back there, with the
@@ -37,17 +37,15 @@ typedef struct SDCardRequest
 #define SD_CARD_BAD_REQUEST             -1
 #define SD_CARD_IO_FAILED               -2      /* the card failed the command after its retries */
 
-//  The counts are the driver's since its last reply, its start included.
-
 typedef struct SDCardReply
 {
     int32_t result;
     uint32_t blocks;
-    uint32_t command_retries;
-    uint32_t transfer_aborts;
-    uint32_t card_resets;
-    uint32_t bus_clock_khz;             //  the card's clock now: about 50000 at high speed, 25000 at default
 } SDCardReply;
+
+//  The driver's own statistic (user_statistics.h) of the requests it failed, by id.
+
+#define SD_CARD_IO_FAILURES_STATISTIC   5
 
 //  The controller families, which differ in bring-up.  BCM2837 is the Pi 3's Arasan controller, which comes up
 //      powered; BCM2712 is the Pi 5's, with its SDIO_CFG block at 0x400 and a reset that leaves the clock alone.

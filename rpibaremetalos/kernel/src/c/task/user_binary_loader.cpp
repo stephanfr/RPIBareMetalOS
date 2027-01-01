@@ -2,134 +2,27 @@
 
 #include <string.h>
 
-#include <buffer>
-#include <list>
-#include <__memory_resource/monotonic_buffer_resource.h>
-#include <__memory_resource/polymorphic_allocator.h>
+#include <bytes>
 
 #include "os_entity.h"
 
-#include "filesystem/filesystems.h"
+#include "filesystem/boot_file.h"
 
 #include "devices/log.h"
 #include "heaps.h"
 #include "platform/memory_model.h"
-#include "task/embedded_images.h"
+#include "services/boot_bundle.h"
+#include "signing_keys.h"
 
 namespace task
 {
     namespace
     {
-        constexpr uint32_t MAX_FILESYSTEMS_TO_SEARCH = 8;
         constexpr uint64_t CACHE_LINE_SIZE = 64;
 
         constexpr uint64_t RoundUpToPage(uint64_t value)
         {
             return (value + BYTES_4K - 1) & ~(BYTES_4K - 1);
-        }
-
-        //  minstd::buffer over memory we already own.  File::Read() takes a buffer<uint8_t>&,
-        //      and the image goes into a page block from MemoryModel::AllocateUserFrame rather
-        //      than the dynamic heap -- a user binary can be far larger than a heap
-        //      allocation should be.
-
-        class raw_buffer : public minstd::buffer<uint8_t>
-        {
-        public:
-            raw_buffer(uint8_t *data, size_t capacity)
-                : data_(data), capacity_(capacity), size_(0)
-            {
-            }
-
-            size_t buffer_size() const override { return capacity_; }
-            size_t size() const override { return size_; }
-            size_t space_remaining() const override { return capacity_ - size_; }
-
-            void clear() override { size_ = 0; }
-
-            uint8_t &operator[](size_t index) override { return data_[index]; }
-            const uint8_t &operator[](size_t index) const override { return data_[index]; }
-
-            uint8_t *data() override { return data_; }
-            const uint8_t *data() const override { return data_; }
-
-            //  Both append() overloads return how many elements were appended, as
-            //      minstd::buffer's contract says -- NOT the new size.  File::Read() adds the
-            //      return value to its file offset, so returning the size made it believe it
-            //      had read far more than it had and stop early, silently truncating every
-            //      image after its first couple of KB.
-
-            size_t append(uint8_t element) override
-            {
-                if (size_ < capacity_)
-                {
-                    data_[size_++] = element;
-                    return 1;
-                }
-
-                return 0;
-            }
-
-            size_t append(const uint8_t *block, size_t count) override
-            {
-                if (count > capacity_ - size_)
-                {
-                    count = capacity_ - size_;
-                }
-
-                memcpy(data_ + size_, block, count);
-                size_ += count;
-
-                return count;
-            }
-
-            void pop_back() override
-            {
-                if (size_ > 0)
-                {
-                    size_--;
-                }
-            }
-
-        private:
-            uint8_t *data_;
-            size_t capacity_;
-            size_t size_;
-        };
-
-        //  The boot partition is where the build's mcopy puts the user binary, alongside
-        //      kernel8.img and cmdline.txt.
-
-        filesystems::Filesystem *FindBootFilesystem()
-        {
-            using uuid_node_type = minstd::list<UUID>::node_type;
-
-            alignas(uuid_node_type) uint8_t list_buffer[sizeof(uuid_node_type) * MAX_FILESYSTEMS_TO_SEARCH +
-                                                        alignof(uuid_node_type) * MAX_FILESYSTEMS_TO_SEARCH];
-            minstd::pmr::monotonic_buffer_resource list_resource(list_buffer, sizeof(list_buffer), nullptr);
-            minstd::pmr::polymorphic_allocator<uuid_node_type> list_allocator(&list_resource);
-            minstd::list<UUID> filesystem_ids(list_allocator);
-
-            GetOSEntityRegistry().FindEntitiesByType(OSEntityTypes::FILESYSTEM, filesystem_ids);
-
-            for (const auto &filesystem_id : filesystem_ids)
-            {
-                auto entity = GetOSEntityRegistry().GetEntityById(filesystem_id);
-
-                if (entity.Failed())
-                {
-                    continue;
-                }
-
-                auto &filesystem = static_cast<filesystems::Filesystem &>(entity);
-
-                if (filesystem.IsBoot())
-                {
-                    return &filesystem;
-                }
-            }
-
-            return nullptr;
         }
 
         //  The I-cache is PIPT on A53/A72/A76, so cleaning and invalidating through ANY
@@ -160,37 +53,21 @@ namespace task
 
         TaskResultCodes ReadImageFile(const minstd::string &path, MemoryPagePointer &file_block, uint64_t &image_size)
         {
-            filesystems::Filesystem *filesystem = FindBootFilesystem();
+            auto file = BootFile::Open(minstd::string_view(path.c_str(), path.length()));
 
-            if (filesystem == nullptr)
+            if (!file)
             {
-                LogError("LoadUserBinary: no boot filesystem is mounted\n");
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
+                LogError("LoadUserBinary: cannot open '%s': %s\n", path.c_str(), ToString(file.error()).data());
+
+                return (file.error() == BootFileResultCode::NOT_FOUND) ? TaskResultCodes::USER_BINARY_NOT_FOUND : TaskResultCodes::USER_BINARY_UNREADABLE;
             }
 
-            auto root_directory = filesystem->GetRootDirectory();
-
-            if (root_directory.Failed())
-            {
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
-            }
-
-            auto file = root_directory->OpenFile(path, filesystems::FileModes::READ);
-
-            if (file.Failed())
-            {
-                LogError("LoadUserBinary: cannot open '%s'\n", path.c_str());
-                return TaskResultCodes::USER_BINARY_NOT_FOUND;
-            }
-
-            auto file_size = file->Size();
-
-            if (file_size.Failed() || (file_size.Value() < UserImageHeader::SIZE))
+            if (file->Size() < UserImageHeader::SIZE)
             {
                 return TaskResultCodes::USER_BINARY_MALFORMED;
             }
 
-            image_size = file_size.Value();
+            image_size = file->Size();
 
             //  Read the whole file into a kernel buffer, dereferenced through the kernel VA.
 
@@ -201,23 +78,10 @@ namespace task
                 return TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK;
             }
 
-            raw_buffer image_buffer((uint8_t *)file_block, RoundUpToPage(image_size));
+            const auto read = file->Read(0, minstd::byte_region((uint8_t *)file_block, image_size));
 
-            if (file->Read(image_buffer) != filesystems::FilesystemResultCodes::SUCCESS)
+            if (!read || (*read != image_size))
             {
-                MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
-                return TaskResultCodes::USER_BINARY_UNREADABLE;
-            }
-
-            file->Close();
-
-            //  Read() reports success for a short read too, so check that every byte arrived: a
-            //      truncated image would otherwise run with its tail silently zero.
-
-            if (image_buffer.size() != image_size)
-            {
-                LogError("LoadUserBinary: read %lu of %lu bytes of '%s'\n",
-                         (unsigned long)image_buffer.size(), (unsigned long)image_size, path.c_str());
                 MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
                 return TaskResultCodes::USER_BINARY_UNREADABLE;
             }
@@ -253,7 +117,7 @@ namespace task
             const uint64_t data_size = header->data_size_;
             const uint64_t bss_size = header->bss_size_;
             const uint64_t data_span = RoundUpToPage(data_size + bss_size);
-            const uint64_t image_span = layout.device_base - layout.image_base;
+            const uint64_t image_span = layout.start_base - layout.image_base;
 
             //  Each size is bounded on its own before any sum, so the sums cannot wrap.
 
@@ -411,33 +275,11 @@ namespace task
             return Result::Success(layout.image_base + UserImageHeader::SIZE);
         }
 
-        ValueResult<TaskResultCodes, uint64_t> LoadImage(const minstd::string &path,
-                                                         AddressSpace &address_space,
-                                                         uint32_t process_id,
-                                                         system_stats::UserStatisticsRegion **statistics)
+        //  Runs map(byte_view) on the bytes of 'path', which are gone when this returns.
+
+        template <typename Result, typename Map>
+        Result WithImage(const minstd::string &path, Map map)
         {
-            using Result = ValueResult<TaskResultCodes, uint64_t>;
-
-            if (statistics != nullptr)
-            {
-                *statistics = nullptr;
-            }
-
-            //  An embedded image is mapped straight from the kernel image.
-
-            if (strncmp(path.c_str(), EMBEDDED_IMAGE_PREFIX, sizeof(EMBEDDED_IMAGE_PREFIX) - 1) == 0)
-            {
-                EmbeddedImage embedded;
-
-                if (!FindEmbeddedImage(path.c_str() + sizeof(EMBEDDED_IMAGE_PREFIX) - 1, embedded))
-                {
-                    LogError("LoadUserBinary: no embedded image '%s'\n", path.c_str());
-                    return Result::Failure(TaskResultCodes::USER_BINARY_NOT_FOUND);
-                }
-
-                return MapImage(path, embedded.image, embedded.size, address_space, process_id, statistics);
-            }
-
             MemoryPagePointer file_block{0};
             uint64_t image_size = 0;
 
@@ -448,17 +290,21 @@ namespace task
                 return Result::Failure(read);
             }
 
-            const auto mapped = MapImage(path, (const uint8_t *)file_block, image_size, address_space, process_id, statistics);
+            const Result mapped = map(minstd::byte_view((const uint8_t *)file_block, image_size));
 
             MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(image_size));
 
             return mapped;
         }
+
+        using EntryResult = ValueResult<TaskResultCodes, uint64_t>;
     }
 
+#ifdef WITH_TESTS
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path, AddressSpace &address_space)
     {
-        return LoadImage(path, address_space, system_stats::SystemStatistic::KERNEL_PROCESS_ID, nullptr);
+        return WithImage<EntryResult>(path, [&](minstd::byte_view image)
+                                      { return MapImage(path, image.data(), image.length(), address_space, system_stats::SystemStatistic::KERNEL_PROCESS_ID, nullptr); });
     }
 
     ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path,
@@ -466,6 +312,99 @@ namespace task
                                                           uint32_t process_id,
                                                           system_stats::UserStatisticsRegion *&statistics)
     {
-        return LoadImage(path, address_space, process_id, &statistics);
+        statistics = nullptr;
+
+        return WithImage<EntryResult>(path, [&](minstd::byte_view image)
+                                      { return MapImage(path, image.data(), image.length(), address_space, process_id, &statistics); });
+    }
+#else
+    ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path, AddressSpace &)
+    {
+        LogError("LoadUserBinary: '%s' refused: a release runs only signed programs\n", path.c_str());
+
+        return ValueResult<TaskResultCodes, uint64_t>::Failure(TaskResultCodes::PROGRAM_REFUSED);
+    }
+
+    ValueResult<TaskResultCodes, uint64_t> LoadUserBinary(const minstd::string &path,
+                                                          AddressSpace &address_space,
+                                                          uint32_t,
+                                                          system_stats::UserStatisticsRegion *&statistics)
+    {
+        statistics = nullptr;
+
+        return LoadUserBinary(path, address_space);
+    }
+#endif
+
+    ProgramFileReadResult ReadProgramFile(const minstd::string &path)
+    {
+        if (strncmp(path.c_str(), BOOT_BUNDLE_PREFIX, sizeof(BOOT_BUNDLE_PREFIX) - 1) == 0)
+        {
+            const auto in_bundle = FindInBootBundle(BootBundle(), minstd::string_view(path.c_str() + sizeof(BOOT_BUNDLE_PREFIX) - 1));
+
+            if (!in_bundle.has_value())
+            {
+                LogError("LoadUserBinary: '%s' is not in the boot bundle\n", path.c_str());
+                return minstd::unexpected(TaskResultCodes::USER_BINARY_NOT_FOUND);
+            }
+
+            KeptProgramFilePointer file = dynamic_new<KeptProgramFile>(*in_bundle);
+
+            if (!file)
+            {
+                return minstd::unexpected(TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK);
+            }
+
+            return minstd::move(file);
+        }
+
+        MemoryPagePointer file_block{0};
+        uint64_t length = 0;
+
+        const TaskResultCodes read = ReadImageFile(path, file_block, length);
+
+        if (read != TaskResultCodes::SUCCESS)
+        {
+            return minstd::unexpected(read);
+        }
+
+        KeptProgramFilePointer file = dynamic_new<KeptProgramFile>(file_block, RoundUpToPage(length), length);
+
+        if (!file)
+        {
+            MemoryModel::ReleaseUserFrame(file_block, RoundUpToPage(length));
+            return minstd::unexpected(TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK);
+        }
+
+        return minstd::move(file);
+    }
+
+    ValueResult<TaskResultCodes, LoadedProgram> LoadProgram(const minstd::string &path,
+                                                            minstd::byte_view bytes,
+                                                            const ExpectedProgram &expected,
+                                                            AddressSpace &address_space,
+                                                            uint32_t process_id,
+                                                            system_stats::UserStatisticsRegion *&statistics)
+    {
+        using Result = ValueResult<TaskResultCodes, LoadedProgram>;
+
+        statistics = nullptr;
+
+        const ProgramFileResult file = OpenProgramFile(bytes, expected, {.keys_ = SIGNING_KEYS, .count_ = SIGNING_KEY_COUNT});
+
+        if (!file)
+        {
+            LogError("%s '%s' refused: '%s' is %s\n", ToString(expected.kind_).data(), expected.name_.data(), path.c_str(), ToString(file.error()).data());
+            return Result::Failure(TaskResultCodes::PROGRAM_REFUSED);
+        }
+
+        const auto entry = MapImage(path, file->image_.data(), file->image_.length(), address_space, process_id, &statistics);
+
+        if (entry.Failed())
+        {
+            return Result::Failure(entry.ResultCode());
+        }
+
+        return Result::Success(LoadedProgram{.entry_ = entry.Value(), .grants_ = file->grants_});
     }
 } // namespace task

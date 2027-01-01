@@ -6,7 +6,7 @@
 
 //  The DWC2 USB host controller: its registers, the bring-up from whatever state a killed predecessor left, host
 //      mode, the FIFOs, the interrupts and the root port.  EL2 mediates every register access and checks every DMA
-//      address and transfer size against the channel's data area.
+//      address and transfer size against the device's DMA memory.
 
 #include <stdint.h>
 
@@ -114,7 +114,7 @@
 #define DWC2_ENDPOINT_CONTROL           0
 #define DWC2_ENDPOINT_BULK              2
 
-//  The data area (usb.h), as the bus address the driver was given plus an offset.  The scratch page holds the SETUP
+//  The DMA memory (usb.h), as the bus address the driver was given plus an offset.  The scratch page holds the SETUP
 //      packet and a control transfer's data stage; IN stages are rounded up to whole packets, so the data stage's
 //      room is a multiple of every control packet size.
 
@@ -141,13 +141,13 @@ struct Dwc2Endpoint
     uint32_t max_packet_; //  at most USB_MAX_PACKET
 };
 
-//  One channel transfer: a direction, its first packet ID, and its buffer in the data area.
+//  One channel transfer: a direction, its first packet ID, and its buffer in the DMA memory.
 
 struct Dwc2Stage
 {
     bool in_;
     uint32_t pid_;    //  DWC2_PID_*
-    uint32_t offset_; //  4-byte aligned, at most USB_DATA_SIZE - 2 * USB_MAX_TRANSFER
+    uint32_t offset_; //  4-byte aligned, at most USB_DMA_SIZE - 2 * USB_MAX_TRANSFER
     uint32_t length_; //  at most USB_MAX_TRANSFER, and USB_MAX_TRANSFER / USB_MAX_PACKET packets
 };
 
@@ -157,7 +157,7 @@ typedef enum class Dwc2Result : uint32_t
     STALL,       //  the endpoint is halted
     TIMEOUT,
     FAILED,      //  transaction errors past the retries, or the bus refused the DMA address
-    BAD_REQUEST, //  outside EL2's limits or the data area; nothing reached the controller
+    BAD_REQUEST, //  outside EL2's limits or the DMA memory; nothing reached the controller
 } Dwc2Result;
 
 struct Dwc2Completion
@@ -188,6 +188,8 @@ typedef enum class RootPortEvent : uint32_t
 class Dwc2Host
 {
 public:
+    //  'bus_address' is where the controller sees its DMA memory, which this driver has at registers + DEVICE_DMA_OFFSET.
+
     Dwc2Host(uint32_t device, uint64_t registers, uint32_t bus_address);
 
     //  Reads the core's identity; false when it isn't a DWC2 core with internal DMA.
@@ -199,14 +201,6 @@ public:
 
     bool Initialize();
 
-    //  The data area as this driver maps it (non-cacheable), once the channel is open.  Transfers refuse to run
-    //      until it is attached.
-
-    void AttachDataArea(uint64_t address)
-    {
-        data_ = address;
-    }
-
     //  One transfer on 'channel', retrying transaction errors up to three times.  Waits for the channel to halt,
     //      at most 'timeout_ms', and halts it itself on a timeout.
 
@@ -217,13 +211,18 @@ public:
 
     Dwc2Completion Control(const Dwc2Endpoint &endpoint, const UsbSetup &setup);
 
-    //  A byte of the data area, as the controller left it.
+    //  A byte of the DMA memory, as the controller left it.
 
     uint8_t DataByte(uint32_t offset) const;
 
-    //  Stores a byte in the data area for the controller to send; ignored outside it.
+    //  Stores a byte in the DMA memory for the controller to send; ignored outside it.
 
     void SetDataByte(uint32_t offset, uint8_t value) const;
+
+    //  'length' bytes to or from the DMA memory.  False, with nothing copied, if they aren't all in it.
+
+    bool CopyToDma(uint32_t offset, const uint8_t *bytes, uint32_t length) const;
+    bool CopyFromDma(uint32_t offset, uint8_t *bytes, uint32_t length) const;
 
     //  Checks the root port: on a new connection, resets it and logs its speed.
 
@@ -248,7 +247,7 @@ private:
     uint32_t device_;
     uint64_t registers_;
     uint32_t bus_address_;
-    uint64_t data_ = 0;
+    uint64_t data_;
     uint32_t root_port_speed_ = DWC2_SPEED_HIGH;
     bool root_port_connected_ = false;
 

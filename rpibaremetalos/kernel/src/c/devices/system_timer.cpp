@@ -76,7 +76,7 @@ public:
 
         config.next_interrupt_ = duration_cast<microseconds>(Now()) + period;
 
-        SetCompareRegister(compare_register, (uint32_t)(config.next_interrupt_.count() & 0x00000000FFFFFFFF));
+        SetNextInterrupt(compare_register, config);
     }
 
     void CancelRecurringInterrupt(SystemTimerCompares compare_register) override
@@ -90,6 +90,10 @@ public:
     void RescheduleRecurringInterrupt(SystemTimerCompares compare_register,
                                       microseconds new_period = microseconds::zero()) override
     {
+        //  Acknowledge first: after the new compare value is written, this could wipe out its match.
+
+        SetRegister(SystemTimerRegisters::SYSTEM_TIMER_CONTROL_STATUS, static_cast<uint32_t>(GetIRQMaskForCompareRegister(compare_register)));
+
         //  If the timer is still active, reschedule now
 
         RecurringTimerConfig &config = GetRecurringTimerConfig(compare_register);
@@ -113,15 +117,9 @@ public:
                     config.next_interrupt_ = duration_cast<microseconds>(Now() + config.period_);
                 }
 
-                //  The compare register only compares the bottom 32 bits of the 64 bit timer value
-
-                SetCompareRegister(compare_register, (uint32_t)(config.next_interrupt_.count() & 0x00000000FFFFFFFF));
+                SetNextInterrupt(compare_register, config);
             }
         }
-
-        //  Acknowledge the interrupt on the compare register
-
-        SetRegister(SystemTimerRegisters::SYSTEM_TIMER_CONTROL_STATUS, static_cast<uint32_t>(GetIRQMaskForCompareRegister(compare_register)));
     }
 
 private:
@@ -179,6 +177,22 @@ private:
         }
 
         //  TODO Add error management for missing conversion if more compare registers are added.
+    }
+
+    //  The timer interrupts only when the low 32 bits of its count equal the compare register, so a time that passed before
+    //      it was written would not come round again for 71 minutes.
+
+    void SetNextInterrupt(SystemTimerCompares compare_register, RecurringTimerConfig &config)
+    {
+        SetCompareRegister(compare_register, static_cast<uint32_t>(config.next_interrupt_.count()));
+
+        while (duration_cast<microseconds>(Now()) >= config.next_interrupt_)
+        {
+            system_stats::scheduler_missed_interrupts.Increment();
+            config.next_interrupt_ = duration_cast<microseconds>(Now()) + config.period_;
+
+            SetCompareRegister(compare_register, static_cast<uint32_t>(config.next_interrupt_.count()));
+        }
     }
 
     uint32_t GetRegister(SystemTimerRegisters reg) const

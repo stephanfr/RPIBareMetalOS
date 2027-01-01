@@ -7,7 +7,7 @@
 #include <random>
 
 //  Registers the "HWRNG" entity (devices/rng_entity.h).  With a hardware RNG it is a proxy over the hw-rng channel to
-//      the EL0 driver, which the driver manager then starts; otherwise it wraps 'local', the kernel's software
+//      the EL0 driver, which the program manager then starts; otherwise it wraps 'local', the kernel's software
 //      generator.  Once, at boot, after the kernel has taken its seeds from 'local'.
 
 void RegisterRandomNumberGenerator(bool hardware_present, minstd::random_device &local);

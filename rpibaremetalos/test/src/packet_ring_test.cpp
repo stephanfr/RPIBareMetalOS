@@ -4,13 +4,13 @@
 
 #include "cpputest_support.h"
 
-#include "net/packet_ring.h"
+#include "../../userland/services/network/packet_ring_client.h"
 
 #include <string.h>
 
 namespace
 {
-    using minimaltcpip::byte_view;
+    using minstd::byte_view;
     using minimaltcpip::ethernet_frame;
 
     //  The channel's data area, and the driver's side of the rings, as a NIC driver would keep it.
@@ -28,6 +28,20 @@ namespace
         uint32_t &Index(uint32_t offset)
         {
             return *reinterpret_cast<uint32_t *>(area + offset);
+        }
+
+        //  As a driver takes a client, which then starts too.
+
+        void Attach(PacketRing &ring)
+        {
+            Index(PACKET_RING_TX_HEAD_OFFSET) = 0;
+            Index(PACKET_RING_TX_TAIL_OFFSET) = 0;
+            Index(PACKET_RING_RX_HEAD_OFFSET) = 0;
+            Index(PACKET_RING_RX_TAIL_OFFSET) = 0;
+            tx_tail = 0;
+            rx_head = 0;
+
+            ring.Attached(area);
         }
 
         uint8_t *Slot(uint32_t ring_offset, uint32_t count)
@@ -155,20 +169,6 @@ namespace
     {};
 #pragma GCC diagnostic pop
 
-    TEST(PacketRingTransmitTests, SetMemoryZeroesEveryIndex)
-    {
-        FakeDriver driver;
-        PacketRing ring;
-
-        ring.SetMemory(FakeDriver::area);
-
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_HEAD_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_TAIL_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_RX_HEAD_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_RX_TAIL_OFFSET));
-        CHECK_EQUAL(0, ring.TransmitPending());
-    }
-
     TEST(PacketRingTransmitTests, FramesReachTheDriverInOrderWithTheirLengths)
     {
         FakeDriver driver;
@@ -177,7 +177,7 @@ namespace
         uint8_t taken[PACKET_RING_MAX_FRAME];
         uint8_t expected[PACKET_RING_MAX_FRAME];
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         for (uint32_t i = 0; i < 5; i++)
         {
@@ -206,7 +206,7 @@ namespace
         const ethernet_frame frame = FrameOfLength(64);
         uint8_t taken[PACKET_RING_MAX_FRAME];
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         for (uint32_t i = 0; i < PACKET_RING_SLOTS; i++)
         {
@@ -226,7 +226,7 @@ namespace
         FakeDriver driver;
         PacketRing ring;
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         CHECK_EQUAL(BAD_LENGTH, Result(ring.Transmit(FrameOfLength(0))));
         CHECK_EQUAL(BAD_LENGTH, Result(ring.Transmit(FrameOfLength(PACKET_RING_MIN_FRAME - 1))));
@@ -241,7 +241,7 @@ namespace
         PacketRing ring;
         const ethernet_frame frame = FrameOfLength(64);
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
         CHECK_EQUAL(SUCCESS, Result(ring.Transmit(frame)));
 
         driver.Index(PACKET_RING_TX_TAIL_OFFSET) = 2; //  past the head
@@ -267,7 +267,7 @@ namespace
         PacketRing ring;
         ethernet_frame frame = FrameOfLength(99);
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         CHECK_EQUAL(0, ring.ReceiveWaiting());
         CHECK_EQUAL(EMPTY, Result(ring.Receive(frame)));
@@ -282,7 +282,7 @@ namespace
         uint8_t expected[PACKET_RING_MAX_FRAME];
         ethernet_frame frame;
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         for (uint32_t i = 0; i < PACKET_RING_SLOTS; i++)
         {
@@ -315,7 +315,7 @@ namespace
         {
             FakeDriver driver;
             PacketRing ring;
-            ring.SetMemory(FakeDriver::area);
+            driver.Attach(ring);
             driver.Index(PACKET_RING_RX_HEAD_OFFSET) = PACKET_RING_SLOTS + 1;
             CHECK_EQUAL(PACKET_RING_SLOTS + 1, ring.ReceiveWaiting());
             CHECK_EQUAL(PROTOCOL_ERROR, Result(ring.Receive(frame)));
@@ -323,7 +323,7 @@ namespace
         {
             FakeDriver driver; //  a head behind the tail
             PacketRing ring;
-            ring.SetMemory(FakeDriver::area);
+            driver.Attach(ring);
             CHECK_TRUE(driver.Deliver(delivered, 60));
             CHECK_EQUAL(SUCCESS, Result(ring.Receive(frame)));
             driver.Index(PACKET_RING_RX_HEAD_OFFSET) = 0;
@@ -337,7 +337,7 @@ namespace
         {
             FakeDriver driver;
             PacketRing ring;
-            ring.SetMemory(FakeDriver::area);
+            driver.Attach(ring);
             CHECK_TRUE(driver.Deliver(delivered, 60));
             memcpy(driver.Slot(PACKET_RING_RX_OFFSET, 0), &bad, sizeof(bad));
             CHECK_EQUAL(PROTOCOL_ERROR, Result(ring.Receive(frame)));
@@ -352,7 +352,7 @@ namespace
         uint8_t delivered[PACKET_RING_MAX_FRAME];
         ethernet_frame frame;
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
         FillFrame(delivered, PACKET_RING_MAX_FRAME, 3);
         CHECK_TRUE(driver.Deliver(delivered, PACKET_RING_MAX_FRAME));
 
@@ -365,24 +365,20 @@ namespace
         MEMCMP_EQUAL(delivered, frame.bytes().data(), PACKET_RING_MAX_FRAME);
     }
 
-    TEST(PacketRingReceiveTests, ResetStartsBothRingsAfresh)
+    TEST(PacketRingReceiveTests, AttachingAgainStartsBothRingsAfresh)
     {
         FakeDriver driver;
         PacketRing ring;
         uint8_t delivered[PACKET_RING_MAX_FRAME] = {};
         ethernet_frame frame = FrameOfLength(60);
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
         CHECK_EQUAL(SUCCESS, Result(ring.Transmit(frame)));
         CHECK_TRUE(driver.Deliver(delivered, 60));
         driver.Index(PACKET_RING_RX_HEAD_OFFSET) = 0x1234; //  a dying driver's last word
 
-        ring.Reset();
+        driver.Attach(ring);
 
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_HEAD_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_TX_TAIL_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_RX_HEAD_OFFSET));
-        CHECK_EQUAL(0, driver.Index(PACKET_RING_RX_TAIL_OFFSET));
         CHECK_EQUAL(0, ring.ReceiveWaiting());
         CHECK_EQUAL(EMPTY, Result(ring.Receive(frame)));
         CHECK_EQUAL(0, ring.TransmitPending());
@@ -401,11 +397,11 @@ namespace
         uint32_t received = 0;
         const uint32_t TOTAL = 5000;
 
-        ring.SetMemory(FakeDriver::area);
+        driver.Attach(ring);
 
         while (received < TOTAL)
         {
-            //  Up to three frames out, then the driver echoes what it can, then the kernel drains.
+            //  Up to three frames out, then the driver echoes what it can, then the client drains.
 
             for (uint32_t i = 0; (i < 3) && (sent < TOTAL) && (sent - received < PACKET_RING_SLOTS); i++)
             {

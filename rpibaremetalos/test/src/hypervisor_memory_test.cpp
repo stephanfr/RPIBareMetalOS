@@ -7,6 +7,7 @@
 #include "hypervisor_memory.h"
 
 #include "cpu_part_nums.h"
+#include "kernel_image_config.h"
 
 #include <stdint.h>
 
@@ -19,14 +20,16 @@ namespace
 
     constexpr uint64_t POOL_PA = 0x3BA00000;
 
-    constexpr HypervisorVideoCoreMemory NO_VIDEOCORE = {0, 0, 0, 0};
-
     //  What QEMU's raspi3b answers to GET_VC_MEMORY, and where it puts the framebuffer.
 
     constexpr uint64_t VC_BASE = 0x3C000000;
     constexpr uint64_t VC_SIZE = 0x4000000;
     constexpr uint64_t FB_BASE = 0x3C100000;
     constexpr uint64_t FB_SIZE = 0x300000;
+
+    constexpr HypervisorVideoCoreMemory VIDEOCORE = {VC_BASE, VC_SIZE, 0, 0};
+
+    constexpr HypervisorKernelImage KERNEL = {.code_size = 0x98000, .read_only_data_size = 0x17000};
 
     //  The host memory the build's tables live in, addressed as POOL_PA.  Static, so it keeps its page alignment.
 
@@ -108,9 +111,9 @@ namespace
     {
         Stage2Tables tables{};
 
-        void Build(uint32_t board, uint64_t ram_size, const HypervisorVideoCoreMemory &videocore = NO_VIDEOCORE)
+        void Build(uint32_t board, uint64_t ram_size, const HypervisorVideoCoreMemory &videocore = VIDEOCORE)
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, ram_size, POOL_PA, &videocore, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, ram_size, POOL_PA, &videocore, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
         }
 
         bool MappedAs(uint64_t ipa, uint64_t attributes)
@@ -153,7 +156,7 @@ namespace
             CHECK_EQUAL(STAGE2_REASON_POOL, UnmappedReason(POOL_PA));
             CHECK_EQUAL(STAGE2_REASON_POOL, UnmappedReason(POOL_PA + HYPERVISOR_POOL_SIZE - 1));
 
-            CHECK_TRUE(MappedAs(HYPERVISOR_LOAD_ADDRESS + HYPERVISOR_REGION_SIZE, STAGE2_ATTRIBUTES_NORMAL));
+            CHECK_TRUE(MappedAs(HYPERVISOR_LOAD_ADDRESS + HYPERVISOR_REGION_SIZE, STAGE2_ATTRIBUTES_CODE));
             CHECK_TRUE(MappedAs(POOL_PA - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
             CHECK_TRUE(MappedAs(POOL_PA + HYPERVISOR_POOL_SIZE, STAGE2_ATTRIBUTES_NORMAL));
 
@@ -189,12 +192,82 @@ namespace
         CHECK_EQUAL(STAGE2_REASON_BLOCKED, UnmappedReason(0x3F007000));
     }
 
-    TEST(HypervisorStage2BuildTests, UnknownVideoCoreMemoryStaysMapped)
+    TEST(HypervisorStage2BuildTests, TheKernelsCodeAndReadOnlyDataAreReadOnlyAndOnlyCodeExecutes)
     {
-        Build(RPI_BOARD_ENUM_RPI4, GB_1);
+        const uint32_t boards[] = {RPI_BOARD_ENUM_RPI3, RPI_BOARD_ENUM_RPI4, RPI_BOARD_ENUM_RPI5};
+        const uint64_t read_only_data = KERNEL_LOAD_ADDRESS + KERNEL.code_size;
+        const uint64_t writable = read_only_data + KERNEL.read_only_data_size;
 
-        CHECK_TRUE(MappedAs(VC_BASE, STAGE2_ATTRIBUTES_NORMAL));
-        CHECK_TRUE(MappedAs(0x3FFFF000, STAGE2_ATTRIBUTES_NORMAL));
+        for (uint32_t board : boards)
+        {
+            Build(board, GB_1);
+
+            for (uint64_t page = KERNEL_LOAD_ADDRESS; page < read_only_data; page += 0x1000)
+            {
+                CHECK_TRUE(MappedAs(page, STAGE2_ATTRIBUTES_CODE));
+            }
+
+            for (uint64_t page = read_only_data; page < writable; page += 0x1000)
+            {
+                CHECK_TRUE(MappedAs(page, STAGE2_ATTRIBUTES_READ_ONLY_DATA));
+            }
+
+            CHECK_TRUE(MappedAs(writable, STAGE2_ATTRIBUTES_NORMAL));
+            CHECK_FALSE(Stage2RangeIsIdentity(&tables, KERNEL_LOAD_ADDRESS, 0x1000, STAGE2_ATTRIBUTES_NORMAL));
+            CHECK_FALSE(Stage2RangeIsIdentity(&tables, writable - 0x1000, 0x2000, STAGE2_ATTRIBUTES_NORMAL));
+        }
+    }
+
+    TEST(HypervisorStage2BuildTests, RamThatEl1MayNotExecuteStillCountsAsRam)
+    {
+        const uint64_t ram = HypervisorRamAttributes(1ull << 28);
+        const HypervisorVideoCoreMemory videocore = {VC_BASE, VC_SIZE, FB_BASE, FB_SIZE};
+
+        CHECK_EQUAL(STAGE2_ATTRIBUTES_NORMAL, HypervisorRamAttributes(0xFFFFFFFF0FFFFFFF));
+        CHECK_EQUAL(STAGE2_ATTRIBUTES_NORMAL | (1ull << 53), ram);
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI5, GB_1, POOL_PA, &videocore, &KERNEL, ram, PoolOffset()));
+
+        CHECK_TRUE(MappedAs(KERNEL_LOAD_ADDRESS, STAGE2_ATTRIBUTES_CODE));
+        CHECK_TRUE(MappedAs(KERNEL_LOAD_ADDRESS + KERNEL.code_size, STAGE2_ATTRIBUTES_READ_ONLY_DATA));
+        CHECK_TRUE(MappedAs(VC_BASE - 0x1000, ram));
+        CHECK_TRUE(MappedAs(FB_BASE, ram));
+        CHECK_TRUE(Stage2RangeIsIdentity(&tables, 4 * MB_2, MB_2, STAGE2_ATTRIBUTES_NORMAL));
+    }
+
+    TEST(HypervisorStage2BuildTests, AKernelImageThatIsNotPlainRamIsRefusedBeforeAnythingIsBuilt)
+    {
+        const HypervisorVideoCoreMemory low = {0x180000, 0x100000, 0, 0};
+        const HypervisorKernelImage refused[] = {{0, 0x1000},
+                                                 {0x1800, 0x1000},
+                                                 {0x1000, 0x800},
+                                                 {KERNEL_IMAGE_MAX + 0x1000, 0},
+                                                 {0x1000, KERNEL_IMAGE_MAX},
+                                                 {0x1000, UINT64_MAX - 0xFFF}};
+
+        for (const HypervisorKernelImage &kernel : refused)
+        {
+            CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &VIDEOCORE, &kernel,
+                                                                     STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
+        }
+
+        const HypervisorKernelImage over_videocore = {0x101000, 0};
+
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &low, &over_videocore,
+                                                                 STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
+        CHECK_EQUAL(0U, tables.root);
+    }
+
+    TEST(HypervisorStage2BuildTests, UnknownVideoCoreMemoryIsRefusedBeforeAnythingIsBuilt)
+    {
+        const uint32_t boards[] = {RPI_BOARD_ENUM_RPI3, RPI_BOARD_ENUM_RPI4, RPI_BOARD_ENUM_RPI5};
+        const HypervisorVideoCoreMemory unknown = {0, 0, 0, 0};
+
+        for (uint32_t board : boards)
+        {
+            CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &unknown, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
+            CHECK_EQUAL(0U, tables.root);
+            CHECK_EQUAL(0U, tables.pool_used);
+        }
     }
 
     TEST(HypervisorStage2BuildTests, TheMmioTestPageInsideThePoolIsMediated)
@@ -251,16 +324,16 @@ namespace
     {
         Build(RPI_BOARD_ENUM_RPI3, GB_1);
 
-        CHECK_TRUE(MappedAs(0x3EFFF000, STAGE2_ATTRIBUTES_NORMAL));
+        CHECK_TRUE(MappedAs(VC_BASE - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
 
-        const uint64_t allowed[] = {0x3F003000, 0x3F104000, 0x3F200000, 0x3F201000, 0x3F202000, 0x3F215000, 0x40000000};
+        const uint64_t allowed[] = {0x3F003000, 0x3F104000, 0x3F201000, 0x3F202000, 0x40000000};
 
         for (uint64_t page : allowed)
         {
             CHECK_TRUE(MappedAs(page, STAGE2_ATTRIBUTES_DEVICE));
         }
 
-        const uint64_t blocked[] = {0x3F000000, 0x3F007000, 0x3F100000, 0x3F203000, 0x3F981000, 0x3F98F000, 0x40001000, 0x40FFF000};
+        const uint64_t blocked[] = {0x3F000000, 0x3F007000, 0x3F200000, 0x3F215000, 0x3F100000, 0x3F203000, 0x3F981000, 0x3F98F000, 0x40001000, 0x40FFF000};
 
         for (uint64_t page : blocked)
         {
@@ -288,7 +361,7 @@ namespace
         CHECK_EQUAL(STAGE2_REASON_NONE, UnmappedReason(2 * GB_1));
         CHECK_EQUAL(STAGE2_REASON_NONE, UnmappedReason(0xFBFFF000));
 
-        const uint64_t allowed[] = {0xFE003000, 0xFE104000, 0xFE200000, 0xFE201000, 0xFE215000,
+        const uint64_t allowed[] = {0xFE003000, 0xFE104000, 0xFE201000,
                                     0xFF800000, 0xFF841000, 0xFF842000, 0xFF843000};
 
         for (uint64_t page : allowed)
@@ -296,7 +369,7 @@ namespace
             CHECK_TRUE(MappedAs(page, STAGE2_ATTRIBUTES_DEVICE));
         }
 
-        const uint64_t blocked[] = {0xFC000000, 0xFD500000, 0xFE007000, 0xFE980000, 0xFF840000, 0xFF844000, 0xFFFFF000};
+        const uint64_t blocked[] = {0xFC000000, 0xFD500000, 0xFE007000, 0xFE200000, 0xFE215000, 0xFE980000, 0xFF840000, 0xFF844000, 0xFFFFF000};
 
         for (uint64_t page : blocked)
         {
@@ -324,9 +397,9 @@ namespace
         CHECK_TRUE(MappedAs(8 * GB_1 - 0x1000, STAGE2_ATTRIBUTES_NORMAL));
         CHECK_EQUAL(STAGE2_REASON_NONE, UnmappedReason(8 * GB_1));
 
-        const uint64_t allowed[] = {0x107C003000, 0x107D208000, 0x107D508000, 0x107FFF9000, 0x107FFFA000, 0x107FFFB000,
+        const uint64_t allowed[] = {0x107C003000, 0x107D208000, 0x107FFF9000, 0x107FFFA000, 0x107FFFB000,
                                     0x1000120000, 0x100012F000, 0x1000130000,
-                                    0x1F00018000, 0x1F00030000, 0x1F00034000, 0x1F000D0000, 0x1F000F0000, 0x1F00108000,
+                                    0x1F00030000, 0x1F00108000,
                                     0x1F00410000, 0x1F00800000, 0x1F0080F000};
 
         for (uint64_t page : allowed)
@@ -336,10 +409,8 @@ namespace
 
         //  RP1's Ethernet, DMA controller, SDIO and USB, among the rest.
 
-        //  The GPIO page is allowed alone: its neighbour, the pin mux, was set at boot before stage-2.
-
-        const uint64_t blocked[] = {0x1000000000, 0x1000010000, 0x1000FFE000, 0x107D504000, 0x107D507000, 0x107D509000, 0x107FFFC000,
-                                    0x1F00000000, 0x1F00100000, 0x1F00188000, 0x1F00180000, 0x1F00200000, 0x1F00300000,
+        const uint64_t blocked[] = {0x1000000000, 0x1000010000, 0x1000FFE000, 0x107D504000, 0x107D508000, 0x107FFFC000,
+                                    0x1F00000000, 0x1F00018000, 0x1F00034000, 0x1F000D0000, 0x1F000F0000, 0x1F00100000, 0x1F00188000, 0x1F00180000, 0x1F00200000, 0x1F00300000,
                                     0x1F00400000, 0x1F00411000, 0x1F00810000, 0x1FFFFFF000};
 
         for (uint64_t page : blocked)
@@ -359,7 +430,7 @@ namespace
 
         void Build(uint32_t board)
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, board, GB_1, POOL_PA, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
         }
 
         bool ReadOnly(uint64_t ipa)
@@ -451,9 +522,9 @@ namespace
 
     TEST(HypervisorStage2BuildTests, APoolOutsideRamOrABadSizeIsRefused)
     {
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, POOL_PA, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, 2 * GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, 0x3F000000, &NO_VIDEOCORE, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, POOL_PA, POOL_PA, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, 2 * GB_1, POOL_PA, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, 0x3F000000, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
         CHECK_EQUAL(0U, tables.root);
     }
 
@@ -560,7 +631,7 @@ namespace
 
         void setup() override
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI4, GB_1, POOL_PA, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
         }
 
         int64_t Check(uint64_t port, uint64_t buffer, uint64_t words, uint64_t direction = HVC_TRANSFER_TO_BUFFER)
@@ -621,7 +692,7 @@ namespace
 
         void setup() override
         {
-            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, POOL_PA, &NO_VIDEOCORE, PoolOffset()));
+            CHECK_EQUAL(HVC_SUCCESS, HypervisorStage2Build(&tables, RPI_BOARD_ENUM_RPI3, GB_1, POOL_PA, &VIDEOCORE, &KERNEL, STAGE2_ATTRIBUTES_NORMAL, PoolOffset()));
         }
 
         int64_t Check(uint64_t base, uint64_t size, uint32_t board = RPI_BOARD_ENUM_RPI3)
@@ -636,7 +707,7 @@ namespace
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 0x10000));
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, 2 * HYPERVISOR_USB_MAX_TRANSFER + 0x1000));
         CHECK_EQUAL(HVC_SUCCESS, Check(0x200000, HYPERVISOR_USB_WINDOW_MAX));
-        CHECK_EQUAL(HVC_SUCCESS, Check(HYPERVISOR_USB_BUS_LIMIT - HYPERVISOR_USB_WINDOW_MAX, HYPERVISOR_USB_WINDOW_MAX));
+        CHECK_EQUAL(HVC_SUCCESS, Check(VC_BASE - HYPERVISOR_USB_WINDOW_MAX, HYPERVISOR_USB_WINDOW_MAX));
     }
 
     TEST(HypervisorUsbWindowCheckTests, AZeroSizeClearsTheWindow)
@@ -661,6 +732,7 @@ namespace
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0, 0x10000)); //  EL3 firmware
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(HYPERVISOR_LOAD_ADDRESS, 0x10000)); //  the hypervisor's region
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(POOL_PA, 0x10000)); //  the donated pool
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(VC_BASE - 0x1000, 0x10000)); //  VideoCore memory
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F000000, 0x10000)); //  the device window
         CHECK_EQUAL(HVC_INVALID_PARAMETER, Check(0x3F980000, 0x10000)); //  the USB core itself
     }
@@ -733,6 +805,12 @@ namespace
         CHECK_EQUAL(HVC_SUCCESS, Check(8 * GB_1, 0xFDB00000, 0x2500000));
         CHECK_EQUAL(0x3DB00000U, memory.base);
         CHECK_EQUAL(0x2500000U, memory.size);
+
+        //  A real Pi 5's.
+
+        CHECK_EQUAL(HVC_SUCCESS, Check(8 * GB_1, 0x3DB00000, 0x2100000));
+        CHECK_EQUAL(0x3DB00000U, memory.base);
+        CHECK_EQUAL(0x2100000U, memory.size);
 
         CHECK_EQUAL(HVC_SUCCESS, Check(GB_1, 0x7C000000, VC_SIZE));
         CHECK_EQUAL(VC_BASE, memory.base);

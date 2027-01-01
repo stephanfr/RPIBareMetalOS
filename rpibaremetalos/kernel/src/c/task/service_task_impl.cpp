@@ -6,13 +6,71 @@
 
 #include "devices/log.h"
 #include "services/stats_db/user_statistics.h"
+#include "task/channels.h"
 #include "task/user_binary_loader.h"
 
 namespace task
 {
+    void ServiceTaskImpl::Exit()
+    {
+        NotifyChannelServerExiting(ProcessId());
+
+        TaskImpl::Exit();
+    }
+
     ValueResult<TaskResultCodes, uint64_t> ServiceTaskImpl::LoadBinary(const minstd::string &path, AddressSpace &address_space)
     {
-        return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
+        if (!ProgramToRun().has_value())
+        {
+            return LoadUserBinary(path, address_space, ProcessId(), user_statistics_);
+        }
+
+        KeptProgramFilePointer file;
+        minstd::byte_view bytes = KeptProgramFileBytes();
+        TaskResultCodes result = TaskResultCodes::SUCCESS;
+
+        if (bytes.empty())
+        {
+            ProgramFileReadResult read = ReadProgramFile(path);
+
+            result = read.result_code();
+
+            if (read)
+            {
+                file = minstd::move(*read);
+                bytes = file->bytes();
+            }
+        }
+
+        const auto loaded = (result == TaskResultCodes::SUCCESS) ? LoadProgram(path, bytes, ProgramToRun()->get(), address_space, ProcessId(), user_statistics_)
+                                                                 : ValueResult<TaskResultCodes, LoadedProgram>::Failure(result);
+
+        if (loaded.Failed())
+        {
+            switch (loaded.ResultCode())
+            {
+            case TaskResultCodes::PROGRAM_REFUSED:
+            case TaskResultCodes::USER_BINARY_NOT_FOUND:
+            case TaskResultCodes::USER_BINARY_MALFORMED:
+                NotifyProgramRefused(*this);
+                break;
+
+            default:
+                break;
+            }
+
+            return ValueResult<TaskResultCodes, uint64_t>::Failure(loaded.ResultCode());
+        }
+
+        Grant(loaded.Value().grants_);
+
+        if (file)
+        {
+            OfferProgramFile(minstd::move(file));
+            NotifyProgramLoaded();
+        }
+
+        return ValueResult<TaskResultCodes, uint64_t>::Success(loaded.Value().entry_);
     }
 
     void ServiceTaskImpl::ReleaseResourcesAfterAddressSpace()

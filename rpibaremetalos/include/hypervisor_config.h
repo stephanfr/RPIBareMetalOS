@@ -9,7 +9,8 @@
 
 #include "asm_config.h" //  MAX_CORES
 
-//  Region layout: 0x40000-0x7FFFF, directly below the kernel at 0x80000.  The kernel must never touch it.
+//  Region layout: 0x40000-0x7FFFF, directly below the kernel at 0x80000.  The kernel must never touch it.  The
+//      supervisor copies the hypervisor there from the boot bundle (boot_bundle_config.h).
 
 #define HYPERVISOR_LOAD_ADDRESS 0x40000
 #define HYPERVISOR_REGION_SIZE 0x40000
@@ -22,10 +23,11 @@
 #define HYPERVISOR_TRAMPOLINE_SIZE 0x1000
 #define HYPERVISOR_STACK_SIZE 4096 //  per core
 
-//  Image header: the first 64 bytes of hypervisor.bin.  Field offsets are for start.S.
+//  Image header: the start of hypervisor.bin.  Field offsets are for start.S.  The signed-image header
+//      (crypto/include/signed_image.h) follows the fields at HYPERVISOR_HDR_SIGNED; its image version is the build version.
 
 #define HYPERVISOR_IMAGE_MAGIC 0x50594852 //  "RHYP"
-#define HYPERVISOR_HEADER_VERSION 1
+#define HYPERVISOR_HEADER_VERSION 2
 #define HYPERVISOR_HDR_MAGIC 0x00
 #define HYPERVISOR_HDR_HEADER_VERSION 0x04
 #define HYPERVISOR_HDR_ABI_MAJOR 0x08
@@ -36,7 +38,8 @@
 #define HYPERVISOR_HDR_BUILD_VERSION 0x18
 #define HYPERVISOR_HDR_STATE_LAYOUT_MIN 0x1C
 #define HYPERVISOR_HDR_STATE_LAYOUT_CURRENT 0x1E
-#define HYPERVISOR_HDR_SIZE 0x40
+#define HYPERVISOR_HDR_SIGNED 0x40
+#define HYPERVISOR_HDR_SIZE 0xC0
 
 //  The start.S <-> HypervisorInstall contract plus the HVC interface.  A MAJOR change breaks compatibility and the
 //      kernel refuses the image; a MINOR change only adds functions.
@@ -51,7 +54,7 @@
 #define HYPERVISOR_INSTALL_LIVE_SECONDARY 2
 
 #define HYPERVISOR_STATE_MAGIC 0x41545348 //  "HSTA"
-#define HYPERVISOR_STATE_LAYOUT_VERSION 4
+#define HYPERVISOR_STATE_LAYOUT_VERSION 5
 #define HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE 1
 
 //  This build's version.  Overridable from the command line, so a test build can differ.
@@ -64,6 +67,12 @@
 #endif
 
 #define HYPERVISOR_BUILD_VERSION ((HYPERVISOR_VERSION_MAJOR << 16) | HYPERVISOR_VERSION_MINOR)
+
+//  A live update takes no version below this, however well signed.  Raising it retires the images before it.
+
+#ifndef HYPERVISOR_MINIMUM_VERSION
+#define HYPERVISOR_MINIMUM_VERSION 1
+#endif
 
 //  HVC function IDs: SMCCC fast call, SMC64, owner 6 (vendor hypervisor service), so they never collide with PSCI.
 
@@ -80,6 +89,7 @@
 #define HVC_FN_LOCKDOWN (HVC_FN_BASE + 9)
 #define HVC_FN_DEVICE_TRANSFER (HVC_FN_BASE + 10)
 #define HVC_FN_USB_WINDOW (HVC_FN_BASE + 11)
+#define HVC_FN_WIFI_POWER (HVC_FN_BASE + 12)
 
 //  USB_WINDOW(base, size): the physical RAM the USB controller may DMA to, replacing any earlier window; size 0
 //      clears it.  base and size 4 KB aligned, size in (2 * HYPERVISOR_USB_MAX_TRANSFER, HYPERVISOR_USB_WINDOW_MAX],
@@ -92,6 +102,9 @@
 #define HYPERVISOR_USB_BUS_ALIAS 0xC0000000u //  the Pi 3's DMA alias of RAM (its DTB's dma-ranges)
 #define HYPERVISOR_USB_BUS_LIMIT 0x3F000000u //  RAM the alias reaches
 
+//  WIFI_POWER(on): drives WL_ON, the WiFi chip's power pin, high for 1 or low for 0; the caller waits for it to settle.
+//      HVC_NOT_SUPPORTED but on the Pi 5: elsewhere the firmware drives the pin, asked through MAILBOX_CALL.
+
 #define HVC_SUCCESS 0
 #define HVC_NOT_SUPPORTED (-1)
 #define HVC_INVALID_PARAMETER (-2)
@@ -100,6 +113,8 @@
 #define HVC_TIMED_OUT (-5)
 #define HVC_BUSY (-6) //  MAILBOX_CALL: the message is still with the VideoCore; call again with HVC_MAILBOX_CONTINUE
 #define HVC_DEVICE_FAULT (-7) //  DEVICE_TRANSFER: the device faulted EL2's access; the words before it moved
+#define HVC_SIGNATURE_REJECTED (-8) //  UPDATE_PREPARE: no signature by a key this hypervisor trusts
+#define HVC_VERSION_TOO_OLD (-9) //  UPDATE_PREPARE: below the running hypervisor's HYPERVISOR_MINIMUM_VERSION
 
 #define HVC_CONSOLE_WRITE_MAX 48 //  bytes per call, carried in x2-x7
 #define HVC_CONSOLE_WRITE_WORDS 6
@@ -109,7 +124,7 @@
 
 #define HYPERVISOR_POOL_SIZE 0x200000
 
-//  A test device EL2 emulates, at this offset into the pool's IPA range.  It is a register file of
+//  A test device EL2 emulates, but for a release, at this offset into the pool's IPA range.  It is a register file of
 //      HYPERVISOR_MMIO_TEST_SIZE bytes that echoes what is written to it; any other access to the page faults.  EL2
 //      never touches the pool memory behind it.  An access at HYPERVISOR_MMIO_TEST_DEVICE_FAULT also faults, after
 //      EL2's own access for it has faulted, which tests EL2's recovery from a faulting device.
@@ -149,3 +164,7 @@
 //  How long UPDATE_COMMIT waits for every joining core before it aborts the update.
 
 #define HVC_UPDATE_JOIN_TIMEOUT_MS 500
+
+//  The images `test hypervisor` stages (hypervisor/test/update_test_image.S).
+
+#define HYPERVISOR_UPDATE_TEST_IMAGE_SIZE 256

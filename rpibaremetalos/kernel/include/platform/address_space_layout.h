@@ -39,10 +39,11 @@ constexpr uint64_t USER_SPACE_TOP            = S_USER_SPACE_TOP;                
 constexpr uint64_t USER_SPACE_L1_INDEX_END   = (USER_SPACE_TOP - 1) >> 30;                                          //  319
 
 //  Regions, low to high.  image is fixed (the flat binary links here); heap grows UP to
-//      heap_top; the guard gap is never mapped (a wild pointer faults instead of clobbering);
+//      heap_top; the framebuffer's window is above it; the guard gap is never mapped (a wild pointer faults instead of clobbering);
 //      the stack grows DOWN from stack_top.
 
 constexpr uint64_t USER_IMAGE_BASE   = S_USER_IMAGE_BASE;                                                           //  +4MB    header+text RO+X, then data+bss RW+XN
+constexpr uint64_t USER_START_BASE   = S_USER_START_BASE;                                                           //  +190MB  start information, one page, RO+XN
 constexpr uint64_t USER_DEVICE_BASE  = S_USER_DEVICE_BASE;                                                          //  +192MB  device windows, Device-nGnRE
 constexpr uint64_t USER_DEVICE_TOP   = S_USER_DEVICE_TOP;
 constexpr uint64_t USER_DEVICE_SLOT  = S_USER_DEVICE_SLOT;
@@ -54,14 +55,18 @@ constexpr uint64_t USER_STACK_TOP    = S_USER_STACK_TOP;                        
 constexpr uint64_t USER_STACK_BOTTOM = S_USER_STACK_BOTTOM;                                                         //  stack grows down to here
 constexpr uint64_t USER_GUARD_BOTTOM = S_USER_GUARD_BOTTOM;                                                         //  [guard_bottom, stack_bottom) unmapped
 constexpr uint64_t USER_HEAP_TOP     = S_USER_HEAP_TOP;                                                             //  exclusive heap ceiling
+constexpr uint64_t USER_FRAMEBUFFER_BASE = S_USER_FRAMEBUFFER_BASE;                                                 //  Normal non-cacheable, up to the guard
+constexpr uint64_t USER_FRAMEBUFFER_SIZE = S_USER_FRAMEBUFFER_SIZE;
 
-static_assert(USER_IMAGE_BASE < USER_DEVICE_BASE,      "image must sit below the device windows");
+static_assert(USER_IMAGE_BASE < USER_START_BASE,       "image must sit below the start information");
+static_assert(USER_START_BASE + BYTES_4K <= USER_DEVICE_BASE, "start information must sit below the device windows");
 static_assert(USER_DEVICE_TOP <= USER_CHANNEL_BASE,    "device windows must sit below the channel memory");
 static_assert(USER_CHANNEL_TOP <= USER_HEAP_BASE,      "channel memory must sit below the heap");
 static_assert((USER_CHANNEL_BASE % USER_CHANNEL_SLOT) == 0, "channel slots must be slot-aligned");
 static_assert((USER_DEVICE_BASE % USER_DEVICE_SLOT) == 0, "device slots must be slot-aligned");
 static_assert(USER_HEAP_BASE < USER_HEAP_TOP,          "heap region must be non-empty");
-static_assert(USER_HEAP_TOP == USER_GUARD_BOTTOM,      "heap ceiling abuts the guard");
+static_assert(USER_HEAP_TOP == USER_FRAMEBUFFER_BASE,  "heap ceiling abuts the framebuffer's window");
+static_assert(USER_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE == USER_GUARD_BOTTOM, "the framebuffer's window abuts the guard");
 static_assert(USER_GUARD_BOTTOM < USER_STACK_BOTTOM,   "guard gap must be non-empty");
 static_assert(USER_STACK_BOTTOM < USER_STACK_TOP,      "stack region must be non-empty");
 static_assert((USER_SPACE_BASE & (BYTES_1G - 1)) == 0, "user window base must be 1GB-aligned");

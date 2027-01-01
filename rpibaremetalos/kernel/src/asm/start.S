@@ -7,6 +7,8 @@
 #include "os_memory_config.h"
 #include "enable_disable_irqs.h"
 #include "hypervisor_config.h"
+#include "kernel_image_config.h"
+#include "signed_image.h"
 
 #define BIT(x) (1 << (x))
 
@@ -156,6 +158,16 @@ x28_firmwareDeviceTree .req x28
 .global _start
 
 _start:
+
+    b       boot_entry
+
+    .org    _start + KERNEL_HDR_IMAGE_VERSION
+    .word   KERNEL_IMAGE_VERSION
+    .org    _start + KERNEL_HDR_SIGNED
+    .fill   SIGNED_IMAGE_HEADER_SIZE, 1, 0                      //  crypto/tools/signing_tool.py fills this in
+    .org    _start + KERNEL_HDR_SIZE
+
+boot_entry:
 
     //  Before anything overwrites it.  The hypervisor install and every C function preserve x19-x29.
 
@@ -411,20 +423,9 @@ el1_spin:
     dc      civac, x11
     dsb     sy
     ldr     x1, [x11]                                           //  TTBR1: the kernel linear map
-    cbnz    x1, use_page_tables_on_secondary_core
+    cbz     x1, ParkCore                                        //  never the early tables: their code is writable
 
-    //  Core 0 has not published yet: fall back to the early table in BOTH TTBRs.  Never
-    //      mix the early table with a board's final table -- they give the VideoCore/DMA
-    //      block different attributes (cached vs NORMAL_NO_CACHING), and the architecture
-    //      does not keep two attribute sets on one physical page coherent.
-
-    adrp    x1, __early_l1_page_table
-    add     x1, x1, :lo12:__early_l1_page_table
-
-use_page_tables_on_secondary_core:
-
-    //  TTBR0 gets the SAME table as TTBR1 here -- BOTH paths above leave that table in x1
-    //      -- which identity-maps this core's low PC.  The final TTBR0 (the all-zero
+    //  TTBR0 gets the SAME table as TTBR1 here, which identity-maps this core's low PC.  The final TTBR0 (the all-zero
     //      __empty_user_page_table) is installed further down, AFTER the jump to the high
     //      VA: installing it now would unmap the very next instruction this core fetches.  Core 0 needs no such dance -- it
     //      reaches EnableMMUTables from MMUManager::Initialize(), already running high.
@@ -456,9 +457,7 @@ secondary_running_at_high_va:
     ldr     x12, [x12]
     msr     ttbr0_el1, x12
     isb
-    tlbi    vmalle1
-    dsb     nsh
-    isb
+    bl      ForbidWritableExecution                             //  also drops the identity map from the TLB
 
     adr     x9, __exception_vectors
     msr     VBAR_EL1, x9
@@ -608,42 +607,6 @@ start_additional_cores:
     mov x9, #1                                                 //  Start with core 1
 
 start_next_core:
-
-    cmp     x20_boardHWId, #RPI_BOARD_ENUM_RPI5
-    b.ne    check_el2_spin_table
-
-    //  EL3 arrival: all cores started by supervisor; fall through to the shared EL3 wait path.
-    //  EL2-only arrival: only core 0 reached EL3; secondary cores are held by firmware and
-    //      need releasing via PSCI CPU_ON below.
-
-    cbnz    x23_arrivedInEL3, check_el2_spin_table      //  EL3: same wait as RPi3/4
-
-    //  EL2-only: secondary cores held by firmware; start via PSCI CPU_ON
-
-    ldr     x0, =0xC4000003
-    lsl     x1, x9, #8                                  //  A76 DynamIQ: target core index in MPIDR Aff1 (bits 15:8)
-    ldr     x2, =running_in_el2                         //  PHYSICAL-ENTRY-POINT: converted to physical just below
-    ldr     x16, =S_KERNEL_VA_BASE
-    sub     x2, x2, x16                                 //  target core starts with its MMU off, so it needs a physical entry (R1)
-    mov     x3, #0                                      //  context_id - unused
-    smc     #0
-    mov     w25, w0                                     //  save the PSCI CPU_ON return status
-    cbnz    w25, next_core
-    mrs     x13, cntpct_el0
-    ldr     x14, =270000000
-    add     x14, x14, x13
-
-rpi5_wait_core_ack:
-
-    GetCoreState x9
-    cmp     w0, #CORE_SPINNING_IN_EL1
-    b.eq    next_core
-    mrs     x13, cntpct_el0
-    cmp     x13, x14
-    b.lo    rpi5_wait_core_ack
-    b       next_core
-
-check_el2_spin_table:
 
     cmp     x23_arrivedInEL3, #1
     b.ne    write_spin_table

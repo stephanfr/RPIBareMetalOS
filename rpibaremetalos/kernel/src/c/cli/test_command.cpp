@@ -11,22 +11,28 @@
 #include <mutex>
 
 #include "devices/console_proxy.h"
-#include "devices/emmc.h"
 #include "devices/physical_timer.h"
 #include "devices/usb_chip.h"
-#include "devices/usb_proxy.h"
+#include "devices/usb_calls.h"
 #include "devices/user_devices.h"
-#include "devices/video/console_video_framebuffer.h"
+#include "devices/video/screen.h"
 #include "devices/rng_entity.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
+#include "signed_image.h"
 #include "task/channels.h"
+#include "task/embedded_images.h"
 #include "uapi/hw_rng.h"
+#include "uapi/sd_card.h"
 #include "task/tasks.h"
 #include "task/runnable.h"
 #include "heaps.h"
 
+#include "platform/gpu_mailbox.h"
+#include "platform/gpu_mailbox_messages.h"
 #include "platform/address_space.h"
 #include "platform/hypervisor.h"
+#include "kernel_image_config.h"
+#include "psci.h"
 #include "task/mutex.h"
 #include "task/task_impl.h"
 #include "task/wait_queue.h"
@@ -34,6 +40,7 @@
 #include "platform/memory_manager.h"
 #include "platform/memory_model.h"
 #include "platform/mmu_manager.h"
+#include "platform/page_buffer.h"
 #include "platform/platform_info.h"
 #include "platform/platform_sw_rngs.h"
 #include "platform/rpi5/rp1_interrupts.h"
@@ -135,7 +142,7 @@ namespace cli::commands
         {
             workers[i].Initialize(&state, i);
 
-            auto result = context.task_manager_.ForkKernelTask(&workers[i], "SchedTest Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&workers[i], "SchedTest Worker");
 
             if (result.Failed())
             {
@@ -226,7 +233,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < NUM_TASKS; i++)
         {
-            auto result = context.task_manager_.ForkKernelTask(&(*processes)[i], "ForkTest Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&(*processes)[i], "ForkTest Worker");
 
             if (result.Failed())
             {
@@ -239,7 +246,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < NUM_TASKS; i++)
         {
-            auto task = context.task_manager_.FindTask((*task_ids)[i]);
+            auto task = task::GetTaskManager().FindTask((*task_ids)[i]);
 
             if (task.has_value())
             {
@@ -393,7 +400,7 @@ namespace cli::commands
 
             (*threads)[i].Initialize(&(*args)[i], prime_target);
 
-            auto result = context.task_manager_.ForkKernelTask(&(*threads)[i], "Fairness Worker");
+            auto result = task::GetTaskManager().ForkKernelTask(&(*threads)[i], "Fairness Worker");
             if (result.Failed())
             {
                 context << minstd::format(buffer, "FAIL: ForkKernelTask failed at task {}\n", i);
@@ -413,7 +420,7 @@ namespace cli::commands
 
         for (uint32_t i = 0; i < thread_count; i++)
         {
-            auto task = context.task_manager_.FindTask((*task_ids)[i]);
+            auto task = task::GetTaskManager().FindTask((*task_ids)[i]);
 
             if (task.has_value())
             {
@@ -522,7 +529,7 @@ namespace cli::commands
         worker.Initialize(&args);
 
         //  Step 1 – fork
-        auto fork_result = context.task_manager_.ForkKernelTask(&worker, "TaskProbe");
+        auto fork_result = task::GetTaskManager().ForkKernelTask(&worker, "TaskProbe");
         if (fork_result.Failed())
         {
             context << "FAIL: ForkKernelTask returned failure\n";
@@ -533,7 +540,7 @@ namespace cli::commands
         context << "  ForkKernelTask succeeded\n";
 
         //  Step 2 – FindTask immediately after fork
-        auto found = context.task_manager_.FindTask(task_id);
+        auto found = task::GetTaskManager().FindTask(task_id);
         if (found.has_value())
         {
             const char *state_str = task::ToString(found->State());
@@ -568,7 +575,7 @@ namespace cli::commands
         }
 
         //  Step 4 – FindTask after completion
-        auto found_after = context.task_manager_.FindTask(task_id);
+        auto found_after = task::GetTaskManager().FindTask(task_id);
         if (found_after.has_value())
         {
             const char *state_str = task::ToString(found_after->State());
@@ -1078,6 +1085,20 @@ namespace cli::commands
     //      syscall boundary has a hole.
     // -------------------------------------------------------------------------
 
+    namespace
+    {
+        //  Whether the MMU, its TLB included, would let EL0 read 'user_va' in the installed address space.
+
+        bool UserReadTranslates(uint64_t user_va)
+        {
+            uint64_t result = 0;
+
+            asm volatile("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(result) : "r"(user_va) : "memory");
+
+            return (result & 1) == 0;
+        }
+    }
+
     void CLITestAddressSpaceCommand::ProcessToken( CommandParser &parser,
                                                    CLISessionContext &context) const
     {
@@ -1192,6 +1213,49 @@ namespace cli::commands
 
                 context << minstd::format(buffer, "  {}: {}\n", fault.label,
                                           mapped ? "mapped" : "refused");
+            }
+        }
+
+        //  A page mapped without ownership, read so that the TLB holds it, then unmapped: the MMU itself must refuse it,
+        //      not only the tables, and it can be mapped again.  IRQs stay off while TTBR0 holds the space.
+
+        {
+            const uint64_t window = USER_CHANNEL_BASE;
+            const uint64_t physical = frame.Physical();
+            constexpr auto READ_WRITE = Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE;
+
+            const bool prepared = space->PrepareTables(window, BYTES_4K) && !space->IsMapped(window);
+            const bool mapped = prepared && space->MapPages(window, physical, BYTES_4K, READ_WRITE, false, false) && space->IsMapped(window);
+            bool walked = false;
+            bool refused = false;
+
+            if (mapped)
+            {
+                task::KernelWaitPolicy::IRQGuard irqs;
+
+                SwitchUserAddressSpace(space->TTBR0Value());
+
+                uint64_t value = 0;
+                asm volatile("ldtr %0, [%1]" : "=r"(value) : "r"(window) : "memory");
+
+                walked = UserReadTranslates(window);
+                space->UnmapPages(window, BYTES_4K);
+                refused = !UserReadTranslates(window) && !space->IsMapped(window);
+
+                SwitchUserAddressSpace(AddressSpace::KernelTTBR0Value());
+            }
+
+            const bool mapped_again = mapped && space->MapPages(window, physical, BYTES_4K, READ_WRITE, false, false);
+
+            if (!walked || !refused || !mapped_again)
+            {
+                context << minstd::format(buffer, "FAIL: unmapping a page -- mapped {}, translated {}, refused once unmapped {}, mapped again {}\n",
+                                          mapped, walked, refused, mapped_again);
+                failures++;
+            }
+            else
+            {
+                context << "  a page unmapped: refused by the MMU\n";
             }
         }
 
@@ -1368,12 +1432,12 @@ namespace cli::commands
     {
         //  -1 if the statistic is not registered.
 
-        int64_t ReadKernelStatistic(system_stats::KernelStatisticId id)
+        int64_t ReadStatistic(uint32_t process_id, uint32_t id)
         {
             int64_t value = -1;
 
-            system_stats::GetSystemStatisticsDB().Visit(system_stats::SystemStatistic::KERNEL_PROCESS_ID,
-                                                       system_stats::KernelStatistic(id),
+            system_stats::GetSystemStatisticsDB().Visit(process_id,
+                                                       id,
                                                        [&value](const system_stats::SystemStatistic &statistic)
                                                        {
                                                            const auto read = statistic.GetValue<int64_t>();
@@ -1387,13 +1451,23 @@ namespace cli::commands
             return value;
         }
 
+        int64_t ReadKernelStatistic(system_stats::KernelStatisticId id)
+        {
+            return ReadStatistic(system_stats::SystemStatistic::KERNEL_PROCESS_ID, static_cast<uint32_t>(id));
+        }
+
+        int64_t ReadSDCardFailures()
+        {
+            return ReadStatistic(GetProgramStatus(ProgramId::SD_CARD).process_id, SD_CARD_IO_FAILURES_STATISTIC);
+        }
+
         //  Forks runnable pinned to core, or reports the failure.  The id is valid only on success.
 
         bool ForkPinned(CLISessionContext &context, Runnable &runnable, const char *name, uint32_t core, UUID &id)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            auto result = context.task_manager_.ForkKernelTask(&runnable, task::TaskDefinition{name, 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
+            auto result = task::GetTaskManager().ForkKernelTask(&runnable, task::TaskDefinition{name, 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
 
             if (result.Failed())
             {
@@ -1407,7 +1481,7 @@ namespace cli::commands
 
         void JoinTask(CLISessionContext &context, const UUID &id)
         {
-            if (auto forked = context.task_manager_.FindTask(id))
+            if (auto forked = task::GetTaskManager().FindTask(id))
             {
                 forked->Join();
             }
@@ -1440,7 +1514,7 @@ namespace cli::commands
 
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name(name);
 
-            auto result = context.task_manager_.ForkUserTask(binary, arg, task::TaskDefinition{task_name});
+            auto result = task::GetTaskManager().ForkUserTask(binary, arg, task::TaskDefinition{task_name});
 
             if (result.Failed())
             {
@@ -1449,7 +1523,7 @@ namespace cli::commands
                 return false;
             }
 
-            auto task = context.task_manager_.FindTask(result.Value());
+            auto task = task::GetTaskManager().FindTask(result.Value());
 
             if (task.has_value())
             {
@@ -1472,7 +1546,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name("statistics syscalls");
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, 13 | ((unsigned long)other_process_id << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 13 | ((unsigned long)other_process_id << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -1480,7 +1554,7 @@ namespace cli::commands
                 return false;
             }
 
-            auto task = context.task_manager_.FindTask(forked.Value());
+            auto task = task::GetTaskManager().FindTask(forked.Value());
 
             if (task.has_value())
             {
@@ -1505,7 +1579,7 @@ namespace cli::commands
 
             //  A service: only a service's statistics are registered.
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, 12 | (PAYLOAD << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 12 | (PAYLOAD << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -1520,7 +1594,7 @@ namespace cli::commands
             uint32_t process_id = 0;
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (!task.has_value())
                 {
@@ -1605,7 +1679,7 @@ namespace cli::commands
 
             //  Without the write above the process gives up after 10 s on its own.
 
-            auto task = context.task_manager_.FindTask(forked.Value());
+            auto task = task::GetTaskManager().FindTask(forked.Value());
 
             if (task.has_value())
             {
@@ -1619,7 +1693,9 @@ namespace cli::commands
 
             //  The Reaper releases the task after its zombie grace period, then frees the region once
             //      no reader is in the database.  The handles outlive the statistics and must say so.
-            //      Every user task has been joined by now, so every region must go.
+            //      Every user task has been joined by now, so every region but the SD card driver's and the network service's must go.
+
+            constexpr uint32_t DRIVERS_REGIONS = 2;
 
             bool removed = false;
             bool freed = false;
@@ -1627,7 +1703,7 @@ namespace cli::commands
             for (uint32_t poll = 0; (poll < MAX_POLLS) && !(removed && freed); poll++)
             {
                 removed = !gauge.Exists() && !counter.Exists() && !stamp.Exists();
-                freed = (system_stats::UserStatisticsRegion::LiveRegions() == 0);
+                freed = (system_stats::UserStatisticsRegion::LiveRegions() == DRIVERS_REGIONS);
 
                 if (!(removed && freed))
                 {
@@ -1646,6 +1722,106 @@ namespace cli::commands
 
             return true;
         }
+
+        //  Case 24 -- each process checks its own start information; two of them must have been given different random
+        //      numbers, whose first bytes each puts in its public statistic.
+
+        bool RunStartInformationCase(CLISessionContext &context, int64_t &random)
+        {
+            constexpr int64_t REPORT = 0x2400;
+            constexpr int64_t REPORT_END = REPORT + 0x100;
+            constexpr int64_t GO = 2;
+            constexpr uint32_t POLL_MS = 50;
+            constexpr uint32_t MAX_POLLS = 200;                 //  10 s
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
+            minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name("start information");
+
+            const uint64_t board_type = static_cast<uint64_t>(GetPlatformInfo().GetBoardType());
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, 24 | (board_type << 8), task::TaskDefinition{task_name});
+
+            if (forked.Failed())
+            {
+                context << minstd::format(buffer, "FAIL: ForkServiceTask(start information) -- {}\n", task::ErrorMessage(forked.ResultCode()));
+                return false;
+            }
+
+            uint32_t process_id = 0;
+
+            if (auto task = task::GetTaskManager().FindTask(forked.Value()))
+            {
+                process_id = static_cast<task::TaskImpl &>(*task).ProcessId();
+            }
+
+            system_stats::SystemStatisticsDB &db = system_stats::GetSystemStatisticsDB();
+            int64_t report = 0;
+
+            for (uint32_t poll = 0; (poll < MAX_POLLS) && (report == 0); poll++)
+            {
+                const auto gauge = system_stats::FindUserStatistic(db, process_id, "hello", "gauge");
+                const auto numbers = system_stats::FindUserStatistic(db, process_id, "hello", "public");
+
+                if (gauge.Successful() && numbers.Successful())
+                {
+                    const auto value = gauge->Get();
+                    const auto number = numbers->Get();
+
+                    if (value.Successful() && number.Successful() && (*value >= REPORT) && (*value < REPORT_END))
+                    {
+                        report = *value;
+                        random = *number;
+                        gauge->Visit([](const system_stats::UserStatistic &stat) { stat.SetValue(GO); });
+                    }
+                }
+
+                if (report == 0)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            if (auto task = task::GetTaskManager().FindTask(forked.Value()))
+            {
+                task->Join();
+            }
+
+            if (report != REPORT)
+            {
+                context << minstd::format(buffer, "FAIL: start information -- {}, {} failure(s)\n", (report == 0) ? "no report" : "reported",
+                                          (report == 0) ? 0 : report - REPORT);
+                return false;
+            }
+
+            return true;
+        }
+
+        bool CheckStartInformation(CLISessionContext &context)
+        {
+            int64_t first = 0;
+            int64_t second = 0;
+
+            if (!RunStartInformationCase(context, first) || !RunStartInformationCase(context, second))
+            {
+                return false;
+            }
+
+            if (first == second)
+            {
+                context << "FAIL: two processes were given the same random numbers\n";
+                return false;
+            }
+
+            context << "  start information: each process got its own random numbers\n";
+
+            return true;
+        }
+    }
+
+    //  Harmless at EL0 if EL0 could run it, so the case that calls it is killed only by the kernel map.
+
+    __attribute__((noinline, used)) static void OnlyReturns()
+    {
     }
 
     void CLITestUserTaskCommand::ProcessToken(CommandParser &parser,
@@ -1668,6 +1844,11 @@ namespace cli::commands
             {"case 10 (deep stack)",      10, "touches 1MB of stack, 256 pages faulted in"},
             {"case 11 (kernel 1st touch)",11, "sc_Write's copy faults in an untouched heap page"},
             {"case 14 (not a service)",   14, "its statistics are private data, never registered"},
+            {"case 21 (clone)",           21, "refused -- only the kernel may clone a task"},
+            {"case 22 (kernel code)",     22 | (KernelVirtualAddressToPhysical((uint64_t)&OnlyReturns) << 8), "KILLED -- permission fault executing kernel code"},
+            {"case 25 (write start page)", 25, "KILLED -- permission fault writing the read-only start information"},
+            {"case 28 (management)",      28, "refused -- it has no right to the console's input or to manage the system"},
+            {"case 29 (debug register)",  29, "KILLED -- EL2 traps it, and makes it undefined"},
         };
 
         uint32_t failures = 0;
@@ -1693,8 +1874,8 @@ namespace cli::commands
         minstd::fixed_string<MAX_TASK_NAME_LENGTH> name_a("isolation A");
         minstd::fixed_string<MAX_TASK_NAME_LENGTH> name_b("isolation B");
 
-        auto first = context.task_manager_.ForkUserTask(binary, 5 | (0xA5A5A5A5UL << 8), task::TaskDefinition{name_a});
-        auto second = context.task_manager_.ForkUserTask(binary, 5 | (0x5A5A5A5AUL << 8), task::TaskDefinition{name_b});
+        auto first = task::GetTaskManager().ForkUserTask(binary, 5 | (0xA5A5A5A5UL << 8), task::TaskDefinition{name_a});
+        auto second = task::GetTaskManager().ForkUserTask(binary, 5 | (0x5A5A5A5AUL << 8), task::TaskDefinition{name_b});
 
         if (first.Failed() || second.Failed())
         {
@@ -1707,7 +1888,7 @@ namespace cli::commands
 
             for (const UUID &id : joined_ids)
             {
-                auto task = context.task_manager_.FindTask(id);
+                auto task = task::GetTaskManager().FindTask(id);
 
                 if (task.has_value())
                 {
@@ -1719,6 +1900,13 @@ namespace cli::commands
         context << "-- case 12 (user statistics)\n";
 
         if (!CheckUserStatistics(context))
+        {
+            failures++;
+        }
+
+        context << "-- case 24 (start information, x2)\n";
+
+        if (!CheckStartInformation(context))
         {
             failures++;
         }
@@ -2308,7 +2496,6 @@ namespace cli::commands
                 {system_stats::KernelStatisticId::MEMORY_ALLOC_FAILURES, "memory.alloc_failures"},
                 {system_stats::KernelStatisticId::MEMORY_INVALID_RELEASES, "memory.invalid_releases"},
                 {system_stats::KernelStatisticId::MMU_DEMAND_PAGE_FAILURES, "mmu.demand_page_failures"},
-                {system_stats::KernelStatisticId::EMMC_IO_FAILURES, "emmc.io_failures"},
             };
 
             constexpr uint32_t NUM_CANARY_STATISTICS = sizeof(CANARY_STATISTICS) / sizeof(CANARY_STATISTICS[0]);
@@ -2331,7 +2518,7 @@ namespace cli::commands
                 {
                     round.hogs[core].Initialize(&round.shared);
 
-                    forked_all = context.task_manager_.ForkKernelTask(&round.hogs[core],
+                    forked_all = task::GetTaskManager().ForkKernelTask(&round.hogs[core],
                                                                       task::TaskDefinition{"Soak Hog", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)})
                                      .Successful();
 
@@ -2342,7 +2529,7 @@ namespace cli::commands
                 {
                     round.workers[i].Initialize(&round.shared, i + 1);
 
-                    forked_all = context.task_manager_.ForkKernelTask(&round.workers[i],
+                    forked_all = task::GetTaskManager().ForkKernelTask(&round.workers[i],
                                                                       task::TaskDefinition{"Soak Worker", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << (i % core_count))})
                                      .Successful();
 
@@ -2353,7 +2540,7 @@ namespace cli::commands
                 {
                     round.launcher.Initialize(&round.shared);
 
-                    launcher_forked = context.task_manager_.ForkKernelTask(&round.launcher, task::TaskDefinition{"Soak Launcher"}).Successful();
+                    launcher_forked = task::GetTaskManager().ForkKernelTask(&round.launcher, task::TaskDefinition{"Soak Launcher"}).Successful();
                     forked_all = launcher_forked;
                 }
 
@@ -2631,6 +2818,7 @@ namespace cli::commands
             canary_before[i] = ReadKernelStatistic(soak::CANARY_STATISTICS[i].id_);
         }
 
+        const int64_t sd_card_failures_before = ReadSDCardFailures();
         const int64_t heap_allocations_before = ReadKernelStatistic(system_stats::KernelStatisticId::HEAP_DYNAMIC_ALLOCATIONS);
         const int64_t zombies_before = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_ZOMBIES);
         const int64_t preemptions_before = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_PREEMPTIVE_SWITCHES);
@@ -2699,6 +2887,12 @@ namespace cli::commands
                 context << minstd::format(buffer, "  FAIL: {} moved from {} to {}\n", soak::CANARY_STATISTICS[i].name_, canary_before[i], after);
                 failures++;
             }
+        }
+
+        if (const int64_t after = ReadSDCardFailures(); after != sd_card_failures_before)
+        {
+            context << minstd::format(buffer, "  FAIL: emmc.io_failures moved from {} to {}\n", sd_card_failures_before, after);
+            failures++;
         }
 
         const int64_t preemptions = ReadKernelStatistic(system_stats::KernelStatisticId::TASK_PREEMPTIVE_SWITCHES) - preemptions_before;
@@ -3480,9 +3674,7 @@ namespace cli::commands
             return false;
         }
 
-        //  An image EL2 accepts.  Its code never runs: every update staged from it is aborted.
-
-        constexpr size_t TEST_IMAGE_SIZE = 256;
+        constexpr size_t TEST_IMAGE_SIZE = HYPERVISOR_UPDATE_TEST_IMAGE_SIZE;
 
         void Put16(uint8_t *image, uint32_t offset, uint32_t value)
         {
@@ -3496,22 +3688,19 @@ namespace cli::commands
             Put16(image, offset + 2, value >> 16);
         }
 
-        void BuildTestImage(uint8_t *image)
-        {
-            for (size_t i = 0; i < TEST_IMAGE_SIZE; i++)
-            {
-                image[i] = 0;
-            }
+        //  A signed image the build made (hypervisor/test/update_test_image.S).  Its code never runs: every update staged from
+        //      it is aborted.
 
-            Put32(image, HYPERVISOR_HDR_MAGIC, HYPERVISOR_IMAGE_MAGIC);
-            Put16(image, HYPERVISOR_HDR_HEADER_VERSION, HYPERVISOR_HEADER_VERSION);
-            Put16(image, HYPERVISOR_HDR_ABI_MAJOR, HYPERVISOR_ABI_MAJOR);
-            Put16(image, HYPERVISOR_HDR_ABI_MINOR, HYPERVISOR_ABI_MINOR);
-            Put32(image, HYPERVISOR_HDR_ENTRY_OFFSET, HYPERVISOR_HDR_SIZE);
-            Put32(image, HYPERVISOR_HDR_IMAGE_SIZE, TEST_IMAGE_SIZE);
-            Put32(image, HYPERVISOR_HDR_MEMORY_SIZE, TEST_IMAGE_SIZE);
-            Put16(image, HYPERVISOR_HDR_STATE_LAYOUT_MIN, HYPERVISOR_STATE_LAYOUT_MIN_IMPORTABLE);
-            Put16(image, HYPERVISOR_HDR_STATE_LAYOUT_CURRENT, HYPERVISOR_STATE_LAYOUT_VERSION);
+        void CopyTestImage(uint8_t *image, const char *name = "update_test_valid.bin")
+        {
+            EmbeddedImage embedded = {};
+
+            memset(image, 0, TEST_IMAGE_SIZE);
+
+            if (FindEmbeddedImage(name, embedded) && (embedded.size == TEST_IMAGE_SIZE))
+            {
+                memcpy(image, embedded.image, TEST_IMAGE_SIZE);
+            }
         }
 
         //  Each corruption must be caught by EL2's validation of its staged copy, and leave nothing staged.
@@ -3531,14 +3720,15 @@ namespace cli::commands
                 {"image with ABI major 2", HYPERVISOR_HDR_ABI_MAJOR, HYPERVISOR_ABI_MAJOR + 1, false},
                 {"image larger than its slot", HYPERVISOR_HDR_MEMORY_SIZE, HYPERVISOR_IMAGE_MAX + 1, true},
                 {"image with its entry point past its end", HYPERVISOR_HDR_ENTRY_OFFSET, TEST_IMAGE_SIZE, true},
-                {"image that can't import the state", HYPERVISOR_HDR_STATE_LAYOUT_MIN, HYPERVISOR_STATE_LAYOUT_VERSION + 1, false},
+                {"image that can't import the state", HYPERVISOR_HDR_STATE_LAYOUT_MIN, 0xFFFF, false},
+                {"image that only knows an older state", HYPERVISOR_HDR_STATE_LAYOUT_CURRENT, 0, false},
             };
 
             uint32_t failures = 0;
 
             for (const Corruption &corruption : corruptions)
             {
-                BuildTestImage(image);
+                CopyTestImage(image);
 
                 if (corruption.word)
                 {
@@ -3555,7 +3745,7 @@ namespace cli::commands
 
             const uint64_t physical = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(image));
 
-            BuildTestImage(image);
+            CopyTestImage(image);
 
             failures += CheckResult(context, "prepare of 0 bytes", HVC_INVALID_PARAMETER,
                                     Hypervisor::Call(HVC_FN_UPDATE_PREPARE, {physical, 0}).x0) ? 0 : 1;
@@ -3575,6 +3765,154 @@ namespace cli::commands
                                     Hypervisor::UpdateJoin()) ? 0 : 1;
 
             return failures;
+        }
+
+        //  Well-formed images that EL2 may not run.
+
+        uint32_t CheckSignatureRejections(CLISessionContext &context, uint8_t *image)
+        {
+            uint32_t failures = 0;
+
+            const auto staged_as = [&](const char *label, int64_t expected)
+            {
+                failures += CheckResult(context, label, expected, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
+                failures += CheckResult(context, "commit after a refused signature", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
+            };
+
+            CopyTestImage(image);
+            image[TEST_IMAGE_SIZE - 1] ^= 1;
+            staged_as("image changed after it was signed", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image);
+            image[HYPERVISOR_HDR_SIGNED + SIGNED_IMAGE_HDR_KEY_ID] ^= 0x80;
+            staged_as("image signed with an unknown key", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image);
+            memset(image + HYPERVISOR_HDR_SIGNED, 0, SIGNED_IMAGE_HEADER_SIZE);
+            staged_as("image without a signature", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image, "update_test_kernel.bin");
+            staged_as("image signed as a kernel", HVC_SIGNATURE_REJECTED);
+
+            CopyTestImage(image, "update_test_old.bin");
+            staged_as("image below the minimum version", HVC_VERSION_TOO_OLD);
+
+            return failures;
+        }
+
+        //  Stages a changed image over and over from another core.
+
+        class RivalStager : public Runnable
+        {
+        public:
+            explicit RivalStager(uint8_t *image)
+                : image_(image)
+            {
+            }
+
+            void Run() override
+            {
+                while (stop_.load() == 0)
+                {
+                    const int64_t result = Hypervisor::UpdatePrepare(image_, TEST_IMAGE_SIZE);
+
+                    refused_.fetch_add((result == HVC_SIGNATURE_REJECTED) ? 1 : 0);
+                    wrong_.fetch_add(((result != HVC_SIGNATURE_REJECTED) && (result != HVC_BUSY)) ? 1 : 0);
+                    task::Task::GetTask().Yield();
+                }
+            }
+
+            void Stop()
+            {
+                stop_.store(1);
+            }
+
+            uint32_t Refused() const
+            {
+                return refused_.load();
+            }
+
+            uint32_t Wrong() const
+            {
+                return wrong_.load();
+            }
+
+        private:
+            uint8_t *image_;
+            minstd::atomic<uint32_t> stop_{0};
+            minstd::atomic<uint32_t> refused_{0};
+            minstd::atomic<uint32_t> wrong_{0};
+        };
+
+        //  Two cores staging at once: neither may see, or have checked, a mix of the two images.
+
+        uint32_t CheckRivalPrepare(CLISessionContext &context, uint8_t *image)
+        {
+            constexpr uint32_t ROUNDS = 200;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            const uint32_t cores = GetPlatformInfo().GetNumberOfCores();
+
+            if (cores < 2)
+            {
+                return 0;
+            }
+
+            uint8_t *changed = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(TEST_IMAGE_SIZE, 64));
+
+            if (changed == nullptr)
+            {
+                context << "  FAIL: no memory for the rival's image\n";
+                return 1;
+            }
+
+            CopyTestImage(image);
+            CopyTestImage(changed);
+            changed[TEST_IMAGE_SIZE - 1] ^= 1;
+
+            RivalStager rival(changed);
+            uint32_t accepted = 0;
+            uint32_t busy = 0;
+            uint32_t wrong = 0;
+
+            auto fork = task::GetTaskManager().ForkKernelTask(
+                &rival, task::TaskDefinition{"HypRivalStager", 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ull << ((GetCoreID() + 1) % cores))});
+
+            if (fork.Failed())
+            {
+                context << "  FAIL: could not start the rival stager\n";
+                __os_dynamic_heap_resource.deallocate(changed, TEST_IMAGE_SIZE, 64);
+                return 1;
+            }
+
+            for (uint32_t i = 0; i < ROUNDS; i++)
+            {
+                const int64_t result = Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE);
+
+                accepted += (result == HVC_SUCCESS) ? 1 : 0;
+                busy += (result == HVC_BUSY) ? 1 : 0;
+                wrong += ((result != HVC_SUCCESS) && (result != HVC_BUSY)) ? 1 : 0;
+                task::Task::GetTask().Yield();
+            }
+
+            rival.Stop();
+
+            if (auto task = task::GetTaskManager().FindTask(fork.Value()))
+            {
+                task->Join();
+            }
+
+            __os_dynamic_heap_resource.deallocate(changed, TEST_IMAGE_SIZE, 64);
+
+            context << minstd::format(buffer, "  two cores staging at once: {} accepted, {} busy, {} of the rival's refused\n", accepted, busy, rival.Refused());
+
+            if ((accepted == 0) || (rival.Refused() == 0) || (wrong != 0) || (rival.Wrong() != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: {} and {} unexpected results\n", wrong, rival.Wrong());
+                return 1;
+            }
+
+            return 0;
         }
 
         //  A core that never joins: COMMIT times out, every joiner returns ABORTED (CommitUpdate checks that they
@@ -3598,11 +3936,29 @@ namespace cli::commands
                 withheld = (core != self) ? core : withheld;
             }
 
-            BuildTestImage(image);
+            CopyTestImage(image);
 
             if (!CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)))
             {
                 return 1;
+            }
+
+            //  How long an update holds this core at EL2, interrupts masked, for the signature: hashing adds to it by size.
+
+            const auto prepare_start = PhysicalTimer::Now();
+
+            failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
+
+            const int64_t prepare_us = minstd::chrono::duration_cast<minstd::chrono::microseconds>(PhysicalTimer::Now() - prepare_start).count();
+
+            context << minstd::format(buffer, "  a signed image of {} bytes checked and staged in {} us\n", TEST_IMAGE_SIZE, prepare_us);
+
+            //  Leaving out a core that runs the kernel is refused at once.
+
+            if (cores > 1)
+            {
+                failures += CheckResult(context, "commit without every running core", HVC_INVALID_PARAMETER, Hypervisor::UpdateCommit(0)) ? 0 : 1;
+                failures += CheckResult(context, "prepare of a valid image", HVC_SUCCESS, Hypervisor::UpdatePrepare(image, TEST_IMAGE_SIZE)) ? 0 : 1;
             }
 
             const auto start = PhysicalTimer::Now();
@@ -3656,6 +4012,7 @@ namespace cli::commands
         constexpr uint32_t MAILBOX_TAG_GET_BOARD_REVISION = 0x00010002;
         constexpr uint32_t MAILBOX_TAG_ALLOCATE_MEMORY = 0x0003000C;
         constexpr uint32_t MAILBOX_TAG_ALLOCATE_FRAMEBUFFER = 0x00040001;
+        constexpr uint32_t MAILBOX_TAG_SET_CLOCK_RATE = 0x00038002;
         constexpr uint32_t MAILBOX_WORDS = 7; //  header, one tag with a 4-byte value, end tag
         constexpr size_t MAILBOX_BUFFER_SIZE = 64;
 
@@ -3738,16 +4095,55 @@ namespace cli::commands
             BuildMailboxMessage(message, MAILBOX_TAG_ALLOCATE_FRAMEBUFFER);
             failures += CheckResult(context, "mailbox call allocating a framebuffer", HVC_INVALID_PARAMETER, SendMailboxMessage(message)) ? 0 : 1;
 
+            BuildMailboxMessage(message, MAILBOX_TAG_SET_CLOCK_RATE);
+            failures += CheckResult(context, "mailbox call setting a clock's rate", HVC_INVALID_PARAMETER, SendMailboxMessage(message)) ? 0 : 1;
+
             BuildMailboxMessage(message, MAILBOX_TAG_GET_BOARD_REVISION);
             failures += CheckResult(context, "mailbox call whose size word disagrees", HVC_INVALID_PARAMETER,
                                     SendMailboxMessage(message, 0, (MAILBOX_WORDS + 1) * 4)) ? 0 : 1;
             failures += CheckResult(context, "mailbox call from a misaligned address", HVC_INVALID_PARAMETER, SendMailboxMessage(message, 4)) ? 0 : 1;
             failures += CheckResult(context, "mailbox call from the hypervisor's pool", HVC_INVALID_PARAMETER,
                                     Hypervisor::MailboxCall(MMUManager::Instance().HypervisorPoolPhysical(), MAILBOX_WORDS * 4)) ? 0 : 1;
+            failures += CheckResult(context, "mailbox call from the kernel's code", HVC_INVALID_PARAMETER,
+                                    Hypervisor::MailboxCall(KERNEL_LOAD_ADDRESS, MAILBOX_WORDS * 4)) ? 0 : 1;
 
             __os_dynamic_heap_resource.deallocate(const_cast<uint32_t *>(message), MAILBOX_BUFFER_SIZE, 64);
 
             return failures;
+        }
+    }
+
+    namespace hypervisor_test
+    {
+        //  EL3 ignores an smc's immediate, so only EL2 can refuse one for it.
+
+        int64_t VersionWithAnImmediate()
+        {
+            register uint64_t x0 asm("x0") = PSCI_VERSION;
+            asm volatile("smc #1" : "+r"(x0) : : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+
+            return static_cast<int64_t>(x0);
+        }
+
+        uint32_t CheckSupervisorCalls(CLISessionContext &context)
+        {
+            uint32_t failures = 0;
+
+            failures += CheckResult(context, "an smc for the PSCI version", PSCI_VERSION_1_1, PSCICall(PSCI_VERSION)) ? 0 : 1;
+            failures += CheckResult(context, "an smc for the supervisor's version", SUPERVISOR_VERSION, PSCICall(SUPERVISOR_SIP_VERSION)) ? 0 : 1;
+            failures += CheckResult(context, "an smc asking for PSCI SYSTEM_RESET", PSCI_RET_SUCCESS, PSCICall(PSCI_FEATURES, PSCI_SYSTEM_RESET)) ? 0 : 1;
+            failures += CheckResult(context, "an smc with an immediate", PSCI_RET_NOT_SUPPORTED, VersionWithAnImmediate()) ? 0 : 1;
+            failures += CheckResult(context, "an smc to start a core", PSCI_RET_NOT_SUPPORTED, PSCICall(PSCI_CPU_ON_64, 1, KERNEL_LOAD_ADDRESS)) ? 0 : 1;
+
+            return failures;
+        }
+
+        uint32_t CheckWiFiPowerArguments(CLISessionContext &context)
+        {
+            const bool pi5 = GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5;
+
+            return CheckResult(context, "a WiFi power state that is neither", pi5 ? HVC_INVALID_PARAMETER : HVC_NOT_SUPPORTED,
+                               Hypervisor::Call(HVC_FN_WIFI_POWER, {2}).x0) ? 0 : 1;
         }
     }
 
@@ -3829,6 +4225,8 @@ namespace cli::commands
             else
             {
                 failures += CheckUpdateRejections(context, image);
+                failures += CheckSignatureRejections(context, image);
+                failures += CheckRivalPrepare(context, image);
                 failures += CheckUpdateAbort(context, image);
             }
 
@@ -3841,6 +4239,8 @@ namespace cli::commands
         failures += CheckResult(context, "version after the update checks", version.x0, Hypervisor::Call(HVC_FN_VERSION, {}).x0) ? 0 : 1;
 
         failures += CheckMailboxCall(context);
+        failures += CheckSupervisorCalls(context);
+        failures += CheckWiFiPowerArguments(context);
 
         if (failures == 0)
         {
@@ -3859,6 +4259,44 @@ namespace cli::commands
     //      HVCs that set it up refuse a second try, and a user task writing to a blocked page is killed.  Each fault
     //      also prints a "HYP S2 FAULT" line from EL2.
     // -------------------------------------------------------------------------
+
+    namespace
+    {
+        //  Reads the card's blocks from its driver, with no filesystem between.  False if any call fails.
+
+        bool ReadSDCard(uint8_t *buffer, uint32_t block, uint32_t count)
+        {
+            constexpr minstd::chrono::milliseconds CALL_TIMEOUT(20000);
+
+            while (count > 0)
+            {
+                const uint32_t blocks = minstd::min(count, static_cast<uint32_t>(SD_CARD_MAX_BLOCKS));
+                const size_t bytes = static_cast<size_t>(blocks) * SD_CARD_BLOCK_SIZE;
+                const SDCardRequest request = {.operation = SD_CARD_READ, .block = block, .count = blocks};
+                SDCardReply reply = {};
+                task::ChannelCall call;
+
+                call.request = &request;
+                call.request_length = sizeof(request);
+                call.reply = &reply;
+                call.reply_capacity = sizeof(reply);
+                call.data_in = buffer;
+                call.data_in_capacity = bytes;
+
+                if ((GetChannel(ChannelId::SD_CARD).Call(call, CALL_TIMEOUT) != CHANNEL_SUCCESS) || (call.reply_length != sizeof(reply)) ||
+                    (reply.result != SD_CARD_SUCCESS) || (reply.blocks != blocks) || (call.data_in_length != bytes))
+                {
+                    return false;
+                }
+
+                buffer += bytes;
+                block += blocks;
+                count -= blocks;
+            }
+
+            return true;
+        }
+    } // namespace
 
     namespace stage2_test
     {
@@ -3885,11 +4323,14 @@ namespace cli::commands
             return KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetMailboxRegisterBase()));
         }
 
-        //  IRQs masked: the probe flags are global, and the fault must be this load's.
+        //  EL2 writes its report of a fault straight to the UART, into the middle of anything still waiting there: hence the
+        //      flush here and in the like.  IRQs masked: the probe flags are global, and the fault must be this load's.
 
         bool ReadFaults(uint64_t physical_address)
         {
             uint32_t value;
+
+            FlushConsole();
 
             const uint64_t daif = SaveAndDisableIRQs();
             const bool read = ProbeDeviceRegister(reinterpret_cast<const volatile uint32_t *>(PhysicalToKernelVirtualAddress(physical_address)), value);
@@ -3967,8 +4408,8 @@ namespace cli::commands
 
             const uint64_t base = tag.GetBaseAddress() & 0x3FFFFFFF;
             const uint64_t end = base + tag.GetSizeInBytes();
-            const uint64_t framebuffer = VideoFrameBuffer::AllocatedPhysicalBase() & ~(PAGE - 1);
-            const uint64_t framebuffer_end = (VideoFrameBuffer::AllocatedPhysicalBase() + VideoFrameBuffer::AllocatedSizeInBytes() + PAGE - 1) & ~(PAGE - 1);
+            const uint64_t framebuffer = GetVideoFrameBuffer().PhysicalBase() & ~(PAGE - 1);
+            const uint64_t framebuffer_end = (GetVideoFrameBuffer().PhysicalBase() + GetVideoFrameBuffer().SizeInBytes() + PAGE - 1) & ~(PAGE - 1);
 
             context << minstd::format(buffer, "  VideoCore memory {:#x}-{:#x}, framebuffer {:#x}-{:#x}\n", base, end, framebuffer, framebuffer_end);
 
@@ -4004,13 +4445,13 @@ namespace cli::commands
 
             //  Flipping the display changes only the virtual offset, which EL2 lets through.
 
-            auto display = GetOSEntityRegistry().GetEntityByAlias<ConsoleVideoFrameBuffer>("HDMI");
+            VideoFrameBuffer &display = GetVideoFrameBuffer();
 
-            if (display.Successful())
+            if (display.IsAllocated())
             {
-                context << minstd::format(buffer, "  framebuffer: {} buffer(s)\n", display->BufferCount());
+                context << minstd::format(buffer, "  framebuffer: {} buffer(s)\n", display.BufferCount());
 
-                if ((display->BufferCount() > 1) && (!display->Show(1) || (display->ShownBuffer() != 1) || !display->Show(0)))
+                if ((display.BufferCount() > 1) && (!display.Show(1) || (display.ShownBuffer() != 1) || !display.Show(0)))
                 {
                     context << "  FAIL: flipping the framebuffer through EL2 failed\n";
                     failures++;
@@ -4059,7 +4500,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
             minstd::fixed_string<MAX_TASK_NAME_LENGTH> task_name(name);
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, case_number | (USER_VA << 8), task::TaskDefinition{task_name});
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, case_number | (USER_VA << 8), task::TaskDefinition{task_name});
 
             if (forked.Failed())
             {
@@ -4070,7 +4511,7 @@ namespace cli::commands
             uint32_t process_id = 0;
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (task.has_value())
                 {
@@ -4103,7 +4544,7 @@ namespace cli::commands
 
             if (ready)
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
                 AddressSpace *space = task.has_value() ? static_cast<task::TaskImpl &>(*task).UserAddressSpace() : nullptr;
 
                 mapped = (space != nullptr) &&
@@ -4119,7 +4560,7 @@ namespace cli::commands
             //  Unless told to go, the task gives up after 10 s on its own.
 
             {
-                auto task = context.task_manager_.FindTask(forked.Value());
+                auto task = task::GetTaskManager().FindTask(forked.Value());
 
                 if (task.has_value())
                 {
@@ -4178,6 +4619,8 @@ namespace cli::commands
 
         bool PairLoadFaults(uint64_t offset)
         {
+            FlushConsole();
+
             const uint64_t daif = SaveAndDisableIRQs();
 
             __device_probe_faulted = 0;
@@ -4316,6 +4759,8 @@ namespace cli::commands
 
             failures += CheckResult(context, "a buffer in EL2's pool", HVC_INVALID_PARAMETER,
                                     Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, MMUManager::Instance().HypervisorPoolPhysical(), 4, HVC_TRANSFER_TO_BUFFER}).x0) ? 0 : 1;
+            failures += CheckResult(context, "a buffer in the kernel's code", HVC_INVALID_PARAMETER,
+                                    Hypervisor::Call(HVC_FN_DEVICE_TRANSFER, {port, KERNEL_LOAD_ADDRESS, 4, HVC_TRANSFER_TO_BUFFER}).x0) ? 0 : 1;
             failures += CheckResult(context, "a register past the test device's", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(MmioTestPage() + HYPERVISOR_MMIO_TEST_SIZE, words, 4, false)) ? 0 : 1;
             failures += CheckResult(context, "an SD controller register that isn't its data port", HVC_INVALID_PARAMETER, Hypervisor::DeviceTransfer(sd_controller + 0x24, words, 4, false)) ? 0 : 1;
             failures += CheckResult(context, "a direction that is neither", HVC_INVALID_PARAMETER,
@@ -4397,15 +4842,11 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            ExternalMassMediaController &sd_card = GetExternalMassMediaController();
-
             const auto start = PhysicalTimer::Now();
 
             for (uint32_t block = 0; block < SD_READ_BLOCKS; block += SD_READ_CHUNK_BLOCKS)
             {
-                const auto read = sd_card.ReadFromBlock(chunk, block, SD_READ_CHUNK_BLOCKS);
-
-                if (read.Failed() || (*read != SD_READ_CHUNK_BLOCKS))
+                if (!ReadSDCard(chunk, block, SD_READ_CHUNK_BLOCKS))
                 {
                     context << minstd::format(buffer, "  FAIL: SD read of blocks {}-{} failed\n", block, block + SD_READ_CHUNK_BLOCKS - 1);
                     failures++;
@@ -4448,11 +4889,30 @@ namespace cli::commands
             }
         }
 
+        //  What sets pins and clocks, which the kernel is done with before stage-2 is on.
+
+        struct PinOrClockPage
+        {
+            RPIBoardType board_;
+            uint64_t physical_;
+        };
+
+        constexpr PinOrClockPage PIN_AND_CLOCK_PAGES[] = {
+            {RPIBoardType::RPI3, 0x3F200000},
+            {RPIBoardType::RPI4, 0xFE200000},
+            {RPIBoardType::RPI5, 0x107D508000},
+            {RPIBoardType::RPI5, 0x1F00018000},
+            {RPIBoardType::RPI5, 0x1F000D0000},
+            {RPIBoardType::RPI5, 0x1F000F0000},
+        };
+
         //  Writes back what the register holds, so nothing changes if the write gets through.
 
         bool RewriteFaults(uint64_t physical_address)
         {
             volatile uint32_t *address = reinterpret_cast<volatile uint32_t *>(PhysicalToKernelVirtualAddress(physical_address));
+
+            FlushConsole();
 
             const uint64_t daif = SaveAndDisableIRQs();
             const uint32_t value = *address;
@@ -4491,13 +4951,30 @@ namespace cli::commands
                 failures++;
             }
 
+            for (const PinOrClockPage &page : PIN_AND_CLOCK_PAGES)
+            {
+                if ((page.board_ == GetPlatformInfo().GetBoardType()) && (ReadFaults(page.physical_) == audit))
+                {
+                    context << minstd::format(buffer, "  FAIL: a read of the pin or clock registers at {:#x} {}\n", page.physical_,
+                                              audit ? "faulted in audit mode" : "returned data");
+                    failures++;
+                }
+            }
+
             if (!Hypervisor::LockedDown())
             {
                 context << "  FAIL: stage-2 was not locked down at boot\n";
                 failures++;
             }
 
-            failures += CheckResult(context, "audit mode after boot", HVC_INVALID_PARAMETER, Hypervisor::Stage2Audit()) ? 0 : 1;
+            //  Which refusal depends on the running hypervisor's build, and a live update can change that.
+
+            if (Hypervisor::Stage2Audit() == HVC_SUCCESS)
+            {
+                context << "  FAIL: audit mode was turned on after boot\n";
+                failures++;
+            }
+
             failures += CheckResult(context, "a second lockdown", HVC_INVALID_PARAMETER, Hypervisor::Lockdown(0, 0)) ? 0 : 1;
 
             if ((GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5) && !RewriteFaults(PI5_RC_BAR1_CONFIG_LO))
@@ -4595,7 +5072,19 @@ namespace cli::commands
         constexpr unsigned long CASE_19_EXPECT_DENIED = 0x1;
         constexpr unsigned long CASE_19_EXPECT_BUSY = 0x2;
         constexpr unsigned long CASE_19_CHECKS = 0x4;
+        constexpr unsigned long CASE_19_EXPECT_CYCLE = 0x8;
+        constexpr unsigned long CASE_19_NEVER_READY = 0x10;
+        constexpr unsigned long CASE_19_KEEPS_SERVING = 0x20;
+        constexpr unsigned long CASE_19_DIES_ADOPTING = 0x40;
+        constexpr unsigned long CASE_19_SLOW_TO_QUIESCE = 0x80;
         constexpr int64_t CASE_19_REPORT = 0x1900;
+
+        constexpr unsigned long CASE_23 = 23;
+        constexpr unsigned long CASE_23_EXPECT_DENIED = 0x1;
+        constexpr unsigned long CASE_23_EXPECT_UNSERVED = 0x2;
+        constexpr unsigned long CASE_23_HOLD = 0x4;
+        constexpr unsigned long CASE_23_HUNG = 0x8;
+        constexpr int64_t CASE_23_REPORT = 0x2300;
 
         constexpr uint8_t ECHO_OP_ECHO = 1;
         constexpr uint8_t ECHO_OP_SLOW = 2;
@@ -4605,6 +5094,10 @@ namespace cli::commands
         constexpr uint8_t ECHO_OP_DATA = 6;
         constexpr uint8_t ECHO_OP_CRASH = 7;
         constexpr uint8_t ECHO_OP_HANG = 8;
+        constexpr uint8_t ECHO_OP_WHO = 9;
+        constexpr uint8_t ECHO_OP_EXITS = 10;
+        constexpr uint8_t ECHO_OP_HEAP = 11;
+        constexpr uint8_t ECHO_OP_STATE = 12;
 
         constexpr int64_t REPORT_MASK = ~int64_t{0xFF};
         constexpr int64_t CASE_GO = 2;
@@ -4627,15 +5120,15 @@ namespace cli::commands
         };
 
         bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags,
-                   DeviceCapabilities devices, ChannelCapabilities channels = NO_CHANNEL_CAPABILITIES)
+                   DeviceCapabilities devices, const ChannelGrants &channels = {})
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
 
             hello.test_case = test_case;
-            hello.report = (test_case == CASE_18) ? CASE_18_REPORT : CASE_19_REPORT;
+            hello.report = (test_case == CASE_18) ? CASE_18_REPORT : (test_case == CASE_23) ? CASE_23_REPORT : CASE_19_REPORT;
 
-            auto forked = context.task_manager_.ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
+            auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, devices, channels);
 
             if (forked.Failed())
             {
@@ -4645,7 +5138,7 @@ namespace cli::commands
 
             hello.task_id = forked.Value();
 
-            auto task = context.task_manager_.FindTask(hello.task_id);
+            auto task = task::GetTaskManager().FindTask(hello.task_id);
 
             if (task.has_value())
             {
@@ -4687,7 +5180,7 @@ namespace cli::commands
                 hello.gauge.Visit([](const system_stats::UserStatistic &stat) { stat.SetValue(CASE_GO); });
             }
 
-            auto task = context.task_manager_.FindTask(hello.task_id);
+            auto task = task::GetTaskManager().FindTask(hello.task_id);
 
             if (task.has_value())
             {
@@ -4717,7 +5210,7 @@ namespace cli::commands
         //  A case that only checks it is refused: forked, its report awaited, then let go.
 
         uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, DeviceCapabilities devices,
-                            ChannelCapabilities channels, const char *label)
+                            const ChannelGrants &channels, const char *label)
         {
             HelloCase hello;
 
@@ -4774,7 +5267,7 @@ namespace cli::commands
 
             AwaitReport(owner);
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, CapabilityFor(UserDeviceId::TEST_TIMER), NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, CapabilityFor(UserDeviceId::TEST_TIMER), {},
                                    "a second owner");
 
             Finish(context, owner);
@@ -4786,7 +5279,7 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
                                    "a process without the capability");
 
             return failures;
@@ -4907,29 +5400,134 @@ namespace cli::commands
             return 0;
         }
 
-        //  The test-echo driver's own failure count and the replies the kernel dropped.
+        //  Two little-endian words of the driver's reply to a request of one operation.
 
-        bool EchoStatus(CLISessionContext &context, uint32_t &failures, uint32_t &abandoned)
+        bool AskEcho(CLISessionContext &context, uint8_t operation, uint32_t &first, uint32_t &second, const char *label)
         {
-            const uint8_t request[1] = {ECHO_OP_STATUS};
+            const uint8_t request[1] = {operation};
             uint8_t reply[8] = {};
             size_t reply_length = 0;
 
-            if ((Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS, "the status") != 0) ||
-                (reply_length != sizeof(reply)))
+            if (Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS, label) != 0)
             {
                 return false;
             }
 
-            failures = reply[0] | (reply[1] << 8) | (reply[2] << 16) | (static_cast<uint32_t>(reply[3]) << 24);
-            abandoned = reply[4] | (reply[5] << 8) | (reply[6] << 16) | (static_cast<uint32_t>(reply[7]) << 24);
+            first = reply[0] | (reply[1] << 8) | (reply[2] << 16) | (static_cast<uint32_t>(reply[3]) << 24);
+            second = reply[4] | (reply[5] << 8) | (reply[6] << 16) | (static_cast<uint32_t>(reply[7]) << 24);
 
             return true;
         }
 
+        //  The driver hears of a client's exit from the reaper, so this waits for it.
+
+        bool AwaitClientExit(CLISessionContext &context, uint32_t expected_exits, uint32_t client)
+        {
+            for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+            {
+                uint32_t exits = 0;
+                uint32_t last_exited = 0;
+
+                if (!AskEcho(context, ECHO_OP_EXITS, exits, last_exited, "the clients that exited"))
+                {
+                    return false;
+                }
+
+                if (exits == expected_exits)
+                {
+                    return last_exited == client;
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            return false;
+        }
+
+        //  hello.bin case 23 calls the channel: a client that checks its calls, one without the capability, and one killed
+        //      in a call.  The driver is told of the two that connected.
+
+        uint32_t CheckChannelClients(CLISessionContext &context)
+        {
+            const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
+            uint32_t failures = 0;
+            uint32_t sender = 1;
+            uint32_t unused = 0;
+
+            if (!AskEcho(context, ECHO_OP_WHO, sender, unused, "the sender") || (sender != CHANNEL_KERNEL_CLIENT))
+            {
+                context << "  FAIL: the driver was not told the kernel sent the request\n";
+                failures++;
+            }
+
+            HelloCase client;
+
+            if (!Start(context, client, CASE_23, 0, NO_DEVICE_CAPABILITIES, calls_echo))
+            {
+                return failures + 1;
+            }
+
+            AwaitReport(client);
+            Finish(context, client);
+            failures += Failures(context, client, "a channel client");
+
+            if (!AwaitClientExit(context, 1, client.process_id))
+            {
+                context << "  FAIL: the driver was not told a client exited\n";
+                failures++;
+            }
+
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {}, "a client without the capability");
+
+            //  Killed 100 ms into a call the driver takes 2 s over.  Its exit must not wait for the reply.
+
+            HelloCase held;
+
+            if (!Start(context, held, CASE_23, CASE_23_HOLD, NO_DEVICE_CAPABILITIES, calls_echo))
+            {
+                return failures + 1;
+            }
+
+            AwaitReport(held);
+            failures += Failures(context, held, "a channel client to kill");
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(100));
+
+            const auto killed_at = PhysicalTimer::UptimeSinceBoot();
+            auto task = task::GetTaskManager().FindTask(held.task_id);
+
+            if (!task.has_value() || !task::GetTaskManager().KillTask(held.task_id))
+            {
+                context << "  FAIL: the channel client to kill was gone\n";
+                return failures + 1;
+            }
+
+            task->Join();
+
+            if (PhysicalTimer::UptimeSinceBoot() - killed_at > minstd::chrono::seconds(1))
+            {
+                context << "  FAIL: a client killed in a call waited for its reply\n";
+                failures++;
+            }
+
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(2100));
+
+            if (!AwaitClientExit(context, 2, held.process_id))
+            {
+                context << "  FAIL: the driver was not told a client was killed\n";
+                failures++;
+            }
+
+            if (failures == 0)
+            {
+                context << "  channel clients OK\n";
+            }
+
+            return failures;
+        }
+
         //  hello.bin case 19 serves the channel: echoes, data both ways, a caller that gives up on a slow reply, a reply too long, a
-        //      second process that finds the channel served, then the driver exiting with a request in hand.  Last, a
-        //      process without the capability.
+        //      second process that finds the channel served, clients, then the driver exiting with a request in hand.
+        //      Last, processes that may not serve it, and a client with no driver to call.
 
         uint32_t CheckChannels(CLISessionContext &context)
         {
@@ -4953,7 +5551,7 @@ namespace cli::commands
 
             HelloCase driver;
 
-            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO)))
+            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)}))
             {
                 return failures + 1;
             }
@@ -4970,7 +5568,7 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, NO_DEVICE_CAPABILITIES, CapabilityFor(ChannelId::TEST_ECHO),
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, NO_DEVICE_CAPABILITIES, {.serves_ = CapabilityFor(ChannelId::TEST_ECHO)},
                                    "a second driver");
 
             const size_t lengths[] = {1, 2, 3, 64, 511, 512, CHANNEL_MESSAGE_MAX - 1, CHANNEL_MESSAGE_MAX};
@@ -5005,22 +5603,20 @@ namespace cli::commands
                              "a call the driver is too slow for");
             failures += CheckEcho(context, 4);
 
-            const uint8_t oversize[1] = {ECHO_OP_OVERSIZE};
-            uint8_t small_reply[8] = {};
-
-            failures += Call(context, oversize, sizeof(oversize), small_reply, sizeof(small_reply), reply_length, CALL_TIMEOUT, CHANNEL_SUCCESS,
-                             "a reply too long");
-
-            if ((reply_length != sizeof(small_reply)) || (small_reply[0] != 0x44) || (small_reply[7] != 0x44))
+            for (uint8_t way = 0; way < 4; way++)
             {
-                context << "  FAIL: the reply after one too long came back wrong\n";
-                failures++;
+                const uint8_t oversize[2] = {ECHO_OP_OVERSIZE, way};
+                uint8_t small_reply[8] = {};
+
+                failures += Call(context, oversize, sizeof(oversize), small_reply, sizeof(small_reply), reply_length, CALL_TIMEOUT, CHANNEL_TOO_LONG,
+                                 "a reply too long");
+                failures += CheckEcho(context, 4);
             }
 
             uint32_t driver_failures = 0;
             uint32_t abandoned = 0;
 
-            if (!EchoStatus(context, driver_failures, abandoned))
+            if (!AskEcho(context, ECHO_OP_STATUS, driver_failures, abandoned, "the status"))
             {
                 failures++;
             }
@@ -5030,6 +5626,8 @@ namespace cli::commands
                                           driver_failures, abandoned);
                 failures++;
             }
+
+            failures += CheckChannelClients(context);
 
             //  The driver exits holding the request: the reaper fails the call, long before its timeout.
 
@@ -5045,8 +5643,13 @@ namespace cli::commands
                 context << "  channel calls OK\n";
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, NO_CHANNEL_CAPABILITIES,
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, NO_DEVICE_CAPABILITIES, {},
                                    "a driver without the capability");
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, NO_DEVICE_CAPABILITIES,
+                                   {.serves_ = CapabilityFor(ChannelId::TEST_ECHO), .calls_ = CapabilityFor(ChannelId::TEST_ECHO)},
+                                   "a driver that may call itself");
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, NO_DEVICE_CAPABILITIES,
+                                   {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)}, "a client with no driver");
 
             return failures;
         }
@@ -5057,10 +5660,10 @@ namespace cli::commands
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
                 const uint32_t server = GetChannel(ChannelId::TEST_ECHO).Server();
 
-                if ((status.state == DriverState::RUNNING) && (server != 0) && (server != previous) && (server == status.process_id))
+                if ((status.state == ProgramState::RUNNING) && (server != 0) && (server != previous) && (server == status.process_id))
                 {
                     return server;
                 }
@@ -5084,13 +5687,13 @@ namespace cli::commands
 
         //  Waits for 'id''s driver to be running again as a process other than 'previous'; 0 if it never is.
 
-        uint32_t AwaitRestart(DriverId id, uint32_t previous)
+        uint32_t AwaitRestart(ProgramId id, uint32_t previous)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const DriverStatus status = GetDriverStatus(id);
+                const ProgramStatus status = GetProgramStatus(id);
 
-                if ((status.state == DriverState::RUNNING) && (status.process_id != 0) && (status.process_id != previous))
+                if ((status.state == ProgramState::RUNNING) && (status.process_id != 0) && (status.process_id != previous))
                 {
                     return status.process_id;
                 }
@@ -5101,11 +5704,11 @@ namespace cli::commands
             return 0;
         }
 
-        bool AwaitStopped(DriverId id)
+        bool AwaitStopped(ProgramId id)
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                if (GetDriverStatus(id).state == DriverState::STOPPED)
+                if (GetProgramStatus(id).state == ProgramState::STOPPED)
                 {
                     return true;
                 }
@@ -5116,31 +5719,35 @@ namespace cli::commands
             return false;
         }
 
-        //  The driver manager runs hello.bin case 19 from the kernel's embedded copy as the test-echo driver: started,
-        //      crashed twice and restarted after 100 then 200 ms, hung at EL0 and killed, restarted after 400 ms, then
-        //      stopped by a kill while it waits for a request.
+        //  The program manager runs hello.bin case 19 as the test-echo driver: started,
+        //      crashed twice and restarted after 100 then 200 ms, the calls made meanwhile waiting for it, hung at EL0 and killed, restarted after 400 ms, then
+        //      stopped by a kill while it waits for a request.  Started again, its restart delay is back to 100 ms.
 
-        uint32_t CheckDriverManager(CLISessionContext &context)
+        uint32_t CheckProgramManager(CLISessionContext &context)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            const DriverStatus before = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
 
-            if ((before.state != DriverState::STOPPED) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+            if ((before.state != ProgramState::STOPPED) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
             {
                 context << minstd::format(buffer, "  FAIL: the test-echo driver is {}, not stopped and unserved\n", ToString(before.state));
                 return 1;
             }
 
-            StartDriver(DriverId::TEST_ECHO);
+            StartProgram(ProgramId::TEST_ECHO);
+
+            //  Before the driver serves: the call waits for it.
+
+            failures += CheckEcho(context, 16);
 
             uint32_t process_id = AwaitManagedEcho(0);
 
             if (process_id == 0)
             {
-                context << "  FAIL: the driver manager never started the test-echo driver\n";
-                StopDriver(DriverId::TEST_ECHO);
+                context << "  FAIL: the program manager never started the test-echo driver\n";
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
@@ -5152,19 +5759,20 @@ namespace cli::commands
             for (uint32_t crash = 0; crash < 2; crash++)
             {
                 failures += EndTheDriver(context, ECHO_OP_CRASH, "a call the driver crashes on");
+                failures += CheckEcho(context, 16);     //  waits for the restart
 
                 const uint32_t restarted = AwaitManagedEcho(process_id);
 
                 if (restarted == 0)
                 {
-                    context << "  FAIL: the driver manager did not restart the crashed driver\n";
-                    StopDriver(DriverId::TEST_ECHO);
+                    context << "  FAIL: the program manager did not restart the crashed driver\n";
+                    StopProgram(ProgramId::TEST_ECHO);
                     return failures + 1;
                 }
 
                 process_id = restarted;
 
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
 
                 if ((status.exits != before.exits + crash + 1) || (status.starts != before.starts + crash + 2) ||
                     (status.last_restart_delay_ms != expected_delays[crash]))
@@ -5177,30 +5785,37 @@ namespace cli::commands
                 failures += CheckEcho(context, 16);
             }
 
-            //  Hung: spinning at EL0, so only a kill ends it.
+            //  Hung: spinning at EL0, so only a kill ends it.  hello.bin case 23, its client, waits 10 s and has it restarted.
 
             {
-                const uint8_t request[1] = {ECHO_OP_HANG};
-                uint8_t reply[4] = {};
-                size_t reply_length = 0;
+                const ChannelGrants calls_echo = {.calls_ = CapabilityFor(ChannelId::TEST_ECHO)};
+                HelloCase client;
 
-                failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, minstd::chrono::milliseconds(200),
-                                 CHANNEL_TIMED_OUT, "a call the driver hangs on");
+                if (Start(context, client, CASE_23, CASE_23_HUNG, NO_DEVICE_CAPABILITIES, calls_echo))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::seconds(10));
+                    AwaitReport(client);
+                    Finish(context, client);
+                    failures += Failures(context, client, "a client that restarts a hung driver");
+                }
+                else
+                {
+                    failures++;
+                    RestartProgram(ProgramId::TEST_ECHO);
+                }
             }
-
-            RestartDriver(DriverId::TEST_ECHO);
 
             const uint32_t unhung = AwaitManagedEcho(process_id);
 
             if (unhung == 0)
             {
-                context << "  FAIL: the driver manager did not kill and restart the hung driver\n";
-                StopDriver(DriverId::TEST_ECHO);
+                context << "  FAIL: the program manager did not kill and restart the hung driver\n";
+                StopProgram(ProgramId::TEST_ECHO);
                 return failures + 1;
             }
 
             {
-                const DriverStatus status = GetDriverStatus(DriverId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
 
                 if ((status.kills != before.kills + 1) || (status.exits != before.exits + 3) || (status.last_restart_delay_ms != 400))
                 {
@@ -5214,15 +5829,15 @@ namespace cli::commands
 
             //  Stopped: killed while it waits for a request, and stays down.
 
-            StopDriver(DriverId::TEST_ECHO);
+            StopProgram(ProgramId::TEST_ECHO);
 
-            const bool stopped = AwaitStopped(DriverId::TEST_ECHO);
+            const bool stopped = AwaitStopped(ProgramId::TEST_ECHO);
 
             PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
 
-            const DriverStatus after = GetDriverStatus(DriverId::TEST_ECHO);
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
 
-            if (!stopped || (after.state != DriverState::STOPPED) || (after.process_id != 0) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0) ||
+            if (!stopped || (after.state != ProgramState::STOPPED) || (after.process_id != 0) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0) ||
                 (after.kills != before.kills + 2))
             {
                 context << minstd::format(buffer, "  FAIL: the stopped driver is {}, process {}, after {} kill(s)\n", ToString(after.state), after.process_id,
@@ -5237,15 +5852,503 @@ namespace cli::commands
             failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_NO_SERVER,
                              "a call after the driver stopped");
 
+            //  Started again after a stop, the driver's first crash restarts it after the shortest delay.
+
+            StartProgram(ProgramId::TEST_ECHO);
+
+            const uint32_t started_again = AwaitManagedEcho(0);
+
+            failures += EndTheDriver(context, ECHO_OP_CRASH, "a crash after a stop and a start");
+
+            const bool restarted_again = (started_again != 0) && (AwaitManagedEcho(started_again) != 0);
+            const uint32_t delay_ms = GetProgramStatus(ProgramId::TEST_ECHO).last_restart_delay_ms;
+
+            if (!restarted_again || (delay_ms != 100))
+            {
+                context << minstd::format(buffer, "  FAIL: after a stop and a start, a crash restarted the driver after {} ms\n", delay_ms);
+                failures++;
+            }
+
+            StopProgram(ProgramId::TEST_ECHO);
+
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop a second time\n";
+                failures++;
+            }
+
             if (failures == 0)
             {
-                context << "  driver manager OK\n";
+                context << "  program manager OK\n";
             }
 
             return failures;
         }
+
+        //  Echoes back to back from its own task, each with a timeout shorter than a caller may be parked for.
+
+        class EchoStream : public Runnable
+        {
+        public:
+            static constexpr minstd::chrono::milliseconds TIMEOUT{200};
+
+            void Run() override
+            {
+                using minstd::chrono::duration_cast;
+                using minstd::chrono::milliseconds;
+
+                while (!stop_.load(minstd::memory_order_acquire))
+                {
+                    uint8_t request[8] = {ECHO_OP_ECHO, 2, 3, 4, 5, 6, 7, 8};
+                    uint8_t reply[8] = {};
+                    size_t reply_length = 0;
+
+                    const auto started = PhysicalTimer::UptimeSinceBoot();
+                    const int result = GetChannel(ChannelId::TEST_ECHO).Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
+                    const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - started).count());
+
+                    longest_ms_.store((took_ms > longest_ms_.load()) ? took_ms : longest_ms_.load());
+                    calls_.fetch_add(1);
+
+                    if ((result != CHANNEL_SUCCESS) || (reply_length != sizeof(reply)) || (reply[0] != ECHO_OP_ECHO + 1) || (reply[7] != 9))
+                    {
+                        last_failure_.store(result);
+                        failures_.fetch_add(1);
+                    }
+                }
+
+                stopped_.store(true, minstd::memory_order_release);
+            }
+
+            void Reset()
+            {
+                stop_.store(false);
+                stopped_.store(false);
+                calls_.store(0);
+                failures_.store(0);
+                longest_ms_.store(0);
+            }
+
+            void Stop()
+            {
+                stop_.store(true, minstd::memory_order_release);
+
+                while (!stopped_.load(minstd::memory_order_acquire))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+            }
+
+            uint32_t Calls() const
+            {
+                return calls_.load();
+            }
+
+            uint32_t Failures() const
+            {
+                return failures_.load();
+            }
+
+            int LastFailure() const
+            {
+                return last_failure_.load();
+            }
+
+            //  Once the call in flight, which may be the one that was parked, has been counted.
+
+            uint32_t TakeLongest()
+            {
+                const uint32_t calls = calls_.load();
+
+                while (!stopped_.load(minstd::memory_order_acquire) && (calls_.load() < calls + 2))
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(1));
+                }
+
+                return longest_ms_.exchange(0);
+            }
+
+        private:
+            minstd::atomic<bool> stop_{false};
+            minstd::atomic<bool> stopped_{false};
+            minstd::atomic<uint32_t> calls_{0};
+            minstd::atomic<uint32_t> failures_{0};
+            minstd::atomic<uint32_t> longest_ms_{0};
+            minstd::atomic<int> last_failure_{0};
+        };
+
+        //  Waits for the swap asked for to end, then for the driver to be running.  True if it succeeded.
+
+        bool AwaitSwap(ProgramId id, const ProgramStatus &before)
+        {
+            for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
+            {
+                const ProgramStatus status = GetProgramStatus(id);
+
+                if ((status.swaps + status.failed_swaps != before.swaps + before.failed_swaps) && (status.state == ProgramState::RUNNING))
+                {
+                    return status.swaps == before.swaps + 1;
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            return false;
+        }
+
+        //  One swap of the test-echo driver, its new process given 'flags'.
+
+        uint32_t CheckSwap(CLISessionContext &context, unsigned long flags, bool expected, bool same_process, const char *label,
+                           SwapState state = SwapState::PASS_ON)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            SetTestEchoFlags(flags);
+
+            const bool asked = SwapProgram(ProgramId::TEST_ECHO, state);
+            const bool swapped = asked && AwaitSwap(ProgramId::TEST_ECHO, before);
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            if (!asked || (swapped != expected) || (after.failed_swaps != before.failed_swaps + (expected ? 0 : 1)) ||
+                ((after.process_id == before.process_id) != same_process))
+            {
+                context << minstd::format(buffer, "  FAIL: {}: asked {}, swapped {}, process {} then {}\n", label, asked, swapped, before.process_id,
+                                          after.process_id);
+                return 1;
+            }
+
+            return 0;
+        }
+
+        //  Each test-echo driver passes on how many swaps came before it, and the failures counted so far.
+
+        uint32_t CheckPassedState(CLISessionContext &context, uint32_t expected_swaps, const char *label)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            uint32_t swaps = 0;
+            uint32_t driver_failures = 0;
+
+            if (!AskEcho(context, ECHO_OP_STATE, swaps, driver_failures, "the state passed on") || (swaps != expected_swaps) || (driver_failures != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: after {} the driver was passed {} swap(s), not {}, and {} failure(s)\n", label, swaps, expected_swaps,
+                                          driver_failures);
+                return 1;
+            }
+
+            return 0;
+        }
+
+        //  The test-echo driver swapped while a stream of calls runs: no call may fail, whether the swap succeeds, is called
+        //      off, or fails after the old driver has handed over.
+
+        uint32_t CheckDriverSwap(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            constexpr uint32_t SWAPS = 5;
+
+            if (SwapProgram(ProgramId::TEST_ECHO))
+            {
+                context << "  FAIL: a swap of a stopped driver was not refused\n";
+                failures++;
+            }
+
+            SetTestEchoFlags(CASE_19_SLOW_TO_QUIESCE);
+            StartProgram(ProgramId::TEST_ECHO);
+
+            if (AwaitManagedEcho(0) == 0)
+            {
+                context << "  FAIL: the driver to swap never started\n";
+                StopProgram(ProgramId::TEST_ECHO);
+                return failures + 1;
+            }
+
+            failures += CheckEcho(context, 16);
+
+            static EchoStream stream;
+
+            stream.Reset();
+
+            if (task::GetTaskManager().ForkKernelTask(&stream, "echo stream").Failed())
+            {
+                context << "  FAIL: the stream of echoes could not be forked\n";
+                StopProgram(ProgramId::TEST_ECHO);
+                return failures + 1;
+            }
+
+            failures += CheckSwap(context, 0, true, false, "a swap of a driver slow to hand over");
+
+            const uint32_t parked_ms = stream.TakeLongest();
+
+            if (parked_ms < static_cast<uint32_t>(EchoStream::TIMEOUT.count()))
+            {
+                context << minstd::format(buffer, "  FAIL: no call outlasted its timeout in the slow swap: the longest took {} ms\n", parked_ms);
+                failures++;
+            }
+
+            for (uint32_t swap = 0; swap < SWAPS; swap++)
+            {
+                failures += CheckSwap(context, 0, true, false, "a swap");
+            }
+
+            const uint32_t swap_ms = stream.TakeLongest();
+
+            failures += CheckSwap(context, CASE_19_NEVER_READY, false, true, "a new process that is never ready");
+            failures += CheckSwap(context, CASE_19_KEEPS_SERVING, true, false, "a swap to a driver that won't hand over");
+            failures += CheckPassedState(context, SWAPS + 2, "the swaps");
+            failures += CheckSwap(context, 0, false, true, "a driver that won't hand over");
+            failures += CheckSwap(context, 0, true, false, "a swap after one was called off");
+            failures += CheckPassedState(context, 0, "a swap that passed nothing on");
+            failures += CheckSwap(context, 0, true, false, "a swap after that");
+            failures += CheckPassedState(context, 1, "a swap after that");
+            failures += CheckSwap(context, 0, true, false, "a swap that drops the state", SwapState::DROP);
+            failures += CheckPassedState(context, 0, "a swap that dropped the state");
+
+            const uint32_t called_off_ms = stream.TakeLongest();
+            const ProgramStatus before_death = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            failures += CheckSwap(context, CASE_19_DIES_ADOPTING, false, false, "a new process that exits once it has taken over");
+
+            if (AwaitManagedEcho(before_death.process_id) == 0)
+            {
+                context << "  FAIL: the driver was not restarted after its successor exited\n";
+                failures++;
+            }
+
+            failures += CheckPassedState(context, 0, "a restart");
+
+            stream.Stop();
+
+            const uint32_t restart_ms = stream.TakeLongest();
+
+            if (stream.Failures() != 0)
+            {
+                context << minstd::format(buffer, "  FAIL: {} of {} calls failed during the swaps, the last with {}\n", stream.Failures(), stream.Calls(),
+                                          stream.LastFailure());
+                failures++;
+            }
+
+            uint32_t driver_failures = 0;
+            uint32_t abandoned = 0;
+
+            if (!AskEcho(context, ECHO_OP_STATUS, driver_failures, abandoned, "the status after the swaps") || (driver_failures != 0))
+            {
+                context << minstd::format(buffer, "  FAIL: the last driver counted {} failure(s)\n", driver_failures);
+                failures++;
+            }
+
+            uint32_t got_heap = 1;
+            uint32_t unused = 0;
+
+            if (!AskEcho(context, ECHO_OP_HEAP, got_heap, unused, "for heap") || (got_heap != 0))
+            {
+                context << "  FAIL: a driver whose record allows no heap got some\n";
+                failures++;
+            }
+
+            context << minstd::format(buffer, "  driver swap: {} calls; longest {} ms in a swap, {} ms in a slow one, {} ms in one called off, {} ms to a restart\n",
+                                      stream.Calls(), swap_ms, parked_ms, called_off_ms, restart_ms);
+
+            //  Stopped during a swap: both processes go, and nobody stays parked.
+
+            SetTestEchoFlags(CASE_19_NEVER_READY);
+
+            const bool asked = SwapProgram(ProgramId::TEST_ECHO);
+
+            PhysicalTimer::Wait(minstd::chrono::milliseconds(200));
+            StopProgram(ProgramId::TEST_ECHO);
+
+            const uint8_t request[1] = {ECHO_OP_ECHO};
+            uint8_t reply[4] = {};
+            size_t reply_length = 0;
+
+            if (!asked || !AwaitStopped(ProgramId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop during a swap\n";
+                failures++;
+            }
+
+            SetTestEchoFlags(0);
+
+            failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_NO_SERVER,
+                             "a call after the driver stopped during a swap");
+
+            if (failures == 0)
+            {
+                context << "  driver swap OK\n";
+            }
+
+            return failures;
+        }
+
+        //  A file changed since it was signed, another driver's, or a missing one is not run: at a start, nor in a swap, which leaves the
+        //      running driver serving.  A refused driver stays down until it is started again.
+
+        uint32_t CheckRefusedFiles(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS, TestEchoFile::MISSING})
+            {
+                const uint32_t starts = GetProgramStatus(ProgramId::TEST_ECHO).starts;
+
+                SetTestEchoFile(file);
+                StartProgram(ProgramId::TEST_ECHO);
+
+                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetProgramStatus(ProgramId::TEST_ECHO).starts == starts) ||
+                                                               (GetProgramStatus(ProgramId::TEST_ECHO).state != ProgramState::REFUSED)); poll++)
+                {
+                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                }
+
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(300));
+
+                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
+
+                if ((status.state != ProgramState::REFUSED) || (status.starts != starts + 1) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+                {
+                    context << minstd::format(buffer, "  FAIL: a driver from bad file {} is {}, after {} start(s)\n", static_cast<uint32_t>(file),
+                                              ToString(status.state), status.starts - starts);
+                    failures++;
+                }
+            }
+
+            StartProgram(ProgramId::TEST_ECHO);
+
+            if (AwaitManagedEcho(0) == 0)
+            {
+                context << "  FAIL: the driver did not start from its own file after a refused one\n";
+                failures++;
+            }
+            else
+            {
+                SetTestEchoFile(TestEchoFile::ALTERED);
+                failures += CheckSwap(context, 0, false, true, "a swap to a file that is refused");
+                failures += CheckEcho(context, 16);
+            }
+
+            StopProgram(ProgramId::TEST_ECHO);
+
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop\n";
+                failures++;
+            }
+
+            if (failures == 0)
+            {
+                context << "  refused files OK\n";
+            }
+
+            return failures;
+        }
+
+        //  The test-echo driver swapped for a version that names another state layout, so only a swap that drops the state takes it.
+        //      It takes over and then keeps exiting: after its third exit the old one is back, from memory.
+
+        uint32_t CheckRollback(CLISessionContext &context)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            StartProgram(ProgramId::TEST_ECHO);
+            failures += CheckEcho(context, 16);
+
+            SetTestEchoFile(TestEchoFile::FAILING);
+            failures += CheckSwap(context, 0, false, true, "a swap to a version that can't read the state");
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            SetTestEchoFile(TestEchoFile::FAILING);
+
+            const bool swapped = SwapProgram(ProgramId::TEST_ECHO, SwapState::DROP) && AwaitSwap(ProgramId::TEST_ECHO, before);
+            const ProgramStatus failing = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetProgramStatus(ProgramId::TEST_ECHO).rollbacks == before.rollbacks); poll++)
+            {
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+            }
+
+            failures += CheckEcho(context, 16);
+
+            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
+
+            if (!swapped || (before.version == 0) || (failing.version == before.version) || (after.version != before.version) ||
+                (after.rollbacks != before.rollbacks + 1) || (after.exits != before.exits + 3) || (after.last_restart_delay_ms != 100))
+            {
+                context << minstd::format(buffer, "  FAIL: a failing version: swapped {}, version {}, {}, then {}, {} exit(s), {} rollback(s)\n", swapped,
+                                          before.version, failing.version, after.version, after.exits - before.exits, after.rollbacks - before.rollbacks);
+                failures++;
+            }
+            else
+            {
+                context << minstd::format(buffer, "  driver rollback: version {} exited {} times, and version {} is back\n", failing.version,
+                                          after.exits - before.exits, after.version);
+            }
+
+            StopProgram(ProgramId::TEST_ECHO);
+
+            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            {
+                context << "  FAIL: the driver did not stop\n";
+                failures++;
+            }
+
+            return failures;
+        }
+
+        //  The hw-rng driver swapped, its device with it, while the kernel reads random words.
+
+        uint32_t CheckDeviceSwap(CLISessionContext &context, RandomNumberGeneratorOSEntity &rng)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::HW_RNG);
+            const bool asked = SwapProgram(ProgramId::HW_RNG);
+
+            uint32_t reads = 0;
+            uint32_t failed_reads = 0;
+            uint32_t reads_after = 0;
+
+            while ((reads_after < 10) && (failed_reads == 0) && (reads < 1000000))
+            {
+                uint32_t words[4];
+
+                reads++;
+                failed_reads += rng.Read(words, 4) ? 0 : 1;
+
+                const ProgramStatus status = GetProgramStatus(ProgramId::HW_RNG);
+
+                reads_after += (status.swaps == before.swaps + 1) ? 1 : 0;
+
+                if (status.failed_swaps != before.failed_swaps)
+                {
+                    break;
+                }
+            }
+
+            const ProgramStatus after = GetProgramStatus(ProgramId::HW_RNG);
+
+            if (!asked || (failed_reads != 0) || (after.swaps != before.swaps + 1) || (after.process_id == before.process_id) ||
+                (UserDeviceOwner(UserDeviceId::HW_RNG) != after.process_id) || (after.kills != before.kills))
+            {
+                context << minstd::format(buffer, "  FAIL: the hw-rng driver's swap: {} of {} read(s) failed, {} swap(s), process {} then {}\n",
+                                          failed_reads, reads, after.swaps - before.swaps, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << "  hw-rng: its device passed to a new driver, and no read failed\n";
+
+            return 0;
+        }
+
         //  The "HWRNG" entity, through the hw-rng driver where the board has a hardware RNG: reads across the
-        //      channel's limit, then the driver killed, reads failing, and the restarted driver serving again.
+        //      channel's limit, then the driver killed: at most the read it held fails, and the rest wait for the next.
 
         uint32_t CheckRandomNumberGenerator(CLISessionContext &context)
         {
@@ -5294,15 +6397,19 @@ namespace cli::commands
                 return failures;
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::HW_RNG);
+            ProgramStatus before = GetProgramStatus(ProgramId::HW_RNG);
 
-            if (before.state != DriverState::RUNNING)
+            if (before.state != ProgramState::RUNNING)
             {
                 context << minstd::format(buffer, "  FAIL: the hw-rng driver is {}\n", ToString(before.state));
                 return failures + 1;
             }
 
-            RestartDriver(DriverId::HW_RNG);
+            failures += CheckDeviceSwap(context, rng);
+
+            before = GetProgramStatus(ProgramId::HW_RNG);
+
+            RestartProgram(ProgramId::HW_RNG);
 
             uint32_t failed_reads = 0;
             bool recovered = false;
@@ -5311,10 +6418,10 @@ namespace cli::commands
             {
                 uint32_t words[4];
                 const bool read = rng.Read(words, 4);
-                const DriverStatus status = GetDriverStatus(DriverId::HW_RNG);
+                const ProgramStatus status = GetProgramStatus(ProgramId::HW_RNG);
 
                 failed_reads += read ? 0 : 1;
-                recovered = read && (failed_reads > 0) && (status.process_id != before.process_id);
+                recovered = read && (status.process_id != 0) && (status.process_id != before.process_id);
 
                 if (!recovered)
                 {
@@ -5322,9 +6429,9 @@ namespace cli::commands
                 }
             }
 
-            const DriverStatus after = GetDriverStatus(DriverId::HW_RNG);
+            const ProgramStatus after = GetProgramStatus(ProgramId::HW_RNG);
 
-            if (!recovered || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
+            if (!recovered || (failed_reads > 1) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
             {
                 context << minstd::format(buffer, "  FAIL: the killed hw-rng driver: {} failed read(s), {} kill(s), {} start(s), recovered {}\n",
                                           failed_reads, after.kills - before.kills, after.starts - before.starts, recovered);
@@ -5338,6 +6445,44 @@ namespace cli::commands
 
             return failures;
         }
+
+        //  The console driver swapped while the CLI writes a line: whoever reads the console sees whether it is whole.
+
+        uint32_t CheckConsoleSwap(CLISessionContext &context)
+        {
+            constexpr uint32_t DIGITS = 100;
+            constexpr uint32_t SWAP_AT = 10;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::CONSOLE);
+            bool asked = false;
+
+            context << "  console: written through a swap ";
+
+            for (uint32_t digit = 0; digit < DIGITS; digit++)
+            {
+                asked = (digit == SWAP_AT) ? SwapProgram(ProgramId::CONSOLE) : asked;
+                context << minstd::format(buffer, "{}", digit % 10);
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(5));
+            }
+
+            const bool swapped = asked && AwaitSwap(ProgramId::CONSOLE, before);
+            const ProgramStatus after = GetProgramStatus(ProgramId::CONSOLE);
+
+            context << "\n";
+
+            if (!swapped || (after.process_id == before.process_id) || (after.kills != before.kills) ||
+                (UserDeviceOwner(UserDeviceId::CONSOLE_UART) != after.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the console driver's swap: asked {}, swapped {}, process {} then {}\n", asked, swapped,
+                                          before.process_id, after.process_id);
+                return 1;
+            }
+
+            return 0;
+        }
+
         //  The console driver killed while the CLI writes: what is written meanwhile goes out through EL2, and the
         //      restarted driver carries the console again.  The commands after this test show that its input works.
 
@@ -5345,9 +6490,9 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const DriverStatus before = GetDriverStatus(DriverId::CONSOLE);
+            const ProgramStatus before = GetProgramStatus(ProgramId::CONSOLE);
 
-            if ((before.state != DriverState::RUNNING) || (GetChannel(ChannelId::CONSOLE).Server() != before.process_id))
+            if ((before.state != ProgramState::RUNNING) || (GetChannel(ChannelId::CONSOLE).Server() != before.process_id))
             {
                 context << minstd::format(buffer, "  FAIL: the console driver is {}, process {}\n", ToString(before.state), before.process_id);
                 return 1;
@@ -5355,7 +6500,7 @@ namespace cli::commands
 
             context << "  console: written before its driver is killed\n";
 
-            RestartDriver(DriverId::CONSOLE);
+            RestartProgram(ProgramId::CONSOLE);
 
             //  After the manager's line about the kill, and well before the reaper releases the driver.
 
@@ -5363,7 +6508,7 @@ namespace cli::commands
 
             context << "  console: written while its driver restarts\n";
 
-            uint32_t restarted = AwaitRestart(DriverId::CONSOLE, before.process_id);
+            uint32_t restarted = AwaitRestart(ProgramId::CONSOLE, before.process_id);
 
             for (uint32_t poll = 0; (restarted != 0) && (poll < MAX_POLLS) && (GetChannel(ChannelId::CONSOLE).Server() != restarted); poll++)
             {
@@ -5372,7 +6517,7 @@ namespace cli::commands
 
             context << "  console: written after its driver restarted\n";
 
-            const DriverStatus after = GetDriverStatus(DriverId::CONSOLE);
+            const ProgramStatus after = GetProgramStatus(ProgramId::CONSOLE);
 
             if ((restarted == 0) || (GetChannel(ChannelId::CONSOLE).Server() != restarted) || (after.kills != before.kills + 1) ||
                 (after.starts != before.starts + 1))
@@ -5387,12 +6532,175 @@ namespace cli::commands
             return 0;
         }
 
+        //  How many rows of characters on the screen have a pixel that isn't black.
+
+        uint32_t WrittenRows()
+        {
+            constexpr uint32_t CELL_HEIGHT = 8;
+
+            const VideoFrameBuffer &screen = GetVideoFrameBuffer();
+            const uint64_t pixels = PhysicalToKernelVirtualAddress(screen.PhysicalBase());
+
+            uint32_t written = 0;
+
+            for (uint32_t row = 0; row < screen.Height() / CELL_HEIGHT; row++)
+            {
+                const uint64_t start = pixels + (static_cast<uint64_t>(row) * CELL_HEIGHT * screen.Pitch());
+                const uint64_t end = start + (CELL_HEIGHT * screen.Pitch());
+                bool blank = true;
+
+                for (uint64_t pixel = start; blank && (pixel + sizeof(uint32_t) <= end); pixel += sizeof(uint32_t))
+                {
+                    blank = (*reinterpret_cast<const volatile uint32_t *>(pixel) == 0);
+                }
+
+                written += blank ? 0 : 1;
+            }
+
+            return written;
+        }
+
+        //  The video driver swapped, then killed and the screen blanked before it is started again: it draws the text that was there
+        //      before.
+
+        uint32_t CheckVideo(CLISessionContext &context)
+        {
+            //  Rows that may go blank between two looks, as the screen scrolls.
+
+            constexpr uint32_t SCROLLED = 10;
+            constexpr uint32_t ALL_ROWS_POLLS = 200;
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            if (!ScreenPresent())
+            {
+                context << "  video: no screen here\n";
+                return 0;
+            }
+
+            const VideoFrameBuffer &screen = GetVideoFrameBuffer();
+            ProgramStatus before = GetProgramStatus(ProgramId::VIDEO);
+            const uint32_t written = WrittenRows();
+
+            if ((before.state != ProgramState::RUNNING) || (UserDeviceOwner(UserDeviceId::FRAMEBUFFER) != before.process_id) || (written == 0))
+            {
+                context << minstd::format(buffer, "  FAIL: the video driver is {}, process {}, and {} row(s) are written\n", ToString(before.state),
+                                          before.process_id, written);
+                return 1;
+            }
+
+            const bool swapped = SwapProgram(ProgramId::VIDEO) && AwaitSwap(ProgramId::VIDEO, before);
+            const ProgramStatus after_swap = GetProgramStatus(ProgramId::VIDEO);
+
+            if (!swapped || (after_swap.kills != before.kills) || (UserDeviceOwner(UserDeviceId::FRAMEBUFFER) != after_swap.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the video driver's swap: swapped {}, process {} then {}, {}\n", swapped, before.process_id,
+                                          after_swap.process_id, after_swap.last_swap_failure);
+                return 1;
+            }
+
+            //  Stopped, not restarted, so that nothing draws while the screen is blanked.
+
+            before = after_swap;
+            StopProgram(ProgramId::VIDEO);
+
+            if (!AwaitStopped(ProgramId::VIDEO))
+            {
+                context << "  FAIL: the video driver did not stop\n";
+                return 1;
+            }
+
+            memset(reinterpret_cast<void *>(PhysicalToKernelVirtualAddress(screen.PhysicalBase())), 0, static_cast<size_t>(screen.Pitch()) * screen.Height());
+
+            StartProgram(ProgramId::VIDEO);
+
+            const uint32_t restarted = AwaitRestart(ProgramId::VIDEO, before.process_id);
+            uint32_t redrawn = 0;
+
+            for (uint32_t poll = 0; (restarted != 0) && (poll < MAX_POLLS) && ((redrawn + SCROLLED < written) || ((redrawn < written) && (poll < ALL_ROWS_POLLS))); poll++)
+            {
+                //  Not a busy wait, as the driver may be on this core, and gives way to it.
+
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
+                redrawn = WrittenRows();
+            }
+
+            const ProgramStatus after = GetProgramStatus(ProgramId::VIDEO);
+
+            if ((restarted == 0) || (redrawn == 0) || (redrawn + SCROLLED < written) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
+            {
+                context << minstd::format(buffer, "  FAIL: the killed video driver: process {}, {} row(s) then {}, {} kill(s), {} start(s)\n", restarted, written,
+                                          redrawn, after.kills - before.kills, after.starts - before.starts);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  video OK: {}x{}, {} rows written, and {} redrawn after its driver was killed\n", screen.Width(), screen.Height(),
+                                      written, redrawn);
+
+            return 0;
+        }
+
+        //  The sd-card driver swapped while the card is read: every read succeeds and returns what the card held.
+
+        uint32_t CheckSDCardSwap(CLISessionContext &context, const uint8_t *reference, uint8_t *data, uint32_t blocks)
+        {
+            using minstd::chrono::duration_cast;
+            using minstd::chrono::milliseconds;
+
+            constexpr uint32_t READS_AFTER = 10;
+            constexpr size_t BLOCK_SIZE = 512;
+
+            //  Longer than the program manager gives a swap.  The new driver's file is read from the same card, in turn with these
+            //      reads: with sd.img's 512-byte clusters, some 90 calls that each wait for one of them.
+
+            constexpr milliseconds SWAP_WAIT(35000);
+
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::SD_CARD);
+            const bool asked = SwapProgram(ProgramId::SD_CARD);
+            const auto started = PhysicalTimer::UptimeSinceBoot();
+
+            ProgramStatus after = before;
+            uint32_t reads = 0;
+            uint32_t failed_reads = 0;
+            uint32_t reads_after = 0;
+            uint32_t longest_ms = 0;
+
+            while (asked && (reads_after < READS_AFTER) && (after.failed_swaps == before.failed_swaps) &&
+                   (PhysicalTimer::UptimeSinceBoot() - started < SWAP_WAIT))
+            {
+                const auto read_started = PhysicalTimer::UptimeSinceBoot();
+                const bool read = ReadSDCard(data, 0, blocks) && (memcmp(data, reference, blocks * BLOCK_SIZE) == 0);
+                const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - read_started).count());
+
+                reads++;
+                failed_reads += read ? 0 : 1;
+                longest_ms = (took_ms > longest_ms) ? took_ms : longest_ms;
+                after = GetProgramStatus(ProgramId::SD_CARD);
+                reads_after += (after.swaps != before.swaps) ? 1 : 0;
+            }
+
+            if ((reads_after < READS_AFTER) || (failed_reads != 0) || (after.process_id == before.process_id) || (after.kills != before.kills) ||
+                (UserDeviceOwner(UserDeviceId::SD_CARD) != after.process_id))
+            {
+                context << minstd::format(buffer, "  FAIL: the sd-card driver's swap: asked {}, {} of {} read(s) failed, {} swap(s), process {} then {}\n",
+                                          asked, failed_reads, reads, after.swaps - before.swaps, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  sd-card: swapped through {} reads, and none failed; the longest took {} ms\n", reads, longest_ms);
+
+            return 0;
+        }
+
         //  Restarts a driver after a delay, from its own task, while the test's task is blocked in a call to it.
 
         class DelayedDriverRestart : public Runnable
         {
         public:
-            DelayedDriverRestart(DriverId id, minstd::chrono::milliseconds delay)
+            DelayedDriverRestart(ProgramId id, minstd::chrono::milliseconds delay)
                 : id_(id),
                   delay_(delay)
             {
@@ -5401,16 +6709,16 @@ namespace cli::commands
             void Run() override
             {
                 task::TaskImpl::GetTask().SleepFor(minstd::chrono::duration_cast<minstd::chrono::microseconds>(delay_));
-                RestartDriver(id_);
+                RestartProgram(id_);
             }
 
         private:
-            DriverId id_;
+            ProgramId id_;
             minstd::chrono::milliseconds delay_;
         };
 
-        //  The SD card driver killed 50 ms into back-to-back 1 MB reads: the read it dies in fails, and the next one
-        //      waits for the restarted driver and reads what the card held before.  The reads repeat because one can
+        //  The SD card driver killed 50 ms into back-to-back 1 MB reads, each of many calls: the read fails if the driver held
+        //      one of them, and otherwise waits for the restarted driver and is intact, as the next read is.  The reads repeat because one can
         //      take a second under QEMU and 70 ms on a Pi 5 at 50 MHz; they stop at a failure or once the kill is seen.
 
         uint32_t CheckSDCard(CLISessionContext &context)
@@ -5422,34 +6730,41 @@ namespace cli::commands
             constexpr uint32_t CHECK_BLOCKS = 64;
             constexpr size_t BLOCK_SIZE = 512;
 
-            const DriverStatus before = GetDriverStatus(DriverId::SD_CARD);
+            const ProgramStatus at_first = GetProgramStatus(ProgramId::SD_CARD);
 
-            if ((before.state != DriverState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != before.process_id))
+            if ((at_first.state != ProgramState::RUNNING) || (GetChannel(ChannelId::SD_CARD).Server() != at_first.process_id))
             {
-                context << minstd::format(buffer, "  FAIL: the sd-card driver is {}, process {}\n", ToString(before.state), before.process_id);
+                context << minstd::format(buffer, "  FAIL: the sd-card driver is {}, process {}\n", ToString(at_first.state), at_first.process_id);
                 return 1;
             }
 
-            ExternalMassMediaController &sd_card = GetExternalMassMediaController();
+            const PageBuffer long_read_pages(LONG_READ_BLOCKS * BLOCK_SIZE);
+            const PageBuffer reference_pages(LONG_READ_BLOCKS * BLOCK_SIZE);
 
-            uint8_t *long_read = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(LONG_READ_BLOCKS * BLOCK_SIZE, 64));
-            uint8_t *reference = static_cast<uint8_t *>(__os_dynamic_heap_resource.allocate(CHECK_BLOCKS * BLOCK_SIZE, 64));
-
-            if ((long_read == nullptr) || (reference == nullptr))
+            if (!long_read_pages.Allocated() || !reference_pages.Allocated())
             {
                 context << "  FAIL: no memory for the SD card reads\n";
                 return 1;
             }
 
+            uint8_t *long_read = long_read_pages.Data();
+            uint8_t *reference = reference_pages.Data();
+
             uint32_t failures = 0;
 
-            if (sd_card.ReadFromBlock(reference, 0, CHECK_BLOCKS).Failed())
+            if (!ReadSDCard(reference, 0, LONG_READ_BLOCKS))
             {
                 context << "  FAIL: the SD card read before the kill failed\n";
                 failures++;
             }
+            else
+            {
+                failures += CheckSDCardSwap(context, reference, long_read, CHECK_BLOCKS);
+            }
 
-            static DelayedDriverRestart restart(DriverId::SD_CARD, minstd::chrono::milliseconds(50));
+            const ProgramStatus before = GetProgramStatus(ProgramId::SD_CARD);
+
+            static DelayedDriverRestart restart(ProgramId::SD_CARD, minstd::chrono::milliseconds(50));
 
             if (task::GetTaskManager().ForkKernelTask(&restart, "SD driver restart").Failed())
             {
@@ -5459,33 +6774,39 @@ namespace cli::commands
             else
             {
                 bool killed_read_failed = false;
+                bool intact = true;
 
-                for (uint32_t read = 0; (read < MAX_LONG_READS) && !killed_read_failed && (GetDriverStatus(DriverId::SD_CARD).kills == before.kills);
+                for (uint32_t read = 0; intact && (read < MAX_LONG_READS) && !killed_read_failed && (GetProgramStatus(ProgramId::SD_CARD).kills == before.kills);
                      read++)
                 {
-                    killed_read_failed = sd_card.ReadFromBlock(long_read, 0, LONG_READ_BLOCKS).Failed();
+                    killed_read_failed = !ReadSDCard(long_read, 0, LONG_READ_BLOCKS);
+                    intact = killed_read_failed || (memcmp(long_read, reference, LONG_READ_BLOCKS * BLOCK_SIZE) == 0);
                 }
 
-                //  Reported after the manager's lines about the exit, so they don't interleave.
+                const uint32_t restarted = AwaitRestart(ProgramId::SD_CARD, before.process_id);
 
-                const uint32_t restarted = AwaitRestart(DriverId::SD_CARD, before.process_id);
+                //  Read into the long read's buffer, which the failed read left part written.
+
+                const bool next_read = ReadSDCard(long_read, 0, CHECK_BLOCKS);
+                const ProgramStatus after = GetProgramStatus(ProgramId::SD_CARD);
+
+                //  Reported after the manager's lines about the exit and the new driver's own, so they don't interleave.
 
                 if (killed_read_failed)
                 {
                     context << "  sd-card: a read failed when its driver was killed\n";
                 }
+                else if (intact)
+                {
+                    context << "  sd-card: a read outlived its driver, and was intact\n";
+                }
                 else
                 {
-                    context << "  FAIL: the read the sd-card driver was killed in succeeded\n";
+                    context << "  FAIL: a read around the sd-card driver's kill succeeded with the wrong data\n";
                     failures++;
                 }
 
-                //  Read into the long read's buffer, which the failed read left part written.
-
-                const auto next_read = sd_card.ReadFromBlock(long_read, 0, CHECK_BLOCKS);
-                const DriverStatus after = GetDriverStatus(DriverId::SD_CARD);
-
-                if (next_read.Failed() || (memcmp(long_read, reference, CHECK_BLOCKS * BLOCK_SIZE) != 0))
+                if (!next_read || (memcmp(long_read, reference, CHECK_BLOCKS * BLOCK_SIZE) != 0))
                 {
                     context << "  FAIL: the SD card read after the restart failed or differs\n";
                     failures++;
@@ -5499,9 +6820,6 @@ namespace cli::commands
                 }
             }
 
-            __os_dynamic_heap_resource.deallocate(reference, CHECK_BLOCKS * BLOCK_SIZE, 64);
-            __os_dynamic_heap_resource.deallocate(long_read, LONG_READ_BLOCKS * BLOCK_SIZE, 64);
-
             if (failures == 0)
             {
                 context << "  sd-card OK\n";
@@ -5510,25 +6828,113 @@ namespace cli::commands
             return failures;
         }
 
-        //  The address of the first mass-storage device among 'devices', or 0.
+        //  How many devices the call listed, or its failure.
 
-        uint32_t UsbStorageAddress(const UsbDeviceRecord *devices, int count)
+        int Listed(const UsbListCall &call)
         {
-            for (int i = 0; (i < count) && (i < static_cast<int>(USB_MAX_DEVICES)); i++)
+            if (call.Succeeded())
             {
-                if ((devices[i].device_class == 0x08) && (devices[i].device_subclass == 0x06) && (devices[i].device_protocol == 0x50))
-                {
-                    return devices[i].address;
-                }
+                return static_cast<int>(call.reply_.count);
             }
+
+            return (call.channel_result_ != CHANNEL_SUCCESS) ? call.channel_result_ : call.reply_.result;
+        }
+
+        //  The devices once the bus is back, or the last list seen.
+
+        UsbListCall AwaitUsbDevices(int expected)
+        {
+            UsbListCall devices = UsbList();
+
+            for (uint32_t poll = 1; (poll < MAX_POLLS) && (Listed(devices) != expected); poll++)
+            {
+                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                devices = UsbList();
+            }
+
+            return devices;
+        }
+
+        //  The usb driver swapped, its controller power-cycled between the two: the new one finds the same devices.
+
+        uint32_t CheckUsbSwap(CLISessionContext &context, int expected)
+        {
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::USB);
+            const bool swapped = SwapProgram(ProgramId::USB) && AwaitSwap(ProgramId::USB, before);
+            const int listed = Listed(AwaitUsbDevices(expected));
+            const ProgramStatus after = GetProgramStatus(ProgramId::USB);
+
+            if (!swapped || (listed != expected) || (after.process_id == before.process_id) || (after.kills != before.kills))
+            {
+                context << minstd::format(buffer, "  FAIL: the usb driver's swap: swapped {}, {} device(s) then {}, process {} then {}\n", swapped,
+                                          expected, listed, before.process_id, after.process_id);
+                return 1;
+            }
+
+            context << minstd::format(buffer, "  usb: {} device(s) listed before and after its driver was swapped\n", listed);
 
             return 0;
         }
 
-        //  The usb driver killed: its successor power-cycles the controller, enumerates the bus again and lists the
+        //  The usb driver swapped, then killed: its successor power-cycles the controller, enumerates the bus again and lists the
         //      devices its predecessor listed.  With a mass-storage device attached the kill comes 50 ms into
         //      back-to-back reads: the read it lands in fails (or the next, which finds no driver or no device yet),
         //      and once the bus is back a read returns what the device held before.
+
+        //  A caller without room for a service's reply gets none, and the service goes on.  Each answers a request of one byte with a
+        //      refusal longer than that.
+
+        uint32_t CheckShortReplies(CLISessionContext &context)
+        {
+            struct Service
+            {
+                ProgramId driver_;
+                ChannelId channel_;
+            };
+
+            constexpr Service SERVICES[] = {{ProgramId::SD_CARD, ChannelId::SD_CARD},
+                                            {ProgramId::FILESYSTEM, ChannelId::FILESYSTEM},
+                                            {ProgramId::NETWORK, ChannelId::NETWORK},
+                                            {ProgramId::USB, ChannelId::USB}};
+
+            minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
+            uint32_t failures = 0;
+
+            for (const Service &service : SERVICES)
+            {
+                const ProgramStatus before = GetProgramStatus(service.driver_);
+
+                if (before.state != ProgramState::RUNNING)
+                {
+                    continue;
+                }
+
+                task::Channel &channel = GetChannel(service.channel_);
+                const uint8_t request[1] = {0};
+                uint8_t reply[CHANNEL_MESSAGE_MAX];
+                size_t reply_length = 0;
+
+                const int refused = channel.Call(request, sizeof(request), reply, 1, reply_length, CALL_TIMEOUT);
+                const int next = channel.Call(request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT);
+
+                if ((refused != CHANNEL_TOO_LONG) || (next != CHANNEL_SUCCESS) || (reply_length <= 1) ||
+                    (GetProgramStatus(service.driver_).process_id != before.process_id))
+                {
+                    context << minstd::format(buffer, "  FAIL: {}: a call without room for its reply gave {}, and the next {}\n",
+                                              before.name, refused, next);
+                    failures++;
+                }
+            }
+
+            if (failures == 0)
+            {
+                context << "  short replies OK\n";
+            }
+
+            return failures;
+        }
 
         uint32_t CheckUsb(CLISessionContext &context)
         {
@@ -5544,16 +6950,15 @@ namespace cli::commands
                 return 0;
             }
 
-            const DriverStatus before = GetDriverStatus(DriverId::USB);
+            const ProgramState state = GetProgramStatus(ProgramId::USB).state;
 
-            if (before.state != DriverState::RUNNING)
+            if (state != ProgramState::RUNNING)
             {
-                context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(before.state));
+                context << minstd::format(buffer, "  FAIL: the usb driver is {}\n", ToString(state));
                 return 1;
             }
 
-            UsbDeviceRecord devices[USB_MAX_DEVICES];
-            const int listed = UsbList(devices, USB_MAX_DEVICES);
+            const int listed = Listed(UsbList());
 
             if (listed < 0)
             {
@@ -5561,27 +6966,49 @@ namespace cli::commands
                 return 1;
             }
 
-            const uint32_t storage = UsbStorageAddress(devices, listed);
+            //  Two operations in turn, so that a driver reading an old request, or the kernel an old reply, is caught.
+            //      QEMU has no caches to go stale: only a board can fail this.
+
+            for (uint32_t i = 0; i < 200; i++)
+            {
+                const UsbBlockCall absent = UsbCapacity(0);
+                const int again = Listed(UsbList());
+
+                if ((absent.channel_result_ != CHANNEL_SUCCESS) || (absent.reply_.result != USB_NO_DEVICE) || (again != listed))
+                {
+                    context << minstd::format(buffer, "  FAIL: usb call {}: capacity of no device gave {}, {}, and {} device(s) listed, not {}\n",
+                                              i, absent.channel_result_, absent.reply_.result, again, listed);
+                    return 1;
+                }
+            }
+
+            if (CheckUsbSwap(context, listed) != 0)
+            {
+                return 1;
+            }
+
+            const ProgramStatus before = GetProgramStatus(ProgramId::USB);
+            const minstd::optional<uint32_t> storage = FindUsbStorage(UsbList().reply_);
             auto reference = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             auto data = dynamic_new<minstd::array<uint8_t, READ_BYTES>>();
             uint32_t failures = 0;
             bool killed_read_failed = false;
 
-            if (storage == 0)
+            if (!storage)
             {
-                RestartDriver(DriverId::USB);
+                RestartProgram(ProgramId::USB);
             }
             else
             {
-                const UsbBlockCall first = UsbReadBlocks(storage, 0, READ_BLOCKS, reference->data(), READ_BYTES);
+                const UsbBlockCall first = UsbReadBlocks(*storage, 0, READ_BLOCKS, minstd::byte_region(*reference));
 
-                if ((first.channel_result_ != CHANNEL_SUCCESS) || (first.reply_.result != USB_SUCCESS) || (first.reply_.blocks != READ_BLOCKS))
+                if (!first.Succeeded() || (first.reply_.blocks != READ_BLOCKS))
                 {
                     context << "  FAIL: the USB read before the kill failed\n";
                     failures++;
                 }
 
-                static DelayedDriverRestart restart(DriverId::USB, minstd::chrono::milliseconds(50));
+                static DelayedDriverRestart restart(ProgramId::USB, minstd::chrono::milliseconds(50));
 
                 if (task::GetTaskManager().ForkKernelTask(&restart, "USB driver restart").Failed())
                 {
@@ -5591,26 +7018,15 @@ namespace cli::commands
 
                 for (uint32_t read = 0; (read < MAX_READS) && !killed_read_failed; read++)
                 {
-                    const UsbBlockCall call = UsbReadBlocks(storage, 0, READ_BLOCKS, data->data(), READ_BYTES);
-
-                    killed_read_failed = (call.channel_result_ != CHANNEL_SUCCESS) || (call.reply_.result != USB_SUCCESS);
+                    killed_read_failed = !UsbReadBlocks(*storage, 0, READ_BLOCKS, minstd::byte_region(*data)).Succeeded();
                 }
             }
 
-            const uint32_t restarted = AwaitRestart(DriverId::USB, before.process_id);
-            int relisted = -1;
+            const uint32_t restarted = AwaitRestart(ProgramId::USB, before.process_id);
+            const UsbListCall devices = (restarted != 0) ? AwaitUsbDevices(listed) : UsbListCall{};
+            const int relisted = Listed(devices);
 
-            for (uint32_t poll = 0; (poll < MAX_POLLS) && (restarted != 0) && (relisted != listed); poll++)
-            {
-                relisted = UsbList(devices, USB_MAX_DEVICES);
-
-                if (relisted != listed)
-                {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
-                }
-            }
-
-            if (storage != 0)
+            if (storage)
             {
                 //  Reported after the manager's lines about the exit, so they don't interleave.
 
@@ -5626,10 +7042,10 @@ namespace cli::commands
 
                 //  Read into the buffer the failed read may have left part written.
 
-                const uint32_t again = UsbStorageAddress(devices, relisted);
-                const UsbBlockCall next = (again != 0) ? UsbReadBlocks(again, 0, READ_BLOCKS, data->data(), READ_BYTES) : UsbBlockCall{CHANNEL_NOT_FOUND, {}};
+                const minstd::optional<uint32_t> again = FindUsbStorage(devices.reply_);
+                const UsbBlockCall next = again ? UsbReadBlocks(*again, 0, READ_BLOCKS, minstd::byte_region(*data)) : UsbBlockCall{};
 
-                if ((next.channel_result_ != CHANNEL_SUCCESS) || (next.reply_.result != USB_SUCCESS) || (next.reply_.blocks != READ_BLOCKS) ||
+                if (!next.Succeeded() || (next.reply_.blocks != READ_BLOCKS) ||
                     (memcmp(data->data(), reference->data(), READ_BYTES) != 0))
                 {
                     context << minstd::format(buffer, "  FAIL: the USB read after the restart failed or differs ({}, {})\n", next.channel_result_,
@@ -5642,7 +7058,7 @@ namespace cli::commands
                 }
             }
 
-            const DriverStatus after = GetDriverStatus(DriverId::USB);
+            const ProgramStatus after = GetProgramStatus(ProgramId::USB);
 
             if ((restarted == 0) || (relisted != listed) || (after.kills != before.kills + 1) || (after.starts != before.starts + 1))
             {
@@ -5666,12 +7082,15 @@ namespace cli::commands
     {
         minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-        context << "\ntest drivers: device access, channels, the driver manager, and the hw-rng, console, sd-card and usb drivers\n";
+        context << "\ntest drivers: device access, channels, the program manager, and the hw-rng, console, video, sd-card and usb drivers\n";
 
         const uint32_t failures = drivers_test::CheckDeviceCalls(context) + drivers_test::CheckChannels(context) +
-                                  drivers_test::CheckDriverManager(context) + drivers_test::CheckRandomNumberGenerator(context) +
-                                  drivers_test::CheckConsole(context) + drivers_test::CheckSDCard(context) +
-                                  drivers_test::CheckUsb(context);
+                                  drivers_test::CheckProgramManager(context) + drivers_test::CheckDriverSwap(context) + drivers_test::CheckRefusedFiles(context) +
+                                  drivers_test::CheckRollback(context) +
+                                  drivers_test::CheckRandomNumberGenerator(context) +
+                                  drivers_test::CheckConsoleSwap(context) + drivers_test::CheckConsole(context) + drivers_test::CheckVideo(context) +
+                                  drivers_test::CheckSDCard(context) +
+                                  drivers_test::CheckUsb(context) + drivers_test::CheckShortReplies(context);
 
         if (failures == 0)
         {

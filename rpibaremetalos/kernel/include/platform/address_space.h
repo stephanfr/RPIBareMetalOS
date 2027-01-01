@@ -48,6 +48,19 @@ public:
                   Stage2AccessPermission ap, bool executable, bool take_ownership = true,
                   MemoryAttribute attribute = MemoryAttribute::NORMAL);
 
+    //  Unmaps pages mapped without take_ownership, on every core before it returns.  The space's own task only: another
+    //      could find it being torn down.
+
+    void UnmapPages(uint64_t user_va, uint64_t size);
+
+    //  Of the page at user_va, whatever its memory type.
+
+    bool IsMapped(uint64_t user_va) const;
+
+    //  Allocates the tables a later MapPages() of the range needs, so that it can't fail for want of memory.
+
+    bool PrepareTables(uint64_t user_va, uint64_t size);
+
     //  Demand paging.  Maps ONE zeroed 4KB frame, RW+XN, at the page containing user_va when
     //      that page is UNMAPPED and lies in the live heap [heap_base, heap_break) or the stack
     //      [stack_bottom, stack_top).  Returns false for anything else -- the guard gap, heap

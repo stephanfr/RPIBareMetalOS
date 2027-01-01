@@ -209,30 +209,16 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    //  test net: the packet rings, through the test NIC driver (kernel/src/c/cli/test_net_command.cpp)
+    //  test netclient: hello.bin as a client of the network service, and in its place as the client of the test NIC's rings
+    //      (kernel/src/c/cli/test_netclient_command.cpp).  The command line has the tests of the service itself.
 
-    class CLITestNetCommand : public CLICommandExecutor
+    class CLITestNetClientCommand : public CLICommandExecutor
     {
     public:
-        static const CLITestNetCommand instance;
+        static const CLITestNetClientCommand instance;
 
-        CLITestNetCommand()
-            : CLICommandExecutor("net")
-        {
-        }
-
-        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
-    };
-
-    //  test wifi [PEER] [NAME]: the joined network, on hardware (kernel/src/c/cli/test_wifi_command.cpp)
-
-    class CLITestWiFiCommand : public CLICommandExecutor
-    {
-    public:
-        static const CLITestWiFiCommand instance;
-
-        CLITestWiFiCommand()
-            : CLICommandExecutor("wifi")
+        CLITestNetClientCommand()
+            : CLICommandExecutor("netclient")
         {
         }
 
@@ -254,7 +240,82 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<18>
+    //  test signature: SHA-512 and Ed25519, and how long they take here (kernel/src/c/cli/test_signature_command.cpp)
+
+    class CLITestSignatureCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestSignatureCommand instance;
+
+        CLITestSignatureCommand()
+            : CLICommandExecutor("signature")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    //  test mailbox: how long the VideoCore takes to answer a property message
+
+    class CLITestMailboxCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestMailboxCommand instance;
+
+        CLITestMailboxCommand()
+            : CLICommandExecutor("mailbox")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    //  test wxn: kernel code is read-only and kernel data never executes, on every core
+
+    class CLITestWXNCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestWXNCommand instance;
+
+        CLITestWXNCommand()
+            : CLICommandExecutor("wxn")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    //  test bootfile: how the kernel reads files (kernel/src/c/cli/test_bootfile_command.cpp)
+
+    class CLITestBootFileCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestBootFileCommand instance;
+
+        CLITestBootFileCommand()
+            : CLICommandExecutor("bootfile")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    //  test cli: the command line at EL0 (kernel/src/c/cli/test_cli_command.cpp)
+
+    class CLITestCLICommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestCLICommand instance;
+
+        CLITestCLICommand()
+            : CLICommandExecutor("cli")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
+    class CLITestCommand : public CLIParentCommand<22>
     {
     public:
         static const CLITestCommand instance;
@@ -275,9 +336,13 @@ namespace cli::commands
                                         CLITestHypervisorCommand::instance,
                                         CLITestStage2Command::instance,
                                         CLITestDriversCommand::instance,
-                                        CLITestNetCommand::instance,
-                                        CLITestWiFiCommand::instance,
-                                        CLITestFPSIMDCommand::instance})
+                                        CLITestNetClientCommand::instance,
+                                        CLITestFPSIMDCommand::instance,
+                                        CLITestSignatureCommand::instance,
+                                        CLITestMailboxCommand::instance,
+                                        CLITestWXNCommand::instance,
+                                        CLITestBootFileCommand::instance,
+                                        CLITestCLICommand::instance})
         {
         }
     };

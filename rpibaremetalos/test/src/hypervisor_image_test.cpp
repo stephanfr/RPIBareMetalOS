@@ -10,6 +10,10 @@
 #include "platform/hypervisor.h"
 
 #include <stdint.h>
+#include <string.h>
+
+#include "signed_image.h"
+#include "signed_image_fixture.h" //  a hypervisor image, version 5, signed by the build with the test key
 
 namespace
 {
@@ -196,22 +200,74 @@ namespace
 
     TEST(HypervisorUpdateMaskTests, OtherRealCoresAreAccepted)
     {
-        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0, 0));
-        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xE, 0));
-        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xD, 1));
-        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck((1ull << MAX_CORES) - 2, 0));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0, 0, 0));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xE, 0, 0));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xD, 1, 0));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck((1ull << MAX_CORES) - 2, 0, 0));
     }
 
     TEST(HypervisorUpdateMaskTests, TheCallerAndCoresPastMaxCoresAreRefused)
     {
         for (uint32_t core = 0; core < MAX_CORES; core++)
         {
-            CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << core, core));
+            CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << core, core, 0));
         }
 
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << MAX_CORES, 0));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << 63, 0));
-        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(0, MAX_CORES));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << MAX_CORES, 0, 0));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(1ull << 63, 0, 0));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(0, MAX_CORES, 0));
+    }
+
+    TEST(HypervisorUpdateMaskTests, NoRunningCoreMayBeLeftOut)
+    {
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xE, 0, 0xF));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0xE, 0, 0x3));
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorUpdateMaskCheck(0, 2, 0x4));
+
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(0x6, 0, 0xF));
+        CHECK_EQUAL(HVC_INVALID_PARAMETER, HypervisorUpdateMaskCheck(0, 2, 0x5));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorImageAuthenticationTests)
+    {
+        uint8_t image[sizeof(FIXTURE_IMAGE) + 8] = {};
+
+        void setup() override
+        {
+            memcpy(image, FIXTURE_IMAGE, sizeof(FIXTURE_IMAGE));
+        }
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorImageAuthenticationTests, AnImageSignedByATrustedKeyIsAccepted)
+    {
+        CHECK_EQUAL(HYPERVISOR_HDR_SIGNED, FIXTURE_HEADER_OFFSET);
+        CHECK_EQUAL(HVC_SUCCESS, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE)));
+    }
+
+    //  What is installed is what the image header says, so it must be exactly what was signed.
+
+    TEST(HypervisorImageAuthenticationTests, AnInstalledSizeOtherThanTheSignedOneIsRefused)
+    {
+        CHECK_EQUAL(HVC_SIGNATURE_REJECTED, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE) + 8));
+        CHECK_EQUAL(HVC_SIGNATURE_REJECTED, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE) - 8));
+    }
+
+    TEST(HypervisorImageAuthenticationTests, AnUnsignedOrChangedImageIsRefused)
+    {
+        image[sizeof(FIXTURE_IMAGE) - 1] ^= 1;
+        CHECK_EQUAL(HVC_SIGNATURE_REJECTED, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE)));
+
+        memset(image + HYPERVISOR_HDR_SIGNED, 0, SIGNED_IMAGE_HEADER_SIZE);
+        CHECK_EQUAL(HVC_SIGNATURE_REJECTED, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE)));
+    }
+
+    TEST(HypervisorImageAuthenticationTests, AVersionBelowTheMinimumIsReportedAsTooOld)
+    {
+        memset(image + HYPERVISOR_HDR_SIGNED + SIGNED_IMAGE_HDR_IMAGE_VERSION, 0, 4);
+        CHECK_EQUAL(HVC_VERSION_TOO_OLD, HypervisorImageAuthenticate(image, sizeof(FIXTURE_IMAGE)));
     }
 
 #pragma GCC diagnostic push

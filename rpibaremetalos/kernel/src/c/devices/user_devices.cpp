@@ -4,13 +4,18 @@
 
 #include "devices/user_devices.h"
 
+#include <string.h>
+
 #include <atomic>
 
+#include "asm_utility.h"
 #include "devices/log.h"
 #include "devices/user_device_registry.h"
+#include "devices/video/screen.h"
 #include "platform/address_space_layout.h"
 #include "platform/exception_manager.h"
 #include "platform/hypervisor.h"
+#include "platform/memory_model.h"
 #include "platform/platform_info.h"
 #include "task/channels.h"
 #include "task/io_doorbell.h"
@@ -46,6 +51,18 @@ namespace
             return descriptor_;
         }
 
+        //  The DMA memory's physical address, or 0.
+
+        uint64_t DmaMemory() const
+        {
+            return dma_memory_;
+        }
+
+        void SetDmaMemory(uint64_t physical)
+        {
+            dma_memory_ = physical;
+        }
+
         bool HasInterrupt() const
         {
             return descriptor_.interrupt != Interrupts::NO_SUCH_INTERRUPT;
@@ -70,9 +87,19 @@ namespace
             return owner_.compare_exchange_strong(expected, process_id, minstd::memory_order_acq_rel) || (expected == process_id);
         }
 
-        void Release(uint32_t process_id)
+        bool Reassign(uint32_t from, uint32_t to)
+        {
+            return owner_.compare_exchange_strong(from, to, minstd::memory_order_acq_rel);
+        }
+
+        void ClearRoute()
         {
             route_.store(NO_ROUTE, minstd::memory_order_release);
+        }
+
+        void Release(uint32_t process_id)
+        {
+            ClearRoute();
 
             uint32_t expected = process_id;
 
@@ -133,6 +160,7 @@ namespace
     private:
         UserDeviceDescriptor descriptor_{};
         bool present_ = false;
+        uint64_t dma_memory_ = 0;
 
         minstd::atomic<uint32_t> owner_{NO_OWNER};
         minstd::atomic<uint32_t> route_{NO_ROUTE};
@@ -171,7 +199,64 @@ namespace
 
     uint64_t DeviceWindow(UserDeviceId id)
     {
-        return USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
+        return (id == UserDeviceId::FRAMEBUFFER) ? USER_FRAMEBUFFER_BASE : USER_DEVICE_BASE + (static_cast<uint64_t>(id) * USER_DEVICE_SLOT);
+    }
+
+    //  Its registers, and its DMA memory if it has some, which is Normal non-cacheable: EL0 has no privilege to do the cache
+    //      maintenance that the device's writes would otherwise need.
+
+    bool MapDevice(AddressSpace &space, const UserDevice &device)
+    {
+        const UserDeviceDescriptor &descriptor = device.Descriptor();
+        const uint64_t registers = DeviceWindow(descriptor.id);
+        const MemoryAttribute attribute = (descriptor.id == UserDeviceId::FRAMEBUFFER) ? MemoryAttribute::NORMAL_NO_CACHING
+                                                                                       : MemoryAttribute::DEVICE_NO_GATHER_NO_REORDER_EARLY_WRITE_ACK;
+
+        if (!space.MapPages(registers, descriptor.registers_physical, descriptor.registers_size,
+                            Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, attribute))
+        {
+            return false;
+        }
+
+        if ((descriptor.dma_size != 0) &&
+            !space.MapPages(registers + DEVICE_DMA_OFFSET, device.DmaMemory(), descriptor.dma_size,
+                            Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false, MemoryAttribute::NORMAL_NO_CACHING))
+        {
+            space.UnmapPages(registers, descriptor.registers_size);
+            return false;
+        }
+
+        return true;
+    }
+
+    void UnmapDevice(AddressSpace &space, const UserDeviceDescriptor &descriptor)
+    {
+        const uint64_t registers = DeviceWindow(descriptor.id);
+
+        space.UnmapPages(registers, descriptor.registers_size);
+
+        if (descriptor.dma_size != 0)
+        {
+            space.UnmapPages(registers + DEVICE_DMA_OFFSET, descriptor.dma_size);
+        }
+    }
+
+    //  Zeroed, and gone from the caches: a dirty line written back later would overwrite what the device had put there.  The
+    //      kernel doesn't touch the memory again.  0 if there is none left.
+
+    uint64_t AllocateDmaMemory(uint64_t size)
+    {
+        MemoryPagePointer memory = MemoryModel::AllocateUserFrame(size);
+
+        if (memory == 0)
+        {
+            return 0;
+        }
+
+        memset(static_cast<uint8_t *>(memory), 0, size);
+        CleanAndInvalidateToPointOfCoherency(PhysicalToKernelVirtualAddress(memory.Physical()), size);
+
+        return memory.Physical();
     }
 }
 
@@ -195,6 +280,19 @@ void InitializeUserDevices()
             descriptor.registers_physical = KernelVirtualAddressToPhysical(reinterpret_cast<uint64_t>(GetPlatformInfo().GetEMMCBase()));
         }
 
+        if (descriptor.id == UserDeviceId::FRAMEBUFFER)
+        {
+            const VideoFrameBuffer &framebuffer = GetVideoFrameBuffer();
+
+            if (!framebuffer.IsAllocated())
+            {
+                continue;
+            }
+
+            descriptor.registers_physical = framebuffer.PhysicalBase();
+            descriptor.registers_size = framebuffer.ScreenPagesInBytes();
+        }
+
         //  Two owners must never share registers.  Under QEMU's raspi4b the SD card takes the controller that is the
         //      WiFi chip's on hardware, so the WiFi device is absent there.
 
@@ -204,6 +302,17 @@ void InitializeUserDevices()
         }
 
         UserDevice &device = user_devices[id];
+
+        if (descriptor.dma_size != 0)
+        {
+            device.SetDmaMemory(AllocateDmaMemory(descriptor.dma_size));
+
+            if (device.DmaMemory() == 0)
+            {
+                LogError("User device '%s': no memory for its DMA\n", descriptor.name);
+                continue;
+            }
+        }
 
         device.SetDescriptor(descriptor);
 
@@ -239,7 +348,11 @@ int OpenUserDevice(task::TaskImpl &task, const char *name, uint32_t &handle, uin
 
     UserDevice &device = user_devices[static_cast<uint32_t>(descriptor.id)];
     const uint32_t process_id = task.ProcessId();
-    const bool reopened = device.OwnedBy(process_id);
+    AddressSpace *space = task.UserAddressSpace();
+
+    //  Owned but not mapped: given to it in a driver swap.
+
+    const bool reopened = device.OwnedBy(process_id) && (space != nullptr) && space->IsMapped(DeviceWindow(descriptor.id));
 
     if (!device.Claim(process_id))
     {
@@ -254,12 +367,7 @@ int OpenUserDevice(task::TaskImpl &task, const char *name, uint32_t &handle, uin
         return DEVICE_SUCCESS;
     }
 
-    AddressSpace *space = task.UserAddressSpace();
-
-    if ((space == nullptr) ||
-        !space->MapPages(registers, descriptor.registers_physical, descriptor.registers_size,
-                         Stage2AccessPermission::EL1_READ_WRITE_EL0_READ_WRITE, false, false,
-                         MemoryAttribute::DEVICE_NO_GATHER_NO_REORDER_EARLY_WRITE_ACK))
+    if ((space == nullptr) || !MapDevice(*space, device))
     {
         device.Release(process_id);
         return DEVICE_NO_MEMORY;
@@ -389,6 +497,64 @@ int TransferUserDevice(task::TaskImpl &task, uint32_t handle, uint64_t offset, u
     return DEVICE_SUCCESS;
 }
 
+bool PrepareUserDevices(task::TaskImpl &task)
+{
+    AddressSpace *space = task.UserAddressSpace();
+
+    for (const UserDevice &device : user_devices)
+    {
+        if (!device.Present() || ((task.GrantedDevices() & CapabilityFor(device.Descriptor().id)) == 0))
+        {
+            continue;
+        }
+
+        const UserDeviceDescriptor &descriptor = device.Descriptor();
+        const uint64_t registers = DeviceWindow(descriptor.id);
+
+        if ((space == nullptr) || !space->PrepareTables(registers, descriptor.registers_size) ||
+            ((descriptor.dma_size != 0) && !space->PrepareTables(registers + DEVICE_DMA_OFFSET, descriptor.dma_size)))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void SurrenderUserDevices(task::TaskImpl &task)
+{
+    for (UserDevice &device : user_devices)
+    {
+        if (!device.Present() || (task.ProcessId() == NO_OWNER) || !device.OwnedBy(task.ProcessId()))
+        {
+            continue;
+        }
+
+        if (device.HasInterrupt())
+        {
+            device.MaskInterrupt();
+        }
+
+        device.ClearRoute();
+        UnmapDevice(*task.UserAddressSpace(), device.Descriptor());
+    }
+}
+
+bool ReassignUserDevices(DeviceCapabilities devices, uint32_t from, uint32_t to)
+{
+    bool reassigned = true;
+
+    for (UserDevice &device : user_devices)
+    {
+        if (device.Present() && ((devices & CapabilityFor(device.Descriptor().id)) != 0) && !device.Reassign(from, to))
+        {
+            reassigned = false;
+        }
+    }
+
+    return reassigned;
+}
+
 void ReleaseUserDevices(uint32_t process_id)
 {
     for (UserDevice &device : user_devices)
@@ -405,6 +571,11 @@ void ReleaseUserDevices(uint32_t process_id)
 
         device.Release(process_id);
     }
+}
+
+uint64_t UserDeviceDmaPhysical(UserDeviceId id)
+{
+    return (id < UserDeviceId::COUNT) ? user_devices[static_cast<uint32_t>(id)].DmaMemory() : 0;
 }
 
 uint32_t UserDeviceOwner(UserDeviceId id)

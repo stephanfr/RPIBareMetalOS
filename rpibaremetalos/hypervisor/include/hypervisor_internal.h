@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "hypervisor_abort.h"
 #include "hypervisor_config.h"
 #include "hypervisor_hvc.h"
 #include "hypervisor_state.h"
@@ -60,8 +61,9 @@ static inline void HypCleanInvalidateToPoC(uint64_t start, uint64_t size)
 
 //  HCR_EL2: AArch64 EL1, and set/way invalidation override (hardwired on the Pi 3).  With stage-2 on, also VM, and FB
 //      and BSU (inner shareable) so the kernel's local TLB and barrier operations still reach every core.
+//      TSC traps the kernel's SMCs, so that only the calls in HypervisorSmcAllowed() reach EL3.
 
-#define HCR_EL2_BASE ((1ull << 31) | (1ull << 1))
+#define HCR_EL2_BASE ((1ull << 31) | (1ull << 19) | (1ull << 1))
 #define HCR_EL2_STAGE2 ((1ull << 0) | (1ull << 9) | (1ull << 10))
 
 uint64_t HypervisorInstallCore(uint64_t board, uint64_t core, uint64_t mode);
@@ -100,6 +102,17 @@ uint64_t HypervisorMemoryDonate(HypervisorFrame *frame, uint32_t core);
 uint64_t HypervisorStage2Enable(HypervisorFrame *frame, uint32_t core);
 uint64_t HypervisorStage2Audit(HypervisorFrame *frame, uint32_t core);
 uint64_t HypervisorLockdown(HypervisorFrame *frame, uint32_t core);
+
+//  Makes EL1 take 'injected' for the instruction ELR_EL2 points at, when this entry returns.
+
+static inline void HypervisorDeliver(const HypervisorInjectedException *injected)
+{
+    WRITE_SYSREG(ESR_EL1, injected->esr_el1);
+    WRITE_SYSREG(ELR_EL1, READ_SYSREG(ELR_EL2));
+    WRITE_SYSREG(SPSR_EL1, READ_SYSREG(SPSR_EL2));
+    WRITE_SYSREG(ELR_EL2, injected->vector);
+    WRITE_SYSREG(SPSR_EL2, injected->spsr_el2);
+}
 
 //  A stage-2 instruction or data abort from VM 1 ('esr' is ESR_EL2): emulated when it is on a mediated page,
 //      injected into EL1 as an external abort otherwise.
@@ -140,6 +153,10 @@ uint64_t HypervisorDeviceTransfer(HypervisorFrame *frame);
 //  USB_WINDOW (hypervisor_config.h): the physical RAM the USB controller may DMA to.
 
 uint64_t HypervisorUsbWindow(HypervisorFrame *frame);
+
+//  hypervisor_power.c.  WIFI_POWER (hypervisor_config.h).
+
+uint64_t HypervisorWiFiPower(HypervisorFrame *frame);
 
 //  Live install: HCR_EL2, and VTCR_EL2 and VTTBR_EL2 when this core had stage-2 on, from the state.
 

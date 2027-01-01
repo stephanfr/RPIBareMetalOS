@@ -13,6 +13,7 @@ namespace
 {
     constexpr uint32_t GET_BOARD_REVISION = 0x00010002;
     constexpr uint32_t GET_CLOCK_RATE = 0x00030002;
+    constexpr uint32_t SET_CLOCK_RATE = 0x00038002;
     constexpr uint32_t SET_POWER_STATE = 0x00028001;
     constexpr uint32_t SET_GPIO_STATE = 0x00038041;
     constexpr uint32_t ALLOCATE_MEMORY = 0x0003000C;
@@ -77,7 +78,7 @@ namespace
 
     TEST(HypervisorMailboxCheckTests, TagsThatReachMemoryOrRunCodeAreRefused)
     {
-        const uint32_t refused[] = {ALLOCATE_MEMORY, LOCK_MEMORY, EXECUTE_CODE, 0x00030011, 0x00048010, 0xDEADBEEF};
+        const uint32_t refused[] = {SET_CLOCK_RATE, ALLOCATE_MEMORY, LOCK_MEMORY, EXECUTE_CODE, 0x00030011, 0x00048010, 0xDEADBEEF};
 
         for (uint32_t tag : refused)
         {

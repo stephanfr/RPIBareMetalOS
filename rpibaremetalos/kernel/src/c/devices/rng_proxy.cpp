@@ -7,7 +7,7 @@
 #include "devices/rng_entity.h"
 #include "heaps.h"
 #include "os_entity.h"
-#include "services/driver_manager.h"
+#include "services/program_manager.h"
 #include "task/channels.h"
 #include "task/task_impl.h"
 #include "uapi/hw_rng.h"
@@ -44,7 +44,7 @@ namespace
 
                 if (result == CHANNEL_TIMED_OUT)
                 {
-                    RestartDriver(DriverId::HW_RNG);
+                    RestartProgram(ProgramId::HW_RNG);
                 }
 
                 if ((result != CHANNEL_SUCCESS) || (reply_length != wanted * sizeof(uint32_t)))

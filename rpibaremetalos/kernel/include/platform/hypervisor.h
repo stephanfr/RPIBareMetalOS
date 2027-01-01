@@ -7,7 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <bytes>
+
 #include "hypervisor_config.h"
+#include "uapi/management.h"
 
 //  Calls into the EL2 hypervisor (hvc #0, SMCCC register convention).  start.S refuses to boot without a compatible
 //      hypervisor, so no call needs a "present?" check.
@@ -15,16 +18,14 @@
 typedef enum class HypervisorUpdateResult : uint32_t
 {
     SUCCESS = 0,
-    BUSY, //  another live update is running
-    NOT_SUPPORTED, //  the running hypervisor has another ABI major
-    FILE_NOT_FOUND,
-    FILE_UNREADABLE,
-    IMAGE_REJECTED, //  by the kernel's header check or by EL2; the old hypervisor still runs
-    UNSIGNED_REFUSED, //  stage-2 is on and the running hypervisor was built to take signed images only
-    OUT_OF_MEMORY,
-    FORK_FAILED,    //  a joining task couldn't be started; the update was aborted
-    ABORTED,        //  a core didn't join in time; the old hypervisor still runs
-    INTERNAL_ERROR, //  an unexpected HVC result, or the cores disagreed on the outcome
+    BUSY = HYPERVISOR_UPDATE_BUSY,
+    NOT_SUPPORTED = HYPERVISOR_UPDATE_NOT_SUPPORTED, //  the running hypervisor has another ABI major
+    IMAGE_REJECTED = HYPERVISOR_UPDATE_IMAGE_REJECTED, //  by the kernel's header check or by EL2; the old hypervisor still runs
+    SIGNATURE_REJECTED = HYPERVISOR_UPDATE_SIGNATURE_REJECTED,
+    VERSION_TOO_OLD = HYPERVISOR_UPDATE_VERSION_TOO_OLD, //  signed, but below the running hypervisor's minimum version
+    FORK_FAILED = HYPERVISOR_UPDATE_FORK_FAILED,    //  a joining task couldn't be started; the update was aborted
+    ABORTED = HYPERVISOR_UPDATE_ABORTED,        //  a core didn't join in time; the old hypervisor still runs
+    INTERNAL_ERROR = HYPERVISOR_UPDATE_INTERNAL_ERROR, //  an unexpected HVC result, or the cores disagreed on the outcome
 } HypervisorUpdateResult;
 
 class Hypervisor
@@ -58,7 +59,8 @@ public:
     //  Stage-2 protection.  Core 0 calls StartStage2 once, before the task manager starts: it donates the MMU
     //      manager's pool to EL2 and turns stage-2 on for this core.  Every other core calls EnableStage2OnThisCore
     //      before it runs any task.  Both return an HVC result code.  The framebuffer, physical, is the one part of
-    //      the VideoCore's memory that stays mapped; it must be allocated before StartStage2.
+    //      the VideoCore's memory that stays mapped; it must be allocated before StartStage2.  From then on nothing can
+    //      write the kernel's code and read-only data, whatever its own page tables say.
 
     static int64_t StartStage2(uint64_t framebuffer_physical, uint64_t framebuffer_size);
     static int64_t EnableStage2OnThisCore();
@@ -95,7 +97,11 @@ public:
 
     static int64_t UsbWindow(uint64_t physical_base, uint64_t size);
 
-    //  Stage-2 maps only the device pages the kernel uses.  For bringing up a board, Stage2Audit, before
+    //  WIFI_POWER: the WiFi chip's power pin on the Pi 5; HVC_NOT_SUPPORTED on the others.
+
+    static int64_t WiFiPower(bool on);
+
+    //  Stage-2 maps only the device pages the kernel still uses once it is on: pins and clocks are set before.  For bringing up a board, Stage2Audit, before
     //      StartStage2, makes a blocked page pass through with a "HYP S2 AUDIT" line instead of faulting.  Lockdown,
     //      once, after the interrupt controllers are up, makes what routes the Pi 5's RP1 DMA and MSIs read-only:
     //      the root complex, MIP0 and the MSI-X table at [table_physical, + table_size).
@@ -130,11 +136,11 @@ public:
         const bool acquired_;
     };
 
-    //  Replaces the running hypervisor, on every core, with the image at 'path' on the boot partition; the kernel
+    //  Replaces the running hypervisor, on every core, with 'image', which is in the kernel's linear map; the kernel
     //      keeps running.  Holds every other core at EL2 for up to HVC_UPDATE_JOIN_TIMEOUT_MS, so console input
-    //      typed meanwhile can be lost.  Blocks; not for interrupt handlers.
+    //      typed meanwhile can be lost.  Blocks; for a kernel task only, as those never change core.
 
-    static HypervisorUpdateResult LiveUpdate(const char *path);
+    static HypervisorUpdateResult LiveUpdate(minstd::byte_view image);
 
     //  The second half of LiveUpdate, after a successful UpdatePrepare: forks a joiner onto every other core, waits
     //      for them to start, commits, and joins them.  Masks IRQs on this core for up to a second and a half.  Cores in 'withheld_cores' get no joiner but stay in the

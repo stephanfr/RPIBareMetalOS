@@ -10,6 +10,7 @@
 #include "platform/address_space_layout.h"
 #include "platform/firmware_device_tree.h"
 #include "platform/gpu_mailbox_messages.h"
+#include "platform/hypervisor.h"
 #include "platform/platform_info.h"
 #include "task/tasks.h"
 #include "uapi/sd_card.h"
@@ -273,10 +274,15 @@ void CycleWiFiPower()
 
     if (GetPlatformInfo().GetBoardType() == RPIBoardType::RPI5)
     {
-        Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) & ~(1U << BCM2712_WL_ON_PIN);
+        const int64_t off = Hypervisor::WiFiPower(false);
         task::Task::GetTask().SleepFor(milliseconds(WL_OFF_MS));
-        Register(BCM2712_GPIO_DATA) = Register(BCM2712_GPIO_DATA) | (1U << BCM2712_WL_ON_PIN);
+        const int64_t on = Hypervisor::WiFiPower(true);
         task::Task::GetTask().SleepFor(milliseconds(WL_ON_SETTLE_MS));
+
+        if ((off != HVC_SUCCESS) || (on != HVC_SUCCESS))
+        {
+            LogError("WiFi: WL_ON could not be switched: %d, %d\n", static_cast<int>(off), static_cast<int>(on));
+        }
 
         return;
     }

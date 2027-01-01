@@ -16,3 +16,6 @@
 [submodule "deps/minimaltcpip"]
 	path = deps/minimaltcpip
 	url = https://github.com/stephanfr/minimaltcpip.git
+[submodule "deps/minimalcrypto"]
+	path = deps/minimalcrypto
+	url = https://github.com/stephanfr/minimalcrypto.git

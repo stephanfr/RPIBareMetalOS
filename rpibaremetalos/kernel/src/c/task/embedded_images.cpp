@@ -6,20 +6,12 @@
 
 #include <string.h>
 
-extern "C" const uint8_t __embedded_hello_start[];
-extern "C" const uint8_t __embedded_hello_end[];
-extern "C" const uint8_t __embedded_hw_rng_driver_start[];
-extern "C" const uint8_t __embedded_hw_rng_driver_end[];
-extern "C" const uint8_t __embedded_console_driver_start[];
-extern "C" const uint8_t __embedded_console_driver_end[];
-extern "C" const uint8_t __embedded_sd_card_driver_start[];
-extern "C" const uint8_t __embedded_sd_card_driver_end[];
-extern "C" const uint8_t __embedded_test_nic_driver_start[];
-extern "C" const uint8_t __embedded_test_nic_driver_end[];
-extern "C" const uint8_t __embedded_wifi_driver_start[];
-extern "C" const uint8_t __embedded_wifi_driver_end[];
-extern "C" const uint8_t __embedded_usb_driver_start[];
-extern "C" const uint8_t __embedded_usb_driver_end[];
+extern "C" const uint8_t __embedded_update_test_valid_start[];
+extern "C" const uint8_t __embedded_update_test_valid_end[];
+extern "C" const uint8_t __embedded_update_test_old_start[];
+extern "C" const uint8_t __embedded_update_test_old_end[];
+extern "C" const uint8_t __embedded_update_test_kernel_start[];
+extern "C" const uint8_t __embedded_update_test_kernel_end[];
 
 namespace
 {
@@ -36,13 +28,9 @@ namespace
     };
 
     const ImageBounds IMAGES[] = {
-        {"hello.bin", __embedded_hello_start, __embedded_hello_end},
-        {"hw_rng_driver.bin", __embedded_hw_rng_driver_start, __embedded_hw_rng_driver_end},
-        {"console_driver.bin", __embedded_console_driver_start, __embedded_console_driver_end},
-        {"sd_card_driver.bin", __embedded_sd_card_driver_start, __embedded_sd_card_driver_end},
-        {"test_nic_driver.bin", __embedded_test_nic_driver_start, __embedded_test_nic_driver_end},
-        {"wifi_driver.bin", __embedded_wifi_driver_start, __embedded_wifi_driver_end},
-        {"usb_driver.bin", __embedded_usb_driver_start, __embedded_usb_driver_end},
+        {"update_test_valid.bin", __embedded_update_test_valid_start, __embedded_update_test_valid_end},
+        {"update_test_old.bin", __embedded_update_test_old_start, __embedded_update_test_old_end},
+        {"update_test_kernel.bin", __embedded_update_test_kernel_start, __embedded_update_test_kernel_end},
     };
 } // namespace
 

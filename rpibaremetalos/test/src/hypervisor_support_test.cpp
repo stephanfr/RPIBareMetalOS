@@ -118,6 +118,70 @@ namespace
         CHECK_EQUAL(0u, HypRP1ClockRateHz(ENABLE | Auxsrc(31), 1));
     }
 
+    TEST(HypervisorRP1ClockTests, TheCrystalSettingRunsAt50MHz)
+    {
+        CHECK_EQUAL(50000000u, HypRP1ClockRateHz(HYP_RP1_CLOCK_XOSC_CTRL, 1));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorRP1WindowTests)
+    {
+        //  Read from a Pi 5 with the 2026-12-02 firmware.
+
+        static constexpr HypPcieWindow FIRMWARE = {0x80000000, 0, 0x3FF00000, 0x1C, 0x1C};
+        static constexpr HypPcieWindow OFF = {0, 0, 0x00000010, 0, 0};
+        static constexpr HypPcieWindow RESET = {0, 0, 0, 0, 0};
+
+        static constexpr HypPcieWindow AT_1F = {0, 0, 0xFFF00000, 0x1F, 0x1F};
+
+        HypPcieWindow added = {};
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorRP1WindowTests, AddsAWindowWhereTheFirmwareMovedRP1)
+    {
+        const HypPcieWindow windows[HYP_PCIE_WINDOWS] = {FIRMWARE, OFF, OFF, OFF};
+
+        CHECK_EQUAL(1u, HypRP1WindowToAdd(windows, &added));
+        CHECK_EQUAL(0x80000000u, added.pci_low);
+        CHECK_EQUAL(0u, added.pci_high);
+        CHECK_EQUAL(0x3FF00000u, added.base_limit);
+        CHECK_EQUAL(0x1Fu, added.base_high);
+        CHECK_EQUAL(0x1Fu, added.limit_high);
+    }
+
+    TEST(HypervisorRP1WindowTests, UsesTheFirstWindowThatIsOff)
+    {
+        const HypPcieWindow windows[HYP_PCIE_WINDOWS] = {{0, 0, 0x00000000, 0x18, 0x18}, FIRMWARE, RESET, OFF};
+
+        CHECK_EQUAL(2u, HypRP1WindowToAdd(windows, &added));
+    }
+
+    TEST(HypervisorRP1WindowTests, KeepsRP1sPciAddressWhenTheFirmwareWindowStartsLower)
+    {
+        const HypPcieWindow windows[HYP_PCIE_WINDOWS] = {{0xFFF00000, 3, 0xFFF0FFF0, 0x1B, 0x1D}, OFF, OFF, OFF};
+
+        CHECK_EQUAL(1u, HypRP1WindowToAdd(windows, &added));
+        CHECK_EQUAL(0u, added.pci_low);
+        CHECK_EQUAL(4u, added.pci_high);
+        CHECK_EQUAL(0xFFF00000u, added.base_limit); //  no more than 4 GB
+        CHECK_EQUAL(0x1Fu, added.limit_high);
+    }
+
+    TEST(HypervisorRP1WindowTests, LeavesTheWindowsAloneWhenItNeedNotOrCannotAdd)
+    {
+        const HypPcieWindow already[HYP_PCIE_WINDOWS] = {AT_1F, OFF, OFF, OFF};
+        const HypPcieWindow both[HYP_PCIE_WINDOWS] = {FIRMWARE, AT_1F, OFF, OFF};
+        const HypPcieWindow none_off[HYP_PCIE_WINDOWS] = {FIRMWARE, FIRMWARE, FIRMWARE, FIRMWARE};
+        const HypPcieWindow no_rp1[HYP_PCIE_WINDOWS] = {OFF, OFF, RESET, OFF};
+
+        CHECK_EQUAL(HYP_PCIE_WINDOWS, HypRP1WindowToAdd(already, &added));
+        CHECK_EQUAL(HYP_PCIE_WINDOWS, HypRP1WindowToAdd(both, &added));
+        CHECK_EQUAL(HYP_PCIE_WINDOWS, HypRP1WindowToAdd(none_off, &added));
+        CHECK_EQUAL(HYP_PCIE_WINDOWS, HypRP1WindowToAdd(no_rp1, &added));
+    }
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
     TEST_GROUP(HypervisorMailboxClockRateTests)
@@ -292,5 +356,101 @@ namespace
         STRCMP_EQUAL("Raspberry Pi 5", HypBoardName(RPI_BOARD_ENUM_RPI5));
         STRCMP_EQUAL("unknown board", HypBoardName(RPI_BOARD_ENUM_UNKNOWN));
         STRCMP_EQUAL("unknown board", HypBoardName(0xFF));
+    }
+
+    TEST(HypervisorFormatTests, MonitorDebugConfigTrapsTheDebugRegistersAndLeavesEveryCounterToEL1)
+    {
+        CHECK_EQUAL(0xE06ull, HypMonitorDebugConfig(0x41033000ull)); //  A53 and A72: 6 counters
+        CHECK_EQUAL(0xE06ull, HypMonitorDebugConfig(0xFFFFFFFFFFFF37FFull));
+        CHECK_EQUAL(0xE1Full, HypMonitorDebugConfig(UINT64_MAX));
+        CHECK_EQUAL(0xE00ull, HypMonitorDebugConfig(0));
+    }
+
+    //  A UART that frees up at 'ready_at'; each look at its flag or the counter takes a tick.
+
+    struct FakeUart
+    {
+        uint64_t now;
+        uint64_t ready_at;
+        uint32_t looks;
+    };
+
+    uint32_t FakeBusy(void *context)
+    {
+        FakeUart &uart = *static_cast<FakeUart *>(context);
+        uart.looks++;
+        return static_cast<int64_t>(++uart.now - uart.ready_at) < 0;
+    }
+
+    uint64_t FakeTicks(void *context)
+    {
+        return ++static_cast<FakeUart *>(context)->now;
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(HypervisorTimedWaitTests)
+    {
+        FakeUart uart{0, 0, 0};
+        HypTimedWait wait{FakeBusy, FakeTicks, &uart};
+        uint32_t stalled = 0;
+    };
+#pragma GCC diagnostic pop
+
+    TEST(HypervisorTimedWaitTests, WaitsForADeviceThatIsReadyWithinTheLimit)
+    {
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+        CHECK_EQUAL(1u, uart.looks);
+
+        uart.ready_at = uart.now + 50;
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+    }
+
+    TEST(HypervisorTimedWaitTests, GivesUpAtTheLimit)
+    {
+        uart.ready_at = INT64_MAX;
+
+        CHECK_EQUAL(0u, HypWaitWhileBusy(&wait, 100));
+        CHECK_TRUE(uart.now <= 104);
+    }
+
+    TEST(HypervisorTimedWaitTests, TheLimitHoldsAcrossACounterWrap)
+    {
+        uart.now = UINT64_MAX - 10;
+        uart.ready_at = 40;
+        CHECK_EQUAL(1u, HypWaitWhileBusy(&wait, 100));
+
+        uart.now = UINT64_MAX - 10;
+        uart.ready_at = 1000;
+        CHECK_EQUAL(0u, HypWaitWhileBusy(&wait, 100));
+        CHECK_TRUE(uart.now < 100);
+    }
+
+    TEST(HypervisorTimedWaitTests, AStuckDeviceCostsOneLimitForAWholeMessage)
+    {
+        uart.ready_at = INT64_MAX;
+
+        for (uint32_t i = 0; i < 48; i++)
+        {
+            CHECK_EQUAL(0u, HypWaitToSend(&wait, 1000, &stalled));
+        }
+
+        CHECK_EQUAL(1u, stalled);
+        CHECK_TRUE(uart.now < 1300);
+    }
+
+    TEST(HypervisorTimedWaitTests, SendingResumesOnceTheDeviceIsReady)
+    {
+        uart.ready_at = 5000;
+        CHECK_EQUAL(0u, HypWaitToSend(&wait, 1000, &stalled));
+
+        uart.now = 5000;
+        CHECK_EQUAL(1u, HypWaitToSend(&wait, 1000, &stalled));
+        CHECK_EQUAL(0u, stalled);
+
+        //  and it waits in full again
+
+        uart.ready_at = uart.now + 500;
+        CHECK_EQUAL(1u, HypWaitToSend(&wait, 1000, &stalled));
     }
 }
