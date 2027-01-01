@@ -1,0 +1,3 @@
+program wifi driver version 6
+device  wifi-sdio
+serve   wifi

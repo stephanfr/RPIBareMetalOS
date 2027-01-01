@@ -176,11 +176,11 @@ A driver has a device, or stands in for one in tests.  A service has none: the f
 section says of drivers goes for services too, unless it is about devices.
 
 A driver is a user program in `rpibaremetalos/userland/drivers/<name>/`, its `main()` in `<name>_driver.c` or `.cpp`,
-that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.c`, into one file,
+that sees only `include/uapi`.  The build signs it, with the record in `userland/drivers/records/<name>.record`, into one file,
 `<name>.drv` (`include/uapi/program_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
-A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.c`.  Its file is
+A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.record`.  Its file is
 `<name>.svc`, in `/services` (`CARD_SERVICES`), and its commands are `list services` and `service swap NAME`.
 The drivers of the console, the screen and the SD card, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
 `include/boot_bundle_config.h`), which the firmware loads: a changed one needs that file copied, and the system halts if one is missing or refused,
@@ -201,7 +201,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **The kernel runs drivers and services alike:** both are a `SystemProgram` (`services/system_program.h`), which the program manager
   starts, restarts and swaps.  What differs is in `DeviceDriver` and `Service`: the manager
   uses the kind only to check a file and to name it.
-- **The kind is signed,** as `kind_` in the record, and the kernel refuses a driver's file for a service and the reverse.  Only a service
+- **The kind is signed** with the record, and the kernel refuses a driver's file for a service and the reverse.  Only a service
   may have a heap or rights to the system, and only a driver a device.
 - **A service may link the libraries under `deps/`.**  Only a service is compiled with kernel headers, for the interfaces a library shares with the kernel, and
   its makefile rule, a call of `SERVICE`, names each kernel source it takes: plain code, with no privileged instruction.  Its heap is
@@ -211,8 +211,9 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
   - its channel in `channel_registry.h`;
-  - its record, naming its kind, the devices it opens and the channels it serves and calls, and for a service its rights to the system
-    (`system_`, below) and `max_heap_` if it uses `sc_Malloc()`.  Raise `version_` with each change;
+  - its record, a text file that names its kind, the devices it opens (`device`), the channels it serves (`serve`) and calls (`channel`), and for a
+    service its rights to the system (`system`, below) and its heap (`memory`) if it uses `sc_Malloc()`.  Raise its version with each change, and
+    add its rights to `test/src/program_records_test.cpp`, which holds every record against what its program is meant to have;
   - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for.  The kernel refuses a file that asks
     for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
   - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
@@ -228,7 +229,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   (`userland/services/cli/card_volume.h`), both through the filesystem service: only it has FAT32, and only it calls the SD card's driver.
   The program manager's task may use neither: it restarts the service.  A change isn't repeated when the service exits under it, as it may
   have been made.
-- **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given `calls_` in its
+- **An EL0 program calls a channel as a client**, with `sc_ChannelConnect` and `sc_ChannelCall`, given a `channel` line in its
   record.  A driver with clients receives with `sc_ChannelReceiveFrom`: it says who sent each request, and
   returns `CHANNEL_CLIENT_EXITED` when a client is gone, so the driver frees what it kept for it.  A server that would
   call itself, through others or not, is refused.  A client whose call timed out after 10 s or more can have the hung
@@ -244,10 +245,10 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   listener gets `Released()`, as after an exit.  A new version that keeps exiting is replaced by the old one.
 - **What clients would lose in a swap is passed on:** the old driver calls `sc_ProgramPassState()` before it hands over, and
   `sc_ProgramPassMoreState()` for each further piece; the new one calls `sc_ProgramTakeState()` for each, before its first receive.  A
-  piece is at most 64 KB, and a driver has 4, and one more for each 64 KB of its `max_heap_`.  The new one checks all of it and
+  piece is at most 64 KB, and a driver has 4, and one more for each 64 KB of its heap.  The new one checks all of it and
   starts without it if it makes no sense.  The filesystem service passes its open files (`service_state.h`) and the network
   service its sockets and the stack's state, so handles survive a swap, though not a crash or a kill.
-- **The state's layout has a number,** at the front of the state and in the record's `state_layout_`: raise both with any change to
+- **The state's layout has a number,** at the front of the state and in the record's `state-layout`: raise both with any change to
   it.  A swap to a file with another number is refused, as the new version couldn't read the state;
   `driver swap NAME drop-state` or `service swap NAME drop-state` (`SwapState::DROP`) replaces it all the same, and its clients lose what they had open.
 - **A swapped driver's own connections to other channels end as it hands over,** so a NIC's driver takes the new service at once.
@@ -285,9 +286,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   over `TestRun` (`test_support.h`), with `program_control.h` to start, kill and swap drivers.  A test that needs the kernel from inside,
   or `hello.bin` as a second program, is in the kernel (`kernel/src/c/cli/`): a `test` that the program doesn't have goes there as text
   (`cli/kernel_commands.h`).  The kernel runs one at a time on a task of its own, so it goes on if the command line is replaced meanwhile.
-- **What a program may ask of the system is a bit of `system_` in its record** (`include/uapi/management.h`): the console's input
+- **What a program may ask of the system is a `system` line in its record** (`include/uapi/management.h`): the console's input
   with `sc_ConsoleRead()`, control with `sc_Manage()`, and the kernel's state with `sc_Inspect()`.  They don't wait, but for the
   hypervisor's update and for a driver or service to answer: an event tells the program when to call again.
+- **A record's entries only allow, and the kernel refuses a file with anything in it that it doesn't know,** as that may be a limit: another
+  type of entry, name or attribute.  No server enforces an attribute yet (`path /etc`), so for now each of them is refused.  `userland/tools/program_record.py`
+  makes the record, and its `show` prints that of a signed file.
 - **Each system call names what a program must hold to make it,** in `NeededFor()` (`task/system_call_needs.h`), and the kernel checks that
   before the call's handler runs: `SYS_NOT_PERMITTED`.  A call missing there is refused to all, so add a new one.
 - **What a program may do never depends on the build.**  An unsigned one runs in every build, with the safe calls only: it writes text

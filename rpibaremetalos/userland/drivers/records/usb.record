@@ -1,0 +1,3 @@
+program usb driver version 6
+device  usb
+serve   usb

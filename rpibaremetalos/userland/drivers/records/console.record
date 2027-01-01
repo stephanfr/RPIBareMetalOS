@@ -1,0 +1,3 @@
+program console driver version 5
+device  console-uart
+serve   console

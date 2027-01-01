@@ -1,0 +1,10 @@
+program cli service version 8
+memory  4 MB
+channel filesystem
+channel network
+channel usb
+system  control
+system  console-input
+system  inspect
+
+with-tests channel test-nic

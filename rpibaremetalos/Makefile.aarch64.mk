@@ -384,19 +384,24 @@ $(USER_BUILD)/test_echo_driver.bin: $(USER_BIN)
 DRIVER_FILES := $(foreach driver,$(USER_DRIVERS),$(USER_BUILD)/$(driver).drv)
 SERVICE_FILES := $(foreach service,$(USER_SERVICES),$(USER_BUILD)/$(service).svc)
 
+RECORD_TOOL := userland/tools/program_record.py
+PROGRAM_RECORD := python3 $(RECORD_TOOL)
+RECORD_FLAGS := $(if $(filter 1,$(RELEASE)),,--with-tests)
+
 #  From the image and the record, the first two prerequisites
 
 define MAKE_PROGRAM_FILE
-	$(CC) -ffreestanding $(USER_C_FLAGS) $(TEST_DEFINES) -Wall -Iinclude/uapi -c $(word 2,$^) -o $(USER_BUILD)/$*_record.o
-	$(OBJCOPY) -O binary -j .program_record $(USER_BUILD)/$*_record.o $(USER_BUILD)/$*_record.bin
+	$(PROGRAM_RECORD) make --uapi include/uapi $(RECORD_FLAGS) $(word 2,$^) $(USER_BUILD)/$*_record.bin
 	{ head -c 128 /dev/zero; cat $(USER_BUILD)/$*_record.bin $<; } > $@.unsigned
 	$(SIGN_IMAGE) --type program --image-version-at 0x84 --header-offset 0 $@.unsigned $@
 endef
 
-$(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+PROGRAM_FILE_TOOLS := $(RECORD_TOOL) $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+
+$(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.record $(PROGRAM_FILE_TOOLS)
 	$(MAKE_PROGRAM_FILE)
 
-$(USER_BUILD)/%.svc: $(USER_BUILD)/%_service.bin $(SERVICES_DIR)/records/%.c $(wildcard include/uapi/*.h) $(SIGNING_TOOL) $(SIGNING_KEY) $(SIGNING_STAMP)
+$(USER_BUILD)/%.svc: $(USER_BUILD)/%_service.bin $(SERVICES_DIR)/records/%.record $(PROGRAM_FILE_TOOLS)
 	$(MAKE_PROGRAM_FILE)
 
 #  What `test drivers` shows is refused: a genuine file with a byte of its image changed.

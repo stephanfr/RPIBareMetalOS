@@ -1,0 +1,3 @@
+program video driver version 1
+device  framebuffer
+serve   video

@@ -1,0 +1,4 @@
+program hw-rng driver version 3
+device  bcm2835-rng             # on a Pi 3
+device  iproc-rng200            # on a Pi 4 or 5
+serve   hw-rng

@@ -4,7 +4,7 @@
 
 #pragma once
 
-//  The file of a driver or service (uapi/program_record.h), checked: signed by a key this kernel trusts, for the program expected, asking for
+//  The file of a signed program (uapi/program_record.h), checked: signed by a key this kernel trusts, for the program expected, asking for
 //      nothing beyond what the kernel keeps for it.  Pure, so the host tests compile it.
 
 #include <stdint.h>
@@ -26,10 +26,11 @@ typedef enum class ProgramFileResultCodes : uint32_t
     TOO_OLD,
     BAD_SIGNATURE,          //  or a key that isn't trusted
     MALFORMED,
-    WRONG_KIND,             //  a driver's for a service, or the reverse
+    WRONG_KIND,
     WRONG_PROGRAM,
     WRONG_ABI,
     UNKNOWN_GRANT,
+    UNKNOWN_ATTRIBUTE,
     GRANT_NOT_ALLOWED,
 } ProgramFileResultCodes;
 
@@ -37,6 +38,7 @@ typedef enum class ProgramKind : uint32_t
 {
     DRIVER = PROGRAM_KIND_DRIVER,
     SERVICE = PROGRAM_KIND_SERVICE,
+    APPLICATION = PROGRAM_KIND_APPLICATION,
 } ProgramKind;
 
 struct ProgramGrants
@@ -83,6 +85,6 @@ ProgramGrantsResult CheckProgramRecord(minstd::byte_view record, const ExpectedP
 
 minstd::string_view ToString(ProgramFileResultCodes code);
 
-//  "Driver" or "Service", as a line of the log begins.
+//  "Driver", "Service" or "Application", as a line of the log begins.
 
 minstd::string_view ToString(ProgramKind kind);

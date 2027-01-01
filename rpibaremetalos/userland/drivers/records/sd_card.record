@@ -1,0 +1,3 @@
+program sd-card driver version 7
+device  sd-card
+serve   sd-card

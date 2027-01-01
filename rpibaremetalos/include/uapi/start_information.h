@@ -11,7 +11,7 @@
 
 //  Raised when a program built for the old value would no longer run.  The record of each driver and service carries it.
 
-#define USER_ABI_VERSION            3
+#define USER_ABI_VERSION            4
 
 #define START_RANDOM_SIZE           32
 

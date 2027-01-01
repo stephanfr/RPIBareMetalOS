@@ -4,20 +4,22 @@
 
 #pragma once
 
-//  What the file of a system program, a driver or a service, says about it.  Part of the user ABI (include/uapi): plain C, also included by the kernel.
+//  What the file of a signed program says about it.  Part of the user ABI (include/uapi): plain C, also included by the kernel.
 //
 //      [ signed-image header ][ record, to PROGRAM_FILE_IMAGE_OFFSET ][ user image (user_image.h) ]
 //
 //  One signature covers all of it, so a program's grants can't be altered, nor its image given another's.  The kernel
 //      refuses a grant beyond what it keeps for the program of that name.
 //
-//  A driver's file is <name>.drv, and its record is userland/drivers/records/<name>.c.  A service's are <name>.svc and
-//      userland/services/records/<name>.c.
+//  The build makes the record from a text file, userland/drivers/records/<name>.record or userland/services/records/<name>.record
+//      (userland/tools/program_record.py, which reads the numbers it needs from this header).
 //
-//      PROGRAM_RECORD = {PROGRAM_RECORD_HEADER, .kind_ = PROGRAM_KIND_DRIVER, .version_ = 1, .name_ = "hw-rng", .serves_ = {CHANNEL_NAME_HW_RNG}};
+//  After the fixed fields come the entries, one after another and not aligned.  Each is one grant:
 //
-//  A service that uses sc_Malloc() says how much in max_heap_: without it, it gets none.  A driver may have no heap and no rights to
-//      the system, and a service no device.
+//      ProgramRecordEntry  [ attribute ]...            what may be used
+//      ProgramRecordAttribute  [ value ]               within which limits
+//
+//  Entries only allow.  Whatever the kernel doesn't know in a record, an attribute included, makes it refuse the file, as it may be a limit.
 
 #include <stdint.h>
 
@@ -31,12 +33,24 @@
 
 #define PROGRAM_KIND_DRIVER         1
 #define PROGRAM_KIND_SERVICE        2
+#define PROGRAM_KIND_APPLICATION    3
 
-#define PROGRAM_RECORD_MAX_DEVICES  4
-#define PROGRAM_RECORD_MAX_SERVES   2
-#define PROGRAM_RECORD_MAX_CALLS    8
+#define PROGRAM_ENTRY_DEVICE        1           /* a driver's only */
+#define PROGRAM_ENTRY_SERVE         2           /* being the channel's server: not an application's */
+#define PROGRAM_ENTRY_CHANNEL       3           /* calling it */
+#define PROGRAM_ENTRY_SYSTEM        4           /* a SYSTEM_NAME_* (management.h): not a driver's */
 
-#define PROGRAM_RECORD_FIELDS_SIZE  (16 + PROGRAM_NAME_LENGTH * (1 + PROGRAM_RECORD_MAX_DEVICES + PROGRAM_RECORD_MAX_SERVES + PROGRAM_RECORD_MAX_CALLS) + 8 + 4 + 4)
+#define PROGRAM_VALUE_NONE          0
+#define PROGRAM_VALUE_NUMBER        1           /* 8 bytes */
+#define PROGRAM_VALUE_TEXT          2           /* printable ASCII, at least one character and no NUL */
+
+#define PROGRAM_ATTRIBUTE_NAME_LENGTH   16      /* including the terminating NUL */
+
+#define PROGRAM_RECORD_MAX_ENTRIES  64
+#define PROGRAM_RECORD_FIXED_SIZE   64
+#define PROGRAM_RECORD_ENTRIES_SIZE (PROGRAM_FILE_IMAGE_OFFSET - PROGRAM_FILE_RECORD_OFFSET - PROGRAM_RECORD_FIXED_SIZE)
+
+//  Little-endian, and every name padded with NULs.
 
 typedef struct ProgramRecord
 {
@@ -46,31 +60,35 @@ typedef struct ProgramRecord
     uint32_t kind_;         //  PROGRAM_KIND_*
     char name_[PROGRAM_NAME_LENGTH];
 
-    //  Names, the unused ones empty.  A device's name on another board than this one is ignored.
-
-    char devices_[PROGRAM_RECORD_MAX_DEVICES][PROGRAM_NAME_LENGTH];
-    char serves_[PROGRAM_RECORD_MAX_SERVES][PROGRAM_NAME_LENGTH];
-    char calls_[PROGRAM_RECORD_MAX_CALLS][PROGRAM_NAME_LENGTH];
-
-    uint64_t max_heap_;     //  bytes, a whole number of pages
+    uint64_t max_heap_;     //  for sc_Malloc(): bytes, a whole number of pages.  0 in a driver's.
 
     //  Of what it passes on in a swap that its clients would miss (program_swap.h), 0 for nothing.  A program isn't swapped for one
     //      with another layout, unless the operator gives up its state.
 
     uint32_t state_layout_;
 
-    uint32_t system_;       //  SYSTEM_* rights (management.h)
-
-    //  Zero, or the kernel refuses the file: a field added here means nothing to an older kernel.
-
-    uint8_t reserved_fields_[PROGRAM_FILE_IMAGE_OFFSET - PROGRAM_FILE_RECORD_OFFSET - PROGRAM_RECORD_FIELDS_SIZE];
+    uint32_t entries_size_; //  bytes used of entries_: the rest is zero
+    uint8_t entries_[PROGRAM_RECORD_ENTRIES_SIZE];
 } ProgramRecord;
+
+typedef struct ProgramRecordEntry
+{
+    uint16_t type_;         //  PROGRAM_ENTRY_*
+    uint16_t length_;       //  of all of it, its attributes included
+    char name_[PROGRAM_NAME_LENGTH];
+} ProgramRecordEntry;
+
+typedef struct ProgramRecordAttribute
+{
+    char name_[PROGRAM_ATTRIBUTE_NAME_LENGTH];
+    uint16_t value_type_;   //  PROGRAM_VALUE_*
+    uint16_t value_length_;
+} ProgramRecordAttribute;
 
 #ifdef __cplusplus
 static_assert(sizeof(ProgramRecord) == PROGRAM_FILE_IMAGE_OFFSET - PROGRAM_FILE_RECORD_OFFSET, "the record reaches the image");
+static_assert((sizeof(ProgramRecordEntry) == 36) && (sizeof(ProgramRecordAttribute) == 20), "no padding");
 #else
 _Static_assert(sizeof(ProgramRecord) == PROGRAM_FILE_IMAGE_OFFSET - PROGRAM_FILE_RECORD_OFFSET, "the record reaches the image");
+_Static_assert((sizeof(ProgramRecordEntry) == 36) && (sizeof(ProgramRecordAttribute) == 20), "no padding");
 #endif
-
-#define PROGRAM_RECORD              const ProgramRecord program_record __attribute__((section(".program_record"), used))
-#define PROGRAM_RECORD_HEADER       .magic_ = PROGRAM_RECORD_MAGIC, .abi_version_ = USER_ABI_VERSION

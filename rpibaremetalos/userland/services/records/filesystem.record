@@ -1,0 +1,5 @@
+program filesystem service version 6
+memory  4 MB
+state-layout 1                  # ServiceState::LAYOUT
+serve   filesystem
+channel sd-card

@@ -1,0 +1,7 @@
+program network service version 7
+memory  5 MB                    # 4 MB of it for TCP's buffers on a Pi 4 or 5
+state-layout 1                  # NETWORK_STATE_LAYOUT
+serve   network
+channel wifi
+
+with-tests channel test-nic

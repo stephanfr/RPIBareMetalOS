@@ -6,7 +6,7 @@
 
 //  What the command line asks of the kernel itself, but for its state, which inspection.h describes.  Part of the user ABI (include/uapi): plain C, also included by the kernel.
 //
-//  A program has the rights its record names in system_ (program_record.h), as far as the kernel allows them.  Without the
+//  A program has the rights its record names (PROGRAM_ENTRY_SYSTEM in program_record.h), as far as the kernel allows them.  Without the
 //      right a call returns SYS_NOT_PERMITTED.
 //
 //  No call here waits, but for MANAGEMENT_UPDATE_HYPERVISOR and for a driver or service to answer.  The kernel sets a bit in the program's event word instead (channels.h), and the program looks again:
@@ -24,6 +24,10 @@
 #define SYSTEM_CONSOLE_INPUT            2       /* sc_ConsoleRead */
 #define SYSTEM_INSPECT                  4       /* sc_Inspect */
 #define SYSTEM_RIGHTS                   (SYSTEM_CONTROL | SYSTEM_CONSOLE_INPUT | SYSTEM_INSPECT)
+
+#define SYSTEM_NAME_CONTROL             "control"
+#define SYSTEM_NAME_CONSOLE_INPUT       "console-input"
+#define SYSTEM_NAME_INSPECT             "inspect"
 
 #define EVENT_HAND_OVER                 (1ULL << 63)    /* call sc_ProgramHandOver (program_swap.h) */
 #define EVENT_CONSOLE_INPUT             (1ULL << 62)

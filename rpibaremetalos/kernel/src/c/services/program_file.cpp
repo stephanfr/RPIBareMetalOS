@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include "services/record_entries.h"
 #include "uapi/management.h"
 #include "uapi/program_record.h"
 #include "uapi/user_devices.h"
@@ -34,62 +35,120 @@ namespace
         return true;
     }
 
-    using NameResult = minstd::value_result<Code, string_view>;
+    //  What a program of a kind may have at all, whatever the kernel keeps for the program of its name.
 
-    //  A name ends in a NUL, with nothing after it.
-
-    NameResult NameAt(byte_view record, size_t offset)
+    constexpr bool KindMayHave(ProgramKind kind, uint32_t entry_type)
     {
-        const byte_view field = record.subview(offset, PROGRAM_NAME_LENGTH);
-        size_t length = 0;
-
-        while ((length < field.length()) && (field[length] != 0))
+        switch (entry_type)
         {
-            length++;
+        case PROGRAM_ENTRY_DEVICE:
+            return kind == ProgramKind::DRIVER;
+        case PROGRAM_ENTRY_SERVE:
+            return kind != ProgramKind::APPLICATION;
+        case PROGRAM_ENTRY_CHANNEL:
+            return true;
+        case PROGRAM_ENTRY_SYSTEM:
+            return kind != ProgramKind::DRIVER;
+        default:
+            return false;
         }
-
-        if ((length >= PROGRAM_NAME_LENGTH) || !AllZero(field.subview(length)))
-        {
-            return minstd::unexpected(Code::MALFORMED);
-        }
-
-        return string_view(reinterpret_cast<const char *>(field.data()), length);
     }
 
-    using CapabilitiesResult = minstd::value_result<Code, uint32_t>;
-
-    //  The capabilities for a table of names, each found by 'find'.
-
-    template <typename Find>
-    CapabilitiesResult Named(byte_view record, size_t offset, uint32_t count, Find find)
+    minstd::optional<uint32_t> FindSystemRight(string_view name)
     {
-        uint32_t capabilities = 0;
-
-        for (uint32_t i = 0; i < count; i++)
+        struct Right
         {
-            const NameResult name = NameAt(record, offset + i * PROGRAM_NAME_LENGTH);
+            string_view name_;
+            uint32_t right_;
+        };
 
-            if (!name)
+        constexpr Right RIGHTS[] = {{.name_ = SYSTEM_NAME_CONTROL, .right_ = SYSTEM_CONTROL},
+                                    {.name_ = SYSTEM_NAME_CONSOLE_INPUT, .right_ = SYSTEM_CONSOLE_INPUT},
+                                    {.name_ = SYSTEM_NAME_INSPECT, .right_ = SYSTEM_INSPECT}};
+
+        static_assert((RIGHTS[0].right_ | RIGHTS[1].right_ | RIGHTS[2].right_) == SYSTEM_RIGHTS, "a name for every right");
+
+        for (const Right &right : RIGHTS)
+        {
+            if (right.name_ == name)
             {
-                return minstd::unexpected(name.error());
+                return right.right_;
+            }
+        }
+
+        return {};
+    }
+
+    //  Adds to 'set' the capability that 'id' stands for, if the kernel found one.
+
+    template <typename Id>
+    bool Add(uint32_t &set, const minstd::optional<Id> &id)
+    {
+        if (!id)
+        {
+            return false;
+        }
+
+        set |= CapabilityFor(*id);
+
+        return true;
+    }
+
+    //  Of the grants, what the entries give.  No channel's server enforces an attribute yet, so one that has any is refused.
+
+    ProgramGrantsResult GrantsOf(byte_view entries, ProgramKind kind)
+    {
+        ProgramGrants grants;
+        uint32_t count = 0;
+
+        for (EntryReader reader(entries); !reader.Done();)
+        {
+            const EntryReader::Result entry = reader.Next();
+
+            if (!entry || (++count > PROGRAM_RECORD_MAX_ENTRIES))
+            {
+                return minstd::unexpected(Code::MALFORMED);
             }
 
-            if (name->empty())
+            bool known = false;
+
+            switch (entry->type_)
             {
-                continue;
+            case PROGRAM_ENTRY_DEVICE:
+                known = Add(grants.devices_, FindUserDeviceId(entry->name_));
+                break;
+            case PROGRAM_ENTRY_SERVE:
+                known = Add(grants.channels_.serves_, FindChannel(entry->name_));
+                break;
+            case PROGRAM_ENTRY_CHANNEL:
+                known = Add(grants.channels_.calls_, FindChannel(entry->name_));
+                break;
+            case PROGRAM_ENTRY_SYSTEM:
+                if (const minstd::optional<uint32_t> right = FindSystemRight(entry->name_))
+                {
+                    grants.system_ |= *right;
+                    known = true;
+                }
+                break;
             }
 
-            const auto id = find(*name);
-
-            if (!id)
+            if (!known)
             {
                 return minstd::unexpected(Code::UNKNOWN_GRANT);
             }
 
-            capabilities |= CapabilityFor(*id);
+            if (!KindMayHave(kind, entry->type_))
+            {
+                return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
+            }
+
+            if (!entry->attributes_.empty())
+            {
+                return minstd::unexpected(Code::UNKNOWN_ATTRIBUTE);
+            }
         }
 
-        return capabilities;
+        return grants;
     }
 
     constexpr bool Within(uint32_t asked, uint32_t most)
@@ -156,7 +215,10 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
         return minstd::unexpected(Code::WRONG_ABI);
     }
 
-    if (!AllZero(record.subview(offsetof(ProgramRecord, reserved_fields_))))
+    const byte_view entries = record.subview(offsetof(ProgramRecord, entries_));
+    const size_t entries_size = record.le32(offsetof(ProgramRecord, entries_size_));
+
+    if ((entries_size > entries.length()) || !AllZero(entries.subview(entries_size)))
     {
         return minstd::unexpected(Code::MALFORMED);
     }
@@ -166,11 +228,11 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
         return minstd::unexpected(Code::WRONG_KIND);
     }
 
-    const NameResult name = NameAt(record, offsetof(ProgramRecord, name_));
+    const RecordNameResult name = RecordName(record.subview(offsetof(ProgramRecord, name_), PROGRAM_NAME_LENGTH));
 
     if (!name)
     {
-        return minstd::unexpected(name.error());
+        return minstd::unexpected(Code::MALFORMED);
     }
 
     if (*name != expected.name_)
@@ -178,39 +240,30 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
         return minstd::unexpected(Code::WRONG_PROGRAM);
     }
 
-    const CapabilitiesResult devices = Named(record, offsetof(ProgramRecord, devices_), PROGRAM_RECORD_MAX_DEVICES, FindUserDeviceId);
-    const CapabilitiesResult serves = Named(record, offsetof(ProgramRecord, serves_), PROGRAM_RECORD_MAX_SERVES, FindChannel);
-    const CapabilitiesResult calls = Named(record, offsetof(ProgramRecord, calls_), PROGRAM_RECORD_MAX_CALLS, FindChannel);
+    const ProgramGrantsResult asked = GrantsOf(entries.first(entries_size), expected.kind_);
 
-    for (const CapabilitiesResult *table : {&devices, &serves, &calls})
+    if (!asked)
     {
-        if (!*table)
-        {
-            return minstd::unexpected(table->error());
-        }
+        return asked;
     }
 
-    const byte_view heap = record.subview(offsetof(ProgramRecord, max_heap_), sizeof(uint64_t));
-    const uint64_t max_heap = heap.le32(0) | (static_cast<uint64_t>(heap.le32(4)) << 32);
+    ProgramGrants grants = *asked;
+    const ProgramGrants &most = expected.most_;
 
-    if ((max_heap % HEAP_PAGE) != 0)
+    grants.max_heap_ = record.le64(offsetof(ProgramRecord, max_heap_));
+
+    if ((grants.max_heap_ % HEAP_PAGE) != 0)
     {
         return minstd::unexpected(Code::MALFORMED);
     }
 
-    const uint32_t system = record.le32(offsetof(ProgramRecord, system_));
-
-    if (!Within(system, SYSTEM_RIGHTS))
-    {
-        return minstd::unexpected(Code::UNKNOWN_GRANT);
-    }
-
-    if ((max_heap > expected.most_.max_heap_) || !Within(system, expected.most_.system_) || !Within(*devices, expected.most_.devices_) || !Within(*serves, expected.most_.channels_.serves_) || !Within(*calls, expected.most_.channels_.calls_))
+    if (((expected.kind_ == ProgramKind::DRIVER) && (grants.max_heap_ != 0)) || (grants.max_heap_ > most.max_heap_) || !Within(grants.system_, most.system_) ||
+        !Within(grants.devices_, most.devices_) || !Within(grants.channels_.serves_, most.channels_.serves_) || !Within(grants.channels_.calls_, most.channels_.calls_))
     {
         return minstd::unexpected(Code::GRANT_NOT_ALLOWED);
     }
 
-    return ProgramGrants{.devices_ = *devices, .channels_ = {.serves_ = *serves, .calls_ = *calls}, .max_heap_ = max_heap, .system_ = system};
+    return grants;
 }
 
 string_view ToString(ProgramFileResultCodes code)
@@ -228,13 +281,15 @@ string_view ToString(ProgramFileResultCodes code)
     case Code::MALFORMED:
         return "malformed";
     case Code::WRONG_KIND:
-        return "a driver's where a service's belongs, or a service's where a driver's does";
+        return "for another kind of program";
     case Code::WRONG_PROGRAM:
         return "another program's file";
     case Code::WRONG_ABI:
         return "built for another version of the user ABI";
     case Code::UNKNOWN_GRANT:
         return "asks for a device, a channel or a right this kernel doesn't have";
+    case Code::UNKNOWN_ATTRIBUTE:
+        return "limits a grant in a way this kernel doesn't enforce";
     case Code::GRANT_NOT_ALLOWED:
         return "asks for a device, a channel, a right or more heap than this program may have";
     }
@@ -244,5 +299,15 @@ string_view ToString(ProgramFileResultCodes code)
 
 string_view ToString(ProgramKind kind)
 {
-    return (kind == ProgramKind::SERVICE) ? minstd::string_view("Service") : minstd::string_view("Driver");
+    switch (kind)
+    {
+    case ProgramKind::DRIVER:
+        return "Driver";
+    case ProgramKind::SERVICE:
+        return "Service";
+    case ProgramKind::APPLICATION:
+        return "Application";
+    }
+
+    return "Program";
 }

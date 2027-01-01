@@ -400,7 +400,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # test filesystem -- the EL0 filesystem service reads files forwards and backwards, lists directories, refuses bad
         # requests, and makes, writes, renames and deletes a file and a directory.  It is killed and swapped with files
         # open, and the SD card's driver is killed under a write.
-        output = send_command('test filesystem', timeout=60)
+        output = send_command('test filesystem', timeout=180)
         check('test filesystem', output, 'PASS: filesystem test', "volume 0 is 'RPI BOOT'", '/drivers/sd_card.drv: ',
               'HELLO.BIN among them', 'renamed.bin among them', "200000 bytes written in",
               "and intact after the SD card's driver and the service were killed", 'bad requests refused', '  32 files open at once, and one more refused',

@@ -1,0 +1,3 @@
+program test-echo driver version 1000
+state-layout 2                  # not test_echo.record's
+serve   test-echo
