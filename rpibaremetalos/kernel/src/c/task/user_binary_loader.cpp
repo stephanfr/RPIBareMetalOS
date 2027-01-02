@@ -25,21 +25,18 @@ namespace task
             return (value + BYTES_4K - 1) & ~(BYTES_4K - 1);
         }
 
-        //  The I-cache is PIPT on A53/A72/A76, so cleaning and invalidating through ANY
-        //      alias of the physical page works -- here, the kernel VA we copied through.
-        //      Without this a board can execute stale I-cache contents on the first run;
-        //      QEMU never shows it.
+        //  Makes code written through its kernel VA visible to instruction fetch on every core.  The A53's I-cache is
+        //      VIPT: it can hold lines of the page's last owner under the user VA, which 'ic ivau' of the kernel VA
+        //      misses, so all of it goes.  QEMU never shows a stale line.
 
         void SynchronizeInstructionCache(uint64_t kernel_va, uint64_t length)
         {
             for (uint64_t address = kernel_va; address < kernel_va + length; address += CACHE_LINE_SIZE)
             {
                 asm volatile("dc cvau, %0" ::"r"(address) : "memory");
-                asm volatile("ic ivau, %0" ::"r"(address) : "memory");
             }
 
-            asm volatile("dsb ish" ::: "memory");
-            asm volatile("isb" ::: "memory");
+            asm volatile("dsb ish\n ic ialluis\n dsb ish\n isb" ::: "memory");
         }
 
         //  The region hands back the kernel VA it was given.
