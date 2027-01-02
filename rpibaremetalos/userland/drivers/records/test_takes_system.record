@@ -1,0 +1,2 @@
+program test-takes-system driver version 1
+serve   video                       # the system's own

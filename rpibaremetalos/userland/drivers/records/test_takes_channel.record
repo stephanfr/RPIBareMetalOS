@@ -1,0 +1,2 @@
+program test-takes-channel driver version 1
+serve   test-echo data-size 64 KB   # test_echo.record's

@@ -1,2 +1,2 @@
-program test-nic driver version 10
-serve   test-nic
+program test-nic driver version 11
+serve   test-nic rings

@@ -230,7 +230,7 @@ $(SIGNING_KEYS_HEADER): $(SIGNING_TOOL) $(SIGNING_STAMP) $(foreach key,$(SIGNING
 	$(MAKE_SIGNING_KEYS_HEADER) > $@.partial
 	mv $@.partial $@
 
-$(BUILD_ROOT)/c/task/user_binary_loader.o: $(SIGNING_KEYS_HEADER)
+$(BUILD_ROOT)/c/task/user_binary_loader.o $(BUILD_ROOT)/c/services/program_finder.o: $(SIGNING_KEYS_HEADER)
 
 USERLAND_DIR  := userland
 RUNTIME_DIR   := $(USERLAND_DIR)/runtime
@@ -258,7 +258,12 @@ BUNDLE_DRIVERS := console video sd_card
 CARD_DRIVERS := hw_rng wifi usb
 
 ifneq ($(RELEASE),1)
-CARD_DRIVERS += test_nic test_echo test_echo_altered test_echo_failing test_echo_no_device test_echo_no_channel
+CARD_DRIVERS += test_nic test_echo test_boot
+
+#  What the tests load from elsewhere, or show is refused: in /tests, or the kernel would look at them at its start.
+
+TEST_DRIVERS := test_echo_altered test_echo_failing test_echo_no_device test_echo_no_channel \
+                test_late test_late_altered test_takes_channel test_takes_system test_takes_device
 endif
 
 USER_DRIVERS := $(BUNDLE_DRIVERS) $(CARD_DRIVERS)
@@ -386,6 +391,11 @@ $(USER_BUILD)/test_echo_no_device_driver.bin: $(USER_BUILD)/test_echo_driver.bin
 $(USER_BUILD)/test_echo_no_channel_driver.bin: $(USER_BUILD)/test_echo_failing_driver.bin
 	/bin/cp $< $@
 
+#  One driver, as the kernel finds it at its start, as it is loaded later, and as it is refused
+
+$(foreach driver,boot late takes_channel takes_system takes_device,$(USER_BUILD)/test_$(driver)_driver.bin): $(USER_BUILD)/test_found_driver.bin
+	/bin/cp $< $@
+
 #  The file of a driver or service is a signed header, its record and its image (include/uapi/program_record.h).  The record gives the
 #      version that is signed, at offset 0x84 of the file.
 
@@ -412,9 +422,9 @@ $(USER_BUILD)/%.drv: $(USER_BUILD)/%_driver.bin $(DRIVERS_DIR)/records/%.record 
 $(USER_BUILD)/%.svc: $(USER_BUILD)/%_service.bin $(SERVICES_DIR)/records/%.record $(PROGRAM_FILE_TOOLS)
 	$(MAKE_PROGRAM_FILE)
 
-#  What `test drivers` shows is refused: a genuine file with a byte of its image changed.
+#  What the tests show is refused: a genuine file with a byte of its image changed.
 
-$(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
+$(USER_BUILD)/test_echo_altered.drv $(USER_BUILD)/test_late_altered.drv: $(USER_BUILD)/%_altered.drv: $(USER_BUILD)/%.drv
 	/bin/cp $< $@
 	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
 	! cmp -s $< $@
@@ -423,6 +433,7 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 
 ifneq ($(RELEASE),1)
 TEST_PROGRAM_FILES := $(patsubst $(APPS_DIR)/records/%.record,$(USER_BUILD)/%.exe,$(wildcard $(APPS_DIR)/records/*.record))
+TEST_PROGRAM_FILES += $(foreach driver,$(TEST_DRIVERS),$(USER_BUILD)/$(driver).drv)
 endif
 
 $(USER_BUILD)/%.exe: $(USER_BIN) $(APPS_DIR)/records/%.record $(PROGRAM_FILE_TOOLS)

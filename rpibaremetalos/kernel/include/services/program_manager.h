@@ -13,6 +13,10 @@
 //  A restart waits for the reaper to release the dead program's devices and channels, so the new process can open them.
 //      A program is stopped or restarted by killing it (TaskManager::KillTask()), so one that hangs at EL0 still goes.
 
+//  The system's own programs are known here, as the kernel starts or calls them.  Any other driver or service is found on the card, in
+//      /drivers or /services, before the first program from there starts (services/program_finder.h), or later when it is loaded by name.  Its file tells
+//      all there is to know, and RegisterProgram() adds it until the next boot.  From then on all are run alike.
+
 //  SwapProgram() replaces a running program with a new process, and no call to it fails.  The new one starts and gets ready
 //      while the old one serves; then callers are parked, the old one hands over (uapi/program_swap.h) and the new one
 //      takes its devices and channels.  If the new one isn't ready in time, or the old one doesn't hand over, the old
@@ -32,6 +36,7 @@
 #include <stdint.h>
 
 #include <optional>
+#include <result>
 #include <string_view>
 
 #include "services/program_file.h"
@@ -44,10 +49,6 @@ namespace task
 
 typedef enum class ProgramId : uint32_t
 {
-#ifdef WITH_TESTS
-    TEST_ECHO,              //  hello.bin case 19; not started at boot
-    TEST_NIC,               //  a simulated NIC for `test net`; not started at boot
-#endif
     HW_RNG,                 //  started at boot when the board's hardware RNG works
     CONSOLE,                //  the console UART; always started at boot
     VIDEO,                  //  the screen, on which it draws the console's text; started at boot when there is a framebuffer
@@ -58,7 +59,9 @@ typedef enum class ProgramId : uint32_t
     NETWORK,                //  the TCP/IP stack, on the NICs' frames; always started at boot
     CLI,                    //  the command line, which serves no channel; started last at boot
 
-    COUNT
+    SYSTEM_COUNT,           //  from here on, those found on the card, in the order that they were registered
+
+    NONE = UINT32_MAX
 } ProgramId;
 
 typedef enum class ProgramState : uint32_t
@@ -67,6 +70,7 @@ typedef enum class ProgramState : uint32_t
     RUNNING,
     RESTART_PENDING,        //  exited, and waiting out its delay
     REFUSED,                //  its file is missing, or the kernel won't run it (services/program_file.h): down until it is started again
+    NO_DEVICE,              //  stopped, and this board lacks its device
 } ProgramState;
 
 struct ProgramStatus
@@ -87,6 +91,36 @@ struct ProgramStatus
 };
 
 minstd::optional<ProgramId> FindProgram(minstd::string_view name);
+
+//  Each id is below this.
+
+uint32_t NumberOfPrograms();
+
+typedef enum class RegisterProgramResultCodes : uint32_t
+{
+    SUCCESS = 0,
+    NAME_TAKEN,
+    CHANNEL_TAKEN,
+    DEVICE_TAKEN,
+    NO_MEMORY,
+} RegisterProgramResultCodes;
+
+minstd::string_view ToString(RegisterProgramResultCodes code);
+
+using RegisterProgramResult = minstd::value_result<RegisterProgramResultCodes, ProgramId>;
+
+//  Adds the program of a file that has been checked, and the channels that it serves.  'file' is the path it starts from.  It doesn't start it.
+//      Task context.
+
+RegisterProgramResult RegisterProgram(const NewProgramFile &program, minstd::string_view file);
+
+//  Whether it is to run from the start of the system on, and this board has its device.
+
+bool StartsAtBoot(ProgramId id);
+
+//  Whether one of the system's own programs is started from, or swapped for, 'file'.
+
+bool IsSystemProgramsFile(minstd::string_view file);
 
 //  Forks the manager task, which starts the programs marked to start at boot.  Once, after the task manager starts.
 
@@ -120,24 +154,9 @@ bool SwapProgram(ProgramId id, SwapState state = SwapState::PASS_ON);
 
 #ifdef WITH_TESTS
 
-//  hello.bin's case 19 flags for the next process of the test-echo driver, and only that one.
+//  The program's next process is loaded from 'file', a literal, and only that one.
 
-void SetTestEchoFlags(unsigned long flags);
-
-//  The same for the file it is loaded from.
-
-typedef enum class TestEchoFile : uint32_t
-{
-    GENUINE = 0,
-    ALTERED,                //  one byte changed after signing
-    ANOTHER_DRIVERS,        //  genuine, but the hw-rng driver's
-    MISSING,
-    FAILING,                //  another version, which exits soon after it has taken over
-    NO_DEVICE,              //  may not use the test timer
-    NO_CHANNEL,             //  may not serve test-echo
-} TestEchoFile;
-
-void SetTestEchoFile(TestEchoFile file);
+void SetNextProgramFile(ProgramId id, minstd::string_view file);
 
 #endif
 

@@ -13,8 +13,20 @@
 
 namespace
 {
-    constexpr uint32_t CHANNEL_IDS = static_cast<uint32_t>(ChannelId::COUNT);
+    enum class TestId : uint32_t
+    {
+        COUNT = 40
+    };
+
+    using TestSet = IdSet<TestId>;
+
+    constexpr uint32_t TEST_IDS = static_cast<uint32_t>(TestId::COUNT);
     constexpr uint32_t GROUP_IDS = static_cast<uint32_t>(SystemGroup::COUNT);
+
+    constexpr TestId IdAt(uint32_t id)
+    {
+        return static_cast<TestId>(id);
+    }
 
     constexpr ChannelId ChannelAt(uint32_t id)
     {
@@ -55,76 +67,76 @@ namespace
 
     TEST(IdSetTests, StartsEmpty)
     {
-        ChannelSet set;
+        TestSet set;
 
         CHECK_TRUE(set.Empty());
-        CHECK_TRUE(set == ChannelSet());
-        CHECK_FALSE(set.Contains(ChannelAt(0)));
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS - 1)));
-        CHECK_TRUE(set.Contains(ChannelSet()));
+        CHECK_TRUE(set == TestSet());
+        CHECK_FALSE(set.Contains(IdAt(0)));
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS - 1)));
+        CHECK_TRUE(set.Contains(TestSet()));
     }
 
     TEST(IdSetTests, AddsAndHoldsEveryIdAndNoOther)
     {
-        for (uint32_t id = 0; id < CHANNEL_IDS; id++)
+        for (uint32_t id = 0; id < TEST_IDS; id++)
         {
-            const ChannelSet set{ChannelAt(id)};
+            const TestSet set{IdAt(id)};
 
-            CHECK_TRUE(set.Contains(ChannelAt(id)));
+            CHECK_TRUE(set.Contains(IdAt(id)));
             CHECK_FALSE(set.Empty());
 
-            for (uint32_t other = 0; other < CHANNEL_IDS; other++)
+            for (uint32_t other = 0; other < TEST_IDS; other++)
             {
-                CHECK_TRUE(set.Contains(ChannelAt(other)) == (other == id));
+                CHECK_TRUE(set.Contains(IdAt(other)) == (other == id));
             }
         }
 
-        ChannelSet all;
+        TestSet all;
 
-        for (uint32_t id = 0; id < CHANNEL_IDS; id++)
+        for (uint32_t id = 0; id < TEST_IDS; id++)
         {
-            all.Add(ChannelAt(id));
+            all.Add(IdAt(id));
         }
 
         CHECK_FALSE(all.Empty());
 
-        for (uint32_t id = 0; id < CHANNEL_IDS; id++)
+        for (uint32_t id = 0; id < TEST_IDS; id++)
         {
-            CHECK_TRUE(all.Contains(ChannelAt(id)));
+            CHECK_TRUE(all.Contains(IdAt(id)));
         }
 
-        all.Add(ChannelAt(0));
-        CHECK_TRUE(all.Contains(ChannelAt(0)));
+        all.Add(IdAt(0));
+        CHECK_TRUE(all.Contains(IdAt(0)));
         CHECK_FALSE(all.Empty());
     }
 
     TEST(IdSetTests, CountAndBeyondAreNeverMembers)
     {
-        ChannelSet set;
+        TestSet set;
 
-        set.Add(ChannelAt(CHANNEL_IDS));
+        set.Add(IdAt(TEST_IDS));
         CHECK_TRUE(set.Empty());
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS)));
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS)));
 
-        set.Add(ChannelAt(CHANNEL_IDS + 1));
-        set.Add(ChannelAt(CHANNEL_IDS + 100));
-        set.Add(ChannelAt(UINT32_MAX));
+        set.Add(IdAt(TEST_IDS + 1));
+        set.Add(IdAt(TEST_IDS + 100));
+        set.Add(IdAt(UINT32_MAX));
 
         CHECK_TRUE(set.Empty());
-        CHECK_TRUE(set == ChannelSet());
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS)));
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS + 1)));
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS + 100)));
-        CHECK_FALSE(set.Contains(ChannelAt(UINT32_MAX)));
-        CHECK_FALSE(set.Contains(ChannelAt(CHANNEL_IDS - 1)));
+        CHECK_TRUE(set == TestSet());
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS)));
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS + 1)));
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS + 100)));
+        CHECK_FALSE(set.Contains(IdAt(UINT32_MAX)));
+        CHECK_FALSE(set.Contains(IdAt(TEST_IDS - 1)));
     }
 
     TEST(IdSetTests, ContainsASetAsASubset)
     {
-        const ChannelSet a{ChannelAt(0), ChannelAt(2)};
-        const ChannelSet b{ChannelAt(0)};
-        const ChannelSet none;
-        const ChannelSet c{ChannelAt(0), ChannelAt(2), ChannelAt(3)};
+        const TestSet a{IdAt(0), IdAt(2)};
+        const TestSet b{IdAt(0)};
+        const TestSet none;
+        const TestSet c{IdAt(0), IdAt(2), IdAt(3)};
 
         CHECK_TRUE(a.Contains(a));
         CHECK_TRUE(a.Contains(b));
@@ -135,20 +147,20 @@ namespace
         CHECK_FALSE(a.Contains(c));
         CHECK_FALSE(b.Contains(a));
         CHECK_FALSE(none.Contains(b));
-        CHECK_FALSE(a.Contains(Only(ChannelAt(1))));
+        CHECK_FALSE(a.Contains(TestSet{IdAt(1)}));
     }
 
     TEST(IdSetTests, OrIsTheUnion)
     {
-        const ChannelSet a{ChannelAt(0), ChannelAt(2)};
-        const ChannelSet b{ChannelAt(2), ChannelAt(3)};
-        const ChannelSet none;
-        const ChannelSet both = a | b;
+        const TestSet a{IdAt(0), IdAt(2)};
+        const TestSet b{IdAt(2), IdAt(3)};
+        const TestSet none;
+        const TestSet both = a | b;
 
-        CHECK_TRUE(both.Contains(ChannelAt(0)));
-        CHECK_TRUE(both.Contains(ChannelAt(2)));
-        CHECK_TRUE(both.Contains(ChannelAt(3)));
-        CHECK_FALSE(both.Contains(ChannelAt(CHANNEL_IDS - 1)));
+        CHECK_TRUE(both.Contains(IdAt(0)));
+        CHECK_TRUE(both.Contains(IdAt(2)));
+        CHECK_TRUE(both.Contains(IdAt(3)));
+        CHECK_FALSE(both.Contains(IdAt(TEST_IDS - 1)));
         CHECK_TRUE(both.Contains(a));
         CHECK_TRUE(both.Contains(b));
         CHECK_FALSE(a.Contains(both));
@@ -160,26 +172,26 @@ namespace
 
     TEST(IdSetTests, EqualComparesTheMembersNotTheirOrder)
     {
-        const ChannelSet a{ChannelAt(1), ChannelAt(0)};
-        const ChannelSet b{ChannelAt(0), ChannelAt(1)};
-        const ChannelSet c{ChannelAt(0)};
+        const TestSet a{IdAt(1), IdAt(0)};
+        const TestSet b{IdAt(0), IdAt(1)};
+        const TestSet c{IdAt(0)};
 
-        CHECK_TRUE(ChannelSet() == ChannelSet());
+        CHECK_TRUE(TestSet() == TestSet());
         CHECK_TRUE(a == b);
         CHECK_FALSE(a == c);
         CHECK_FALSE(c == a);
         CHECK_TRUE((a | c) == a);
-        CHECK_TRUE((c | Only(ChannelAt(3))) != a);
+        CHECK_TRUE((c | TestSet{IdAt(3)}) != a);
     }
 
     TEST(IdSetTests, ForEachVisitsEveryMemberInOrderOnce)
     {
-        const ChannelSet set{ChannelAt(3), ChannelAt(1), ChannelAt(0)};
+        const TestSet set{IdAt(3), IdAt(1), IdAt(0)};
 
         int visits = 0;
         int order[4] = {-1, -1, -1, -1};
 
-        CHECK_TRUE(set.ForEach([&order, &visits](ChannelId id)
+        CHECK_TRUE(set.ForEach([&order, &visits](TestId id)
                                {
                                    order[visits] = static_cast<int>(id);
                                    visits++;
@@ -193,7 +205,7 @@ namespace
 
         visits = 0;
 
-        CHECK_TRUE(ChannelSet().ForEach([&visits](ChannelId)
+        CHECK_TRUE(TestSet().ForEach([&visits](TestId)
                                         {
                                             visits++;
                                             return true;
@@ -204,21 +216,21 @@ namespace
 
     TEST(IdSetTests, ForEachStopsWhenTheActionReturnsFalse)
     {
-        const ChannelSet set{ChannelAt(0), ChannelAt(2), ChannelAt(4)};
+        const TestSet set{IdAt(0), IdAt(2), IdAt(4)};
 
         int visits = 0;
 
-        CHECK_FALSE(set.ForEach([&visits](ChannelId id)
+        CHECK_FALSE(set.ForEach([&visits](TestId id)
                                 {
                                     visits++;
-                                    return id != ChannelAt(2);
+                                    return id != IdAt(2);
                                 }));
 
         CHECK_EQUAL(2, visits);
 
         visits = 0;
 
-        CHECK_TRUE(set.ForEach([&visits](ChannelId)
+        CHECK_TRUE(set.ForEach([&visits](TestId)
                                {
                                    visits++;
                                    return true;
@@ -479,15 +491,19 @@ namespace
 
     TEST(GrantTableTests, RingsNeedTheGrantsRingsAndAChannelThatHasThem)
     {
-        CHECK_TRUE(MayUseRings(ChannelGrant{ChannelId::TEST_NIC, true, true, false}));
+        const ChannelId nic = *FindOrAddChannel("grants-nic");
+
+        CHECK_FALSE(MayUseRings(ChannelGrant{nic, false, true, false})); //  nobody has served it, so it has no shape
+        SetChannelShape(nic, PACKET_RINGS);
+        CHECK_TRUE(MayUseRings(ChannelGrant{nic, true, true, false}));
         CHECK_TRUE(MayUseRings(ChannelGrant{ChannelId::WIFI, true, true, false}));
         CHECK_TRUE(MayUseRings(ChannelGrant{ChannelId::WIFI, true, true, true}));
         CHECK_FALSE(MayUseRings(ChannelGrant{ChannelId::WIFI, true, false, false}));
-        CHECK_FALSE(MayUseRings(ChannelGrant{ChannelId::TEST_ECHO, true, true, false}));
+        CHECK_FALSE(MayUseRings(ChannelGrant{ChannelId::USB, true, true, false}));
         CHECK_FALSE(MayUseRings(ChannelGrant{ChannelId::CONSOLE, true, true, false}));
-        CHECK_FALSE(MayUseRings(ChannelGrant{ChannelAt(CHANNEL_IDS), true, true, false}));
+        CHECK_FALSE(MayUseRings(ChannelGrant{ChannelId::NONE, true, true, false}));
 
-        const GrantTable table = GrantTable::Of(ChannelGrant{ChannelId::TEST_NIC, false, true, true});
+        const GrantTable table = GrantTable::Of(ChannelGrant{nic, false, true, true});
 
         CHECK_TRUE((*table.Channel(0)).rings_);
         CHECK_TRUE(MayUseRings(*table.Channel(0)));
@@ -548,6 +564,7 @@ namespace
             {static_cast<uint32_t>(MANAGEMENT_REBOOT), SystemGroup::POWER},
             {static_cast<uint32_t>(MANAGEMENT_SWAP_PROGRAM), SystemGroup::PROGRAMS},
             {static_cast<uint32_t>(MANAGEMENT_PROGRAM), SystemGroup::PROGRAMS},
+            {static_cast<uint32_t>(MANAGEMENT_LOAD_PROGRAM), SystemGroup::PROGRAMS},
             {static_cast<uint32_t>(MANAGEMENT_UPDATE_HYPERVISOR), SystemGroup::UPDATE},
             {static_cast<uint32_t>(MANAGEMENT_CONFIGURE_NETWORK), SystemGroup::NETWORK},
             {static_cast<uint32_t>(MANAGEMENT_TRACE_NETWORK), SystemGroup::NETWORK},
@@ -567,14 +584,14 @@ namespace
             }
         }
 
-        for (uint32_t operation = 1; operation <= 10; operation++)
+        for (uint32_t operation = 1; operation <= 11; operation++)
         {
             CHECK_TRUE(GroupOfOperation(operation).has_value());
         }
 
         CHECK_FALSE(GroupOfOperation(0).has_value());
 
-        for (uint32_t operation = 11; operation <= 64; operation++)
+        for (uint32_t operation = 12; operation <= 64; operation++)
         {
             CHECK_FALSE(GroupOfOperation(operation).has_value());
         }
@@ -599,7 +616,7 @@ namespace
     {
         CHECK_TRUE(MANAGEMENT_GROUPS.ForEach([](SystemGroup group)
                                              {
-                                                 for (uint32_t operation = 1; operation <= 10; operation++)
+                                                 for (uint32_t operation = 1; operation <= 11; operation++)
                                                  {
                                                      const minstd::optional<SystemGroup> found = GroupOfOperation(operation);
 

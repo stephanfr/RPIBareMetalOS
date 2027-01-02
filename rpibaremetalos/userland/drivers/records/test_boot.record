@@ -1,0 +1,4 @@
+program test-boot driver version 1
+run     at-boot
+run     background
+serve   test-boot

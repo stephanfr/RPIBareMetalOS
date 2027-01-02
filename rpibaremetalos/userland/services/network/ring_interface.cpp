@@ -58,11 +58,12 @@ RingInterface::RingInterface(minstd::string_view name, const minimaltcpip::stack
 {
 }
 
-bool RingInterface::Connect(minstd::string_view channel)
+int RingInterface::Connect(minstd::string_view channel)
 {
     uint64_t data_size = 0;
+    const int connected = sc_ChannelConnect(channel.data(), &channel_, &data_size);
 
-    return (sc_ChannelConnect(channel.data(), &channel_, &data_size) == CHANNEL_SUCCESS) && (data_size >= PACKET_RING_DATA_SIZE);
+    return ((connected == CHANNEL_SUCCESS) && (data_size < PACKET_RING_DATA_SIZE)) ? CHANNEL_NOT_PERMITTED : connected;
 }
 
 void RingInterface::Resume(const LinkState &link)

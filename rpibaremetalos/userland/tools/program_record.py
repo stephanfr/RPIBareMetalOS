@@ -18,7 +18,8 @@ The text has one item a line, and a word that begins with '#' starts a comment:
     serve NAME [ATTRIBUTE]...                               not an application's
     channel NAME [ATTRIBUTE]...
     system NAME [ATTRIBUTE]...                              not a driver's
-    with-tests ENTRY                                        one of the last four, left out without --with-tests
+    run NAME                                                at-boot or background: not an application's
+    with-tests ENTRY                                        one of the last five, left out without --with-tests
 
 An attribute is a name, alone or followed by its value: a number (64 KB), a path (/etc) or "text in quotes".  Whether a
 device, a channel, a right or an attribute exists is the kernel's to say.
@@ -35,7 +36,7 @@ import sys
 from dataclasses import dataclass
 
 KINDS = ('driver', 'service', 'application')
-ENTRY_TYPES = ('device', 'serve', 'channel', 'system')
+ENTRY_TYPES = ('device', 'serve', 'channel', 'system', 'run')
 VALUE_TYPES = ('none', 'number', 'text')
 UNITS = {'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3}
 NAME = re.compile(r'[a-z0-9][a-z0-9-]*')
@@ -237,7 +238,7 @@ def parse_attributes(words, index, constants):
 
 def parse_entry(words, kind, constants):
     if not words or words[0][1] or words[0][0] not in ENTRY_TYPES:
-        raise RecordError('expected device, serve, channel or system')
+        raise RecordError('expected device, serve, channel, system or run')
 
     if len(words) < 2 or words[1][1]:
         raise RecordError('expected an entry name')
@@ -255,6 +256,9 @@ def parse_entry(words, kind, constants):
 
     if words[0][0] == 'system' and kind == 'driver':
         raise RecordError('a system entry is not in a driver')
+
+    if words[0][0] == 'run' and kind == 'application':
+        raise RecordError('a run entry is not in an application')
 
     return Entry(words[0][0], name, parse_attributes(words, 2, constants))
 

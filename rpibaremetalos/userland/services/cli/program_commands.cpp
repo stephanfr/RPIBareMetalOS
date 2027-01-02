@@ -7,6 +7,7 @@
 #include "commands.h"
 #include "events.h"
 #include "inspect.h"
+#include "management.h"
 #include "program_control.h"
 #include "program_record.h"
 
@@ -64,8 +65,47 @@ namespace
             return "channel";
         case PROGRAM_ENTRY_SYSTEM:
             return "system";
+        case PROGRAM_ENTRY_RUN:
+            return "run";
         default:
             return "?";
+        }
+    }
+
+    void Load(const Kind &kind, CommandParser &parser, Session &session)
+    {
+        line_buffer line;
+
+        const char *name = parser.NextToken();
+
+        if (name == nullptr)
+        {
+            session << minstd::format(line, "Usage: {} load NAME, for a {} whose file was copied to the card since the start\n", kind.word_, kind.word_);
+            return;
+        }
+
+        const LoadAnswer answer = RequestLoad(string_view(name), kind.id_);
+
+        switch (answer.result_)
+        {
+        case MANAGEMENT_SUCCESS:
+            session << minstd::format(line, "{} '{}' loaded and started: see `list {}s`\n", kind.capitalized_, name, kind.word_);
+            break;
+        case MANAGEMENT_NO_DEVICE:
+            session << minstd::format(line, "{} '{}' loaded, but this board has no device for it\n", kind.capitalized_, name);
+            break;
+        case MANAGEMENT_EXISTS:
+            session << minstd::format(line, "There is a driver or service '{}' already: use `{} swap {}` for a new version\n", name, kind.word_, name);
+            break;
+        case MANAGEMENT_NOT_FOUND:
+            session << minstd::format(line, "There is no file for a {} '{}' in /{}s\n", kind.word_, name, kind.word_);
+            break;
+        case MANAGEMENT_REFUSED:
+            session << minstd::format(line, "{} '{}' refused: {}\n", kind.capitalized_, name, answer.reason_);
+            break;
+        default:
+            session << minstd::format(line, "{} '{}' not loaded: the kernel's answer was {}\n", kind.capitalized_, name, answer.result_);
+            break;
         }
     }
 
@@ -187,6 +227,16 @@ void ListGrants(CommandParser &parser, Session &session)
     {
         session << minstd::format(line, "No driver or service '{}' is running\n", name);
     }
+}
+
+void LoadDriver(CommandParser &parser, Session &session)
+{
+    Load(DRIVER, parser, session);
+}
+
+void LoadService(CommandParser &parser, Session &session)
+{
+    Load(SERVICE, parser, session);
 }
 
 void SwapDriver(CommandParser &parser, Session &session)

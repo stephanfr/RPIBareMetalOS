@@ -1,4 +1,4 @@
-program network service version 9
+program network service version 10
 memory  5 MB                    # 4 MB of it for TCP's buffers on a Pi 4 or 5
 state-layout 2                  # NETWORK_STATE_LAYOUT
 serve   network understands "connect listen-tcp listen-any udp lookup ping status connections"

@@ -269,7 +269,7 @@ namespace
     TEST(EntryReaderTests, EntriesComeBackInOrderAsBuilt)
     {
         const uint32_t types[] = {PROGRAM_ENTRY_DEVICE, PROGRAM_ENTRY_SERVE, PROGRAM_ENTRY_SYSTEM, PROGRAM_ENTRY_CHANNEL};
-        const minstd::string_view names[] = {DEVICE_NAME_USB, CHANNEL_NAME_WIFI, SYSTEM_NAME_INSPECT, ChannelName(ChannelId::TEST_ECHO)};
+        const minstd::string_view names[] = {DEVICE_NAME_USB, CHANNEL_NAME_WIFI, SYSTEM_NAME_INSPECT, CHANNEL_NAME_TEST_ECHO};
 
         for (size_t i = 0; i < 4; i++)
         {

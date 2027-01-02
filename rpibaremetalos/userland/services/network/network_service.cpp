@@ -478,7 +478,18 @@ extern "C" int main(const StartInformation *start)
 
         RingInterface &nic = nics[i].emplace(NICS[i].name_, loop, secrets.tokens_[i], __os_dynamic_heap_resource);
 
-        if (!nic.Connect(NICS[i].channel_))
+        const int connected = nic.Connect(NICS[i].channel_);
+
+        //  A channel that isn't the system's is there only once the card has its driver.
+
+        if (connected == CHANNEL_NO_SERVER)
+        {
+            nics[i].reset();
+            sc_Write("network service: a NIC has no driver on the card, and is left out\n");
+            continue;
+        }
+
+        if (connected != CHANNEL_SUCCESS)
         {
             Fail("a NIC's channel refused it");
         }

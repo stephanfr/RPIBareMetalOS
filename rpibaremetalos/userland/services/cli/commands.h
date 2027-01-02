@@ -32,6 +32,8 @@ void ShowDeviceTree(cli::CommandParser &parser, Session &session);
 void ListDrivers(cli::CommandParser &parser, Session &session);
 void ListServices(cli::CommandParser &parser, Session &session);
 void ListGrants(cli::CommandParser &parser, Session &session);
+void LoadDriver(cli::CommandParser &parser, Session &session);
+void LoadService(cli::CommandParser &parser, Session &session);
 void SwapDriver(cli::CommandParser &parser, Session &session);
 void SwapService(cli::CommandParser &parser, Session &session);
 
@@ -68,6 +70,7 @@ void WiFi(cli::CommandParser &parser, Session &session);
 //  Tests of the services, through their channels.  Each ends with "PASS: ..." or "FAIL: ...".
 
 void TestFilesystem(cli::CommandParser &parser, Session &session);
+void TestLoad(cli::CommandParser &parser, Session &session);
 void TestNet(cli::CommandParser &parser, Session &session);
 void TestNetService(cli::CommandParser &parser, Session &session);
 void TestRights(cli::CommandParser &parser, Session &session);

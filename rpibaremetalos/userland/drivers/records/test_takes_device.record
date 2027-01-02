@@ -1,0 +1,3 @@
+program test-takes-device driver version 1
+device  sd-card                     # the system's own
+serve   test-takes-device

@@ -15,13 +15,9 @@
 #include "devices/log.h"
 #include "devices/physical_timer.h"
 #include "devices/power_manager.h"
-#include "devices/rng_proxy.h"
-#include "devices/sd_card_setup.h"
 #include "devices/std_streams.h"
-#include "devices/usb_chip.h"
 #include "devices/user_devices.h"
 #include "devices/user_device_registry.h"
-#include "devices/video/screen.h"
 #include "devices/wifi_chip.h"
 #include "heaps.h"
 #include "platform/page_buffer.h"
@@ -32,10 +28,12 @@
 #include "services/stats_db/kernel_statistic_ids.h"
 #include "services/stats_db/stats_db.h"
 #include "services/system_program.h"
+#include "task/append_only_list.h"
 #include "task/channel_graph.h"
 #include "task/channel_registry.h"
 #include "task/channels.h"
 #include "task/io_doorbell.h"
+#include "task/mutex.h"
 #include "task/runnable.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
@@ -77,43 +75,10 @@ namespace
     constexpr milliseconds BUNDLE_PROGRAMS_LIMIT(20000);
     constexpr milliseconds BUNDLE_PROGRAMS_POLL(10);
 
-    bool Always()
-    {
-        return true;
-    }
-
 #ifdef WITH_TESTS
-    constexpr ChannelSet TEST_NIC_CHANNEL = ChannelId::TEST_NIC;
     constexpr unsigned long TEST_NIC_ARGUMENT = NETWORK_ARGUMENT_TEST_NIC;
-
-    minstd::atomic<unsigned long> test_echo_flags{0};
-
-    unsigned long EchoDriverCase()
-    {
-        return 19 | (test_echo_flags.exchange(0) << 8);
-    }
-
-    constexpr minstd::string_view TEST_ECHO_FILES[] = {"drivers/test_echo.drv", "drivers/test_echo_altered.drv", "drivers/hw_rng.drv",
-                                                       "drivers/no_such_file.drv", "drivers/test_echo_failing.drv", "drivers/test_echo_no_device.drv", "drivers/test_echo_no_channel.drv"};
-
-    minstd::atomic<uint32_t> test_echo_file{static_cast<uint32_t>(TestEchoFile::GENUINE)};
-
-    //  The file that a program about to be read from 'path' starts from.
-
-    minstd::string_view FileToRead(uint32_t id, minstd::string_view path)
-    {
-        const uint32_t test_file = (id == static_cast<uint32_t>(ProgramId::TEST_ECHO)) ? test_echo_file.exchange(0) : 0;
-
-        return (test_file != 0) ? TEST_ECHO_FILES[test_file] : path;
-    }
 #else
-    constexpr ChannelSet TEST_NIC_CHANNEL;
     constexpr unsigned long TEST_NIC_ARGUMENT = 0;
-
-    minstd::string_view FileToRead(uint32_t, minstd::string_view path)
-    {
-        return path;
-    }
 #endif
 
     unsigned long NetworkServiceArgument()
@@ -132,81 +97,79 @@ namespace
 
     constexpr uint64_t CLI_MAX_HEAP = 8 * 1024 * 1024;
 
-    constexpr ChannelSet CLI_CALLS = ChannelSet(ChannelId::FILESYSTEM, ChannelId::NETWORK, ChannelId::USB) | TEST_NIC_CHANNEL;
+    constexpr ChannelSet CLI_CALLS = {ChannelId::FILESYSTEM, ChannelId::NETWORK, ChannelId::USB};
     constexpr SystemGroups CLI_SYSTEM = MANAGEMENT_GROUPS | SystemGroups(SystemGroup::INSPECT, SystemGroup::CONSOLE_INPUT);
 
-#ifdef WITH_TESTS
-    constexpr DeviceDriver TEST_ECHO({.name_ = "test-echo", .file_ = TEST_ECHO_FILES[0], .serves_ = ChannelId::TEST_ECHO, .argument_ = EchoDriverCase},
-                                     UserDeviceId::TEST_TIMER);
+    //  The system's own.  Their names, channels and devices are theirs alone.
 
-    constexpr DeviceDriver TEST_NIC({.name_ = "test-nic", .file_ = "drivers/test_nic.drv", .serves_ = ChannelId::TEST_NIC}, {});
-#endif
+    constexpr DeviceDriver HW_RNG({.name_ = "hw-rng", .file_ = "drivers/hw_rng.drv", .at_boot_ = true}, UserDeviceId::HW_RNG, ChannelId::HW_RNG);
 
-    constexpr DeviceDriver HW_RNG({.name_ = "hw-rng", .file_ = "drivers/hw_rng.drv", .serves_ = ChannelId::HW_RNG, .start_at_boot_ = HardwareRNGPresent},
-                                  UserDeviceId::HW_RNG);
+    constexpr DeviceDriver CONSOLE({.name_ = "console", .file_ = "drivers/console.drv", .bundled_ = "bundle:console", .at_boot_ = true},
+                                   UserDeviceId::CONSOLE_UART, ChannelId::CONSOLE);
 
-    constexpr DeviceDriver CONSOLE({.name_ = "console", .file_ = "drivers/console.drv", .bundled_ = "bundle:console", .serves_ = ChannelId::CONSOLE,
-                                    .start_at_boot_ = Always},
-                                   UserDeviceId::CONSOLE_UART);
+    constexpr DeviceDriver VIDEO({.name_ = "video", .file_ = "drivers/video.drv", .bundled_ = "bundle:video", .at_boot_ = true, .optional_ = true, .background_ = true},
+                                 UserDeviceId::FRAMEBUFFER, ChannelId::VIDEO);
 
-    constexpr DeviceDriver VIDEO({.name_ = "video", .file_ = "drivers/video.drv", .bundled_ = "bundle:video", .serves_ = ChannelId::VIDEO,
-                                  .argument_ = VideoDriverArgument, .start_at_boot_ = ScreenPresent, .optional_ = true, .background_ = true},
-                                 UserDeviceId::FRAMEBUFFER);
+    constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .at_boot_ = true},
+                                   UserDeviceId::SD_CARD, ChannelId::SD_CARD);
 
-    constexpr DeviceDriver SD_CARD({.name_ = "sd-card", .file_ = "drivers/sd_card.drv", .bundled_ = "bundle:sd-card", .serves_ = ChannelId::SD_CARD,
-                                    .argument_ = SDCardDriverArgument, .start_at_boot_ = Always},
-                                   UserDeviceId::SD_CARD);
+    constexpr DeviceDriver WIFI({.name_ = "wifi", .file_ = "drivers/wifi.drv"}, UserDeviceId::WIFI_SDIO, ChannelId::WIFI);
 
-    constexpr DeviceDriver WIFI({.name_ = "wifi", .file_ = "drivers/wifi.drv", .serves_ = ChannelId::WIFI, .argument_ = WiFiDriverArgument},
-                                UserDeviceId::WIFI_SDIO, CycleWiFiPower);
+    constexpr DeviceDriver USB({.name_ = "usb", .file_ = "drivers/usb.drv", .at_boot_ = true}, UserDeviceId::USB, ChannelId::USB);
 
-    constexpr DeviceDriver USB({.name_ = "usb", .file_ = "drivers/usb.drv", .serves_ = ChannelId::USB, .argument_ = UsbDriverArgument,
-                                .start_at_boot_ = UsbPresent},
-                               UserDeviceId::USB, CycleUsbPower);
+    constexpr Service FILESYSTEM({.name_ = "filesystem", .file_ = "services/filesystem.svc", .bundled_ = "bundle:filesystem", .at_boot_ = true},
+                                 ChannelId::FILESYSTEM, ChannelId::SD_CARD, FILESYSTEM_MAX_HEAP);
 
-    constexpr Service FILESYSTEM({.name_ = "filesystem", .file_ = "services/filesystem.svc", .bundled_ = "bundle:filesystem",
-                                  .serves_ = ChannelId::FILESYSTEM, .calls_ = ChannelId::SD_CARD, .start_at_boot_ = Always},
-                                 FILESYSTEM_MAX_HEAP);
+    constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .argument_ = NetworkServiceArgument, .at_boot_ = true},
+                              ChannelId::NETWORK, ChannelId::WIFI, NETWORK_MAX_HEAP);
 
-    constexpr Service NETWORK({.name_ = "network", .file_ = "services/network.svc", .serves_ = ChannelId::NETWORK,
-                               .calls_ = TEST_NIC_CHANNEL | ChannelId::WIFI, .argument_ = NetworkServiceArgument, .start_at_boot_ = Always},
-                              NETWORK_MAX_HEAP);
-
-    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli", .calls_ = CLI_CALLS}, CLI_MAX_HEAP, CLI_SYSTEM);
+    constexpr Service COMMAND_LINE({.name_ = "cli", .file_ = "services/cli.svc", .bundled_ = "bundle:cli"}, {}, CLI_CALLS, CLI_MAX_HEAP, CLI_SYSTEM);
 
     //  In ProgramId's order
 
-    constexpr minstd::reference_wrapper<const SystemProgram> PROGRAMS[] = {
-#ifdef WITH_TESTS
-        TEST_ECHO, TEST_NIC,
-#endif
-        HW_RNG, CONSOLE, VIDEO, SD_CARD, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
+    constexpr minstd::reference_wrapper<const SystemProgram> SYSTEM_PROGRAMS[] = {HW_RNG, CONSOLE, VIDEO, SD_CARD, WIFI, USB, FILESYSTEM, NETWORK, COMMAND_LINE};
 
-    static_assert(sizeof(PROGRAMS) / sizeof(PROGRAMS[0]) == static_cast<uint32_t>(ProgramId::COUNT), "a definition per program");
+    constexpr uint32_t SYSTEM_PROGRAM_COUNT = static_cast<uint32_t>(ProgramId::SYSTEM_COUNT);
 
-    constexpr const SystemProgram &ProgramOf(uint32_t id)
-    {
-        return PROGRAMS[id].get();
-    }
+    static_assert(sizeof(SYSTEM_PROGRAMS) / sizeof(SYSTEM_PROGRAMS[0]) == SYSTEM_PROGRAM_COUNT, "a definition per program");
 
     //  The kernel refuses a cycle when a program opens its channel; this finds one here at build time.
 
+    struct SystemCallGraph
+    {
+        ChannelCalls calls_[static_cast<uint32_t>(ChannelId::SYSTEM_COUNT)] = {};
+
+        constexpr ChannelCalls &Of(ChannelId id)
+        {
+            return calls_[static_cast<uint32_t>(id)];
+        }
+
+        template <typename Action>
+        constexpr void ForEach(Action &&action)
+        {
+            for (ChannelCalls &channel : calls_)
+            {
+                action(channel);
+            }
+        }
+    };
+
     constexpr bool ProgramsFormACycle()
     {
-        ChannelCallGraph calls = {};
+        SystemCallGraph graph;
 
-        for (const SystemProgram &program : PROGRAMS)
+        for (const SystemProgram &program : SYSTEM_PROGRAMS)
         {
-            program.Served().ForEach([&calls, &program](ChannelId id)
+            program.Served().ForEach([&graph, &program](ChannelId id)
                                      {
-                                         calls[static_cast<size_t>(id)] = program.Called();
+                                         graph.Of(id).calls_ = program.Called();
                                          return true;
                                      });
         }
 
-        for (const SystemProgram &program : PROGRAMS)
+        for (const SystemProgram &program : SYSTEM_PROGRAMS)
         {
-            if (WouldFormCycle(calls, program.Served(), program.Called()))
+            if (WouldFormCycle(graph, program.Served(), program.Called()))
             {
                 return true;
             }
@@ -467,6 +430,11 @@ namespace
 
         ProgramHandover handover_;
 
+#ifdef WITH_TESTS
+        minstd::string_view next_file_;             //  a literal, written before has_next_file_ is set
+        minstd::atomic<bool> has_next_file_{false};
+#endif
+
         ProgramState State() const
         {
             return static_cast<ProgramState>(state_.load(minstd::memory_order_acquire));
@@ -573,7 +541,89 @@ namespace
         }
     };
 
-    ProgramSlot slots[static_cast<uint32_t>(ProgramId::COUNT)];
+    //  One that is known from its file.  What the definition refers to is here too, so it stays where it is.
+
+    class FoundProgram
+    {
+    public:
+        FoundProgram(const NewProgramFile &program, minstd::string_view file)
+            : name_(program.name_.data(), program.name_.length()),
+              file_(file.data(), file.length()),
+              program_(program.kind_,
+                       {.name_ = minstd::string_view(name_.data(), name_.length()),
+                        .file_ = minstd::string_view(file_.data(), file_.length()),
+                        .bundled_ = {},
+                        .at_boot_ = program.file_.grants_.at_boot_,
+                        .background_ = program.file_.grants_.background_},
+                       MostOf(program))
+        {
+        }
+
+        const SystemProgram &Program() const
+        {
+            return program_;
+        }
+
+        ProgramSlot &Slot()
+        {
+            return slot_;
+        }
+
+    private:
+        const minstd::fixed_string<PROGRAM_NAME_LENGTH> name_;
+        const minstd::fixed_string<MAX_FILENAME_LENGTH> file_;
+        const SystemProgram program_;
+        ProgramSlot slot_;
+
+        //  Of a later file: no other channel to serve and no other device, as they have been checked against the other programs' here.
+
+        static ProgramLimits MostOf(const NewProgramFile &program)
+        {
+            ProgramLimits most = LimitsOfKind(program.kind_);
+
+            most.serves_any_other_ = false;
+            most.serves_ = program.file_.grants_.table_.Served();
+            most.devices_ = {};
+
+            for (const UserDeviceId device : program.file_.grants_.table_.Devices())
+            {
+                most.devices_.Add(device);
+            }
+
+            return most;
+        }
+    };
+
+    ProgramSlot system_slots[SYSTEM_PROGRAM_COUNT];
+    AppendOnlyList<FoundProgram> found_programs;
+    task::Mutex registration_lock;
+
+    uint32_t ProgramCount()
+    {
+        return SYSTEM_PROGRAM_COUNT + found_programs.Size();
+    }
+
+    //  'id' is below ProgramCount().
+
+    FoundProgram &FoundProgramAt(uint32_t id)
+    {
+        return found_programs.At(id - SYSTEM_PROGRAM_COUNT)->get();
+    }
+
+    const SystemProgram &ProgramOf(uint32_t id)
+    {
+        return (id < SYSTEM_PROGRAM_COUNT) ? SYSTEM_PROGRAMS[id].get() : FoundProgramAt(id).Program();
+    }
+
+    ProgramSlot &SlotAt(uint32_t id)
+    {
+        return (id < SYSTEM_PROGRAM_COUNT) ? system_slots[id] : FoundProgramAt(id).Slot();
+    }
+
+    bool Exists(ProgramId id)
+    {
+        return static_cast<uint32_t>(id) < ProgramCount();
+    }
 
     task::IODoorbell manager_doorbell;
 
@@ -584,11 +634,11 @@ namespace
     public:
         void Run() override
         {
-            for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+            for (uint32_t id = 0; id < ProgramCount(); id++)
             {
                 if (ProgramOf(id).StartsAtBoot())
                 {
-                    slots[id].wanted_.store(true, minstd::memory_order_release);
+                    SlotAt(id).wanted_.store(true, minstd::memory_order_release);
                 }
             }
 
@@ -598,13 +648,13 @@ namespace
                 bool timed = false;
                 time_point<nanoseconds> next_wake;
 
-                for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+                for (uint32_t id = 0; id < ProgramCount(); id++)
                 {
                     Step(id, now);
 
                     time_point<nanoseconds> slot_wake;
 
-                    if (slots[id].NextWake(slot_wake) && (!timed || (slot_wake < next_wake)))
+                    if (SlotAt(id).NextWake(slot_wake) && (!timed || (slot_wake < next_wake)))
                     {
                         timed = true;
                         next_wake = slot_wake;
@@ -629,7 +679,7 @@ namespace
     private:
         static void Step(uint32_t id, time_point<nanoseconds> now)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
 
             if ((slot.Other().Id() != 0) && slot.Other().Released() && (slot.Phase() == SwapPhase::NONE))
             {
@@ -642,7 +692,7 @@ namespace
 
         static void StepProgram(uint32_t id, time_point<nanoseconds> now)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
             ProgramProcess &process = slot.Serving();
             const SystemProgram &program = ProgramOf(id);
             const bool wanted = slot.wanted_.load(minstd::memory_order_acquire);
@@ -653,6 +703,7 @@ namespace
             {
             case ProgramState::STOPPED:
             case ProgramState::REFUSED:
+            case ProgramState::NO_DEVICE:          //  only ever reported, for STOPPED
                 slot.swap_requested_.store(false, minstd::memory_order_release);
 
                 if (wanted && (!program.OnTheCard() || boot_filesystem_served.load(minstd::memory_order_acquire)))
@@ -763,10 +814,10 @@ namespace
 
             if (ProgramOf(id).OnTheCard())
             {
-                slots[id].files_.Forget();
+                SlotAt(id).files_.Forget();
             }
 
-            slots[id].SetState(state);
+            SlotAt(id).SetState(state);
         }
 
         //  The file the program was started from, once its process has loaded it.
@@ -793,7 +844,7 @@ namespace
 
         static void RollBack(uint32_t id)
         {
-            if (slots[id].files_.RollBack())
+            if (SlotAt(id).files_.RollBack())
             {
                 NoteRollBack(id);
             }
@@ -801,7 +852,7 @@ namespace
 
         static void NoteRollBack(uint32_t id)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
             const uint32_t failed = slot.version_.load();
 
             slot.NoteVersion();
@@ -826,7 +877,7 @@ namespace
 
         static void StepSwap(uint32_t id, time_point<nanoseconds> now)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
             ProgramProcess &other = slot.Other();
             const SystemProgram &program = ProgramOf(id);
 
@@ -1008,7 +1059,7 @@ namespace
 
         static void StepParking(uint32_t id, time_point<nanoseconds> now)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
             const ChannelSet &channels = ProgramOf(id).Served();
 
             if (slot.Phase() != SwapPhase::NONE)
@@ -1045,14 +1096,14 @@ namespace
 
         static void ParkThroughRestart(uint32_t id)
         {
-            ParkCallersWhenServerExits(ProgramOf(id).Served(), (slots[id].next_delay_ < MAX_PARKED_DELAY) ? RESTART_PARK_LIMIT : milliseconds(0));
+            ParkCallersWhenServerExits(ProgramOf(id).Served(), (SlotAt(id).next_delay_ < MAX_PARKED_DELAY) ? RESTART_PARK_LIMIT : milliseconds(0));
         }
 
         //  Discards the swap's other process.  Admission stays as it is.
 
         static void FailSwap(uint32_t id, const char *reason)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
 
             LogWarning("%s '%s' not swapped: %s\n", ToString(ProgramOf(id).Kind()).data(), ProgramOf(id).Name().data(), reason);
 
@@ -1093,7 +1144,7 @@ namespace
 
         static void Kill(uint32_t id, bool restarting)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
             ProgramProcess &process = slot.Serving();
 
             if (restarting)
@@ -1125,7 +1176,7 @@ namespace
 
         static void Launch(uint32_t id, time_point<nanoseconds> now)
         {
-            ProgramSlot &slot = slots[id];
+            ProgramSlot &slot = SlotAt(id);
 
             ParkThroughRestart(id);
             CloseChannelAdmissionUntilServed(ProgramOf(id).Served(), RESTART_PARK_LIMIT);
@@ -1142,13 +1193,25 @@ namespace
             slot.SetState(ProgramState::RUNNING);
         }
 
+#ifdef WITH_TESTS
+        static minstd::string_view FileToRead(ProgramSlot &slot, minstd::string_view path)
+        {
+            return slot.has_next_file_.exchange(false, minstd::memory_order_acq_rel) ? slot.next_file_ : path;
+        }
+#else
+        static minstd::string_view FileToRead(ProgramSlot &, minstd::string_view path)
+        {
+            return path;
+        }
+#endif
+
         //  From 'kept', or if that is empty from the file 'path' names.
 
         static bool Fork(uint32_t id, ProgramProcess &process, time_point<nanoseconds> now, minstd::string_view path, minstd::byte_view kept)
         {
             const SystemProgram &program = ProgramOf(id);
 
-            minstd::fixed_string<MAX_FILENAME_LENGTH> file((kept.empty() ? FileToRead(id, path) : path).data());
+            minstd::fixed_string<MAX_FILENAME_LENGTH> file((kept.empty() ? FileToRead(SlotAt(id), path) : path).data());
 
             process.released_.store(false, minstd::memory_order_release);
 
@@ -1172,7 +1235,7 @@ namespace
             }
 
             program_starts.Increment();
-            slots[id].starts_.fetch_add(1);
+            SlotAt(id).starts_.fetch_add(1);
 
             process.task_id_ = forked.Value();
             process.killed_ = false;
@@ -1201,11 +1264,11 @@ namespace
 
     minstd::optional<minstd::reference_wrapper<ProgramSlot>> SlotOf(const task::TaskImpl &task)
     {
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+        for (uint32_t id = 0; id < ProgramCount(); id++)
         {
             if (task.Runs(ProgramOf(id).Expected()))
             {
-                return minstd::reference_wrapper<ProgramSlot>(slots[id]);
+                return minstd::reference_wrapper<ProgramSlot>(SlotAt(id));
             }
         }
 
@@ -1215,7 +1278,7 @@ namespace
 
 bool StartProgramManager()
 {
-    auto forked = task::GetTaskManager().ForkKernelTask(&manager_task, task::TaskDefinition{"program manager"});
+    auto forked = task::GetTaskManager().ForkKernelTask(&manager_task, task::TaskDefinition{"program manager", PROGRAM_MANAGER_PRIORITY});
 
     if (forked.Failed())
     {
@@ -1228,9 +1291,9 @@ bool StartProgramManager()
 
 void StartProgram(ProgramId id)
 {
-    if (id < ProgramId::COUNT)
+    if (Exists(id))
     {
-        slots[static_cast<uint32_t>(id)].wanted_.store(true, minstd::memory_order_release);
+        SlotAt(static_cast<uint32_t>(id)).wanted_.store(true, minstd::memory_order_release);
 
         //  After 'wanted_', or the manager could let the callers go for a program that isn't coming.
 
@@ -1241,25 +1304,25 @@ void StartProgram(ProgramId id)
 
 void StopProgram(ProgramId id)
 {
-    if (id < ProgramId::COUNT)
+    if (Exists(id))
     {
-        slots[static_cast<uint32_t>(id)].wanted_.store(false, minstd::memory_order_release);
+        SlotAt(static_cast<uint32_t>(id)).wanted_.store(false, minstd::memory_order_release);
         manager_doorbell.Ring();
     }
 }
 
 void RestartProgram(ProgramId id)
 {
-    if (id < ProgramId::COUNT)
+    if (Exists(id))
     {
-        slots[static_cast<uint32_t>(id)].restart_requested_.store(true, minstd::memory_order_release);
+        SlotAt(static_cast<uint32_t>(id)).restart_requested_.store(true, minstd::memory_order_release);
         manager_doorbell.Ring();
     }
 }
 
 void RestartServer(ChannelId channel)
 {
-    for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+    for (uint32_t id = 0; id < ProgramCount(); id++)
     {
         if (ProgramOf(id).Served().Contains(channel))
         {
@@ -1270,13 +1333,13 @@ void RestartServer(ChannelId channel)
 
 bool SwapProgram(ProgramId id, SwapState state)
 {
-    if ((id >= ProgramId::COUNT) || (slots[static_cast<uint32_t>(id)].State() != ProgramState::RUNNING))
+    if (!Exists(id) || (SlotAt(static_cast<uint32_t>(id)).State() != ProgramState::RUNNING))
     {
         return false;
     }
 
-    slots[static_cast<uint32_t>(id)].drop_requested_.store(state == SwapState::DROP, minstd::memory_order_release);
-    slots[static_cast<uint32_t>(id)].swap_requested_.store(true, minstd::memory_order_release);
+    SlotAt(static_cast<uint32_t>(id)).drop_requested_.store(state == SwapState::DROP, minstd::memory_order_release);
+    SlotAt(static_cast<uint32_t>(id)).swap_requested_.store(true, minstd::memory_order_release);
     manager_doorbell.Ring();
 
     return true;
@@ -1284,7 +1347,7 @@ bool SwapProgram(ProgramId id, SwapState state)
 
 minstd::optional<ProgramId> FindProgram(minstd::string_view name)
 {
-    for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+    for (uint32_t id = 0; id < ProgramCount(); id++)
     {
         if (ProgramOf(id).Name() == name)
         {
@@ -1295,30 +1358,128 @@ minstd::optional<ProgramId> FindProgram(minstd::string_view name)
     return minstd::nullopt;
 }
 
-#ifdef WITH_TESTS
-void SetTestEchoFlags(unsigned long flags)
+uint32_t NumberOfPrograms()
 {
-    test_echo_flags.store(flags);
+    return ProgramCount();
 }
 
-void SetTestEchoFile(TestEchoFile file)
+bool StartsAtBoot(ProgramId id)
 {
-    test_echo_file.store(static_cast<uint32_t>(file));
+    return Exists(id) && ProgramOf(static_cast<uint32_t>(id)).StartsAtBoot();
+}
+
+bool IsSystemProgramsFile(minstd::string_view file)
+{
+    for (const SystemProgram &program : SYSTEM_PROGRAMS)
+    {
+        if (program.CardFile() == file)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+RegisterProgramResult RegisterProgram(const NewProgramFile &program, minstd::string_view file)
+{
+    using Code = RegisterProgramResultCodes;
+
+    const GrantTable &grants = program.file_.grants_.table_;
+
+    LockGuard guard(registration_lock);
+
+    if (FindProgram(program.name_))
+    {
+        return minstd::unexpected(Code::NAME_TAKEN);
+    }
+
+    //  One of the system's is taken whether or not its program runs.
+
+    if (!grants.Served().ForEach([](ChannelId id) { return !ShapeOfChannel(id); }))
+    {
+        return minstd::unexpected(Code::CHANNEL_TAKEN);
+    }
+
+    for (uint32_t id = 0; id < ProgramCount(); id++)
+    {
+        for (const UserDeviceId device : grants.Devices())
+        {
+            if (ProgramOf(id).Devices().Contains(device))
+            {
+                return minstd::unexpected(Code::DEVICE_TAKEN);
+            }
+        }
+    }
+
+    if (file.length() > MAX_FILENAME_LENGTH)
+    {
+        return minstd::unexpected(Code::NO_MEMORY);
+    }
+
+    //  A channel can't be taken back, so without memory for the rest it stays taken until the next boot.
+
+    if (!grants.Served().ForEach([&program](ChannelId id) { return AddChannel(id, ShapeByServer(program.file_.grants_.entries_, ChannelName(id))); }))
+    {
+        return minstd::unexpected(Code::NO_MEMORY);
+    }
+
+    const auto added = found_programs.Append(program, file);
+
+    if (!added)
+    {
+        return minstd::unexpected(Code::NO_MEMORY);
+    }
+
+    return static_cast<ProgramId>(SYSTEM_PROGRAM_COUNT + added->index_);
+}
+
+minstd::string_view ToString(RegisterProgramResultCodes code)
+{
+    switch (code)
+    {
+    case RegisterProgramResultCodes::SUCCESS:
+        return "registered";
+    case RegisterProgramResultCodes::NAME_TAKEN:
+        return "there is a driver or service of that name already";
+    case RegisterProgramResultCodes::CHANNEL_TAKEN:
+        return "another program serves its channel";
+    case RegisterProgramResultCodes::DEVICE_TAKEN:
+        return "another program has its device";
+    case RegisterProgramResultCodes::NO_MEMORY:
+        return "there is no memory for it";
+    }
+
+    return "unknown result";
+}
+
+#ifdef WITH_TESTS
+void SetNextProgramFile(ProgramId id, minstd::string_view file)
+{
+    if (Exists(id))
+    {
+        ProgramSlot &slot = SlotAt(static_cast<uint32_t>(id));
+
+        slot.next_file_ = file;
+        slot.has_next_file_.store(true, minstd::memory_order_release);
+    }
 }
 #endif
 
 ProgramStatus GetProgramStatus(ProgramId id)
 {
-    if (id >= ProgramId::COUNT)
+    if (!Exists(id))
     {
         return ProgramStatus{"", ProgramKind::DRIVER, ProgramState::STOPPED, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}};
     }
 
-    const ProgramSlot &slot = slots[static_cast<uint32_t>(id)];
+    const ProgramSlot &slot = SlotAt(static_cast<uint32_t>(id));
 
     const SystemProgram &program = ProgramOf(static_cast<uint32_t>(id));
 
-    return ProgramStatus{program.Name().data(), program.Kind(), slot.State(), slot.Serving().Id(), slot.starts_.load(),
+    const bool no_device = (slot.State() == ProgramState::STOPPED) && !program.DevicesPresent();
+
+    return ProgramStatus{program.Name().data(), program.Kind(), no_device ? ProgramState::NO_DEVICE : slot.State(), slot.Serving().Id(), slot.starts_.load(),
                         slot.exits_.load(), slot.kills_.load(), slot.last_restart_delay_ms_.load(), slot.swaps_.load(), slot.failed_swaps_.load(),
                         slot.rollbacks_.load(), slot.version_.load(), slot.last_swap_failure_};
 }
@@ -1335,6 +1496,8 @@ const char *ToString(ProgramState state)
         return "restart pending";
     case ProgramState::REFUSED:
         return "refused";
+    case ProgramState::NO_DEVICE:
+        return "no device";
     default:
         return "unknown";
     }
@@ -1347,9 +1510,11 @@ void NotifyProcessReleased(uint32_t process_id)
         return;
     }
 
-    for (ProgramSlot &slot : slots)
+    const uint32_t count = ProgramCount();
+
+    for (uint32_t id = 0; id < count; id++)
     {
-        for (ProgramProcess &process : slot.processes_)
+        for (ProgramProcess &process : SlotAt(id).processes_)
         {
             if (process.Id() == process_id)
             {
@@ -1379,7 +1544,7 @@ bool AwaitBundlePrograms()
 {
     milliseconds waited(0);
 
-    for (const SystemProgram &program : PROGRAMS)
+    for (const SystemProgram &program : SYSTEM_PROGRAMS)
     {
         while (program.Required() && !Serving(program))
         {

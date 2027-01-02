@@ -284,7 +284,7 @@ namespace
     {
         EntryPage<ProgramInformation> page(destination);
 
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ProgramId::COUNT); id++)
+        for (uint32_t id = 0; id < NumberOfPrograms(); id++)
         {
             page.Add([id](ProgramInformation &entry)
             {

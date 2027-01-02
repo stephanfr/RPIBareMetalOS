@@ -18,6 +18,7 @@
 #include "heaps.h"
 #include "net/network.h"
 #include "platform/hypervisor.h"
+#include "services/program_finder.h"
 #include "services/program_manager.h"
 #include "task/runnable.h"
 #include "task/task_impl.h"
@@ -88,6 +89,56 @@ namespace
         }
 
         return SwapProgram(*id, (swap.drop_state_ != 0) ? SwapState::DROP : SwapState::PASS_ON) ? MANAGEMENT_SUCCESS : MANAGEMENT_NOT_RUNNING;
+    }
+
+    //  On the caller's task, which may wait for the filesystem service.
+
+    int Load(uint64_t request, uint64_t length)
+    {
+        ManagementLoad load;
+
+        if (const int copied = CopyRequest(load, request, length); copied != MANAGEMENT_SUCCESS)
+        {
+            return copied;
+        }
+
+        if (((load.kind_ != PROGRAM_KIND_DRIVER) && (load.kind_ != PROGRAM_KIND_SERVICE)) || (load.reserved_ != 0))
+        {
+            return MANAGEMENT_BAD_REQUEST;
+        }
+
+        const minstd::string_view name = TextOf(load.program_);
+
+        if (FindProgram(name))
+        {
+            return MANAGEMENT_EXISTS;
+        }
+
+        const LoadNewProgramResult loaded = LoadNewProgram(name, static_cast<ProgramKind>(load.kind_));
+
+        if (loaded)
+        {
+            if (GetProgramStatus(*loaded).state == ProgramState::NO_DEVICE)
+            {
+                return MANAGEMENT_NO_DEVICE;
+            }
+
+            StartProgram(*loaded);
+
+            return MANAGEMENT_SUCCESS;
+        }
+
+        if (loaded.result_code() == LoadNewProgramResultCodes::NOT_FOUND)
+        {
+            return MANAGEMENT_NOT_FOUND;
+        }
+
+        const minstd::string_view reason = loaded.error_info().value_or(minstd::string_view());
+
+        memset(load.reason_, 0, sizeof(load.reason_));
+        memcpy(load.reason_, reason.data(), minstd::min(reason.length(), sizeof(load.reason_) - 1));
+
+        return task::CopyToUserSpaceFromKernelSpace(request, &load, sizeof(load)) ? MANAGEMENT_REFUSED : MANAGEMENT_BAD_ADDRESS;
     }
 
 #ifdef WITH_TESTS
@@ -276,6 +327,9 @@ int Manage(const task::TaskImpl &task, uint32_t operation, uint64_t request, uin
 
     case MANAGEMENT_SWAP_PROGRAM:
         return Swap(request, length);
+
+    case MANAGEMENT_LOAD_PROGRAM:
+        return Load(request, length);
 
     case MANAGEMENT_UPDATE_HYPERVISOR:
         return UpdateHypervisor(request, length);

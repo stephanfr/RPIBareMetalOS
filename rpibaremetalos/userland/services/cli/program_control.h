@@ -5,6 +5,7 @@
 #pragma once
 
 #include <optional>
+#include <fixed_string>
 #include <string_view>
 
 #include "inspection.h"
@@ -16,6 +17,16 @@ minstd::optional<ProgramInformation> InspectProgram(minstd::string_view name);
 //  False if the program isn't running.  With 'drop_state' its clients lose what it keeps for them.
 
 bool RequestSwap(minstd::string_view name, bool drop_state = false);
+
+//  Takes in and starts a PROGRAM_KIND_* whose file has been copied to the card.  MANAGEMENT_*, and with MANAGEMENT_REFUSED why.
+
+struct LoadAnswer
+{
+    int result_;
+    minstd::fixed_string<127> reason_;
+};
+
+LoadAnswer RequestLoad(minstd::string_view name, uint32_t kind);
 
 #ifdef WITH_TESTS
 

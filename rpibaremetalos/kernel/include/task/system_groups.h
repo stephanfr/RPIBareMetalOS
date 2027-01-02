@@ -78,6 +78,7 @@ constexpr minstd::optional<SystemGroup> GroupOfOperation(uint32_t operation)
     case MANAGEMENT_REBOOT:
         return SystemGroup::POWER;
 
+    case MANAGEMENT_LOAD_PROGRAM:
     case MANAGEMENT_SWAP_PROGRAM:
     case MANAGEMENT_PROGRAM:
         return SystemGroup::PROGRAMS;

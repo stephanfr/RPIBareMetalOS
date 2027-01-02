@@ -11,6 +11,7 @@
 #include <format>
 #include <mutex>
 
+#include "devices/user_device_setup.h"
 #include "devices/console_proxy.h"
 #include "devices/physical_timer.h"
 #include "devices/usb_chip.h"
@@ -19,6 +20,7 @@
 #include "devices/video/screen.h"
 #include "devices/rng_entity.h"
 #include "services/program_manager.h"
+#include "services/system_program.h"
 #include "signed_image.h"
 #include "task/channels.h"
 #include "task/embedded_images.h"
@@ -158,7 +160,7 @@ namespace cli::commands
 
         while (state.completed_workers.load() < NUM_WORKERS)
         {
-            PhysicalTimer::Wait(milliseconds(10));
+            task::Task::GetTask().SleepFor(milliseconds(10));
 
             auto elapsed_ms = minstd::chrono::duration_cast<minstd::chrono::milliseconds>(
                 PhysicalTimer::Now() - start).count();
@@ -435,7 +437,7 @@ namespace cli::commands
                 while (!(*args)[i].is_done)
                 {
                     task::Task::GetTask().Yield();
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(10));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(10));
                     timeout_counter++;
                     if(timeout_counter > 5000) { // 50 seconds max fallback wait
                         context << minstd::format(buffer, "Task {} timed out.\n", i);
@@ -565,7 +567,7 @@ namespace cli::commands
             while (!args.is_done)
             {
                 task::Task::GetTask().Yield();
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(10));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(10));
                 if (++ticks > 1000)
                 {
                     context << "FAIL: task did not complete within timeout\n";
@@ -647,7 +649,7 @@ namespace cli::commands
             for (uint32_t poll = 0; poll < SETTLE_MAX_POLLS; poll++)
             {
                 task::Task::GetTask().Yield();
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(SETTLE_POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(SETTLE_POLL_MS));
 
                 const uint64_t now = GetMemoryManager().FreePages();
 
@@ -1466,11 +1468,16 @@ namespace cli::commands
 
         //  Forks runnable pinned to core, or reports the failure.  The id is valid only on success.
 
-        bool ForkPinned(CLISessionContext &context, Runnable &runnable, const char *name, uint32_t core, UUID &id)
+        //  For a task that measures time.  A task's counter stays below twice its priority, so one that hardly runs preempts any driver at this,
+        //      and isn't late for a busy one.
+
+        constexpr uint32_t TIMING_PRIORITY = 2 * PROGRAM_MANAGER_PRIORITY;
+
+        bool ForkPinned(CLISessionContext &context, Runnable &runnable, const char *name, uint32_t core, UUID &id, uint32_t priority = 1)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            auto result = task::GetTaskManager().ForkKernelTask(&runnable, task::TaskDefinition{name, 1, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
+            auto result = task::GetTaskManager().ForkKernelTask(&runnable, task::TaskDefinition{name, priority, DEFAULT_TASK_STACK_SIZE_IN_BYTES, task::CoreMask(1ULL << core)});
 
             if (result.Failed())
             {
@@ -1650,7 +1657,7 @@ namespace cli::commands
 
                 if (!values_seen)
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -1710,7 +1717,7 @@ namespace cli::commands
 
                 if (!(removed && freed))
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -1780,7 +1787,7 @@ namespace cli::commands
 
                 if (report == 0)
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -2561,7 +2568,7 @@ namespace cli::commands
                     while (ElapsedMilliseconds(round_start) < (int64_t)round_seconds * 1000)
                     {
                         task::Task::GetTask().Yield();
-                        PhysicalTimer::Wait(minstd::chrono::milliseconds(10));
+                        task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(10));
                     }
                 }
 
@@ -2595,7 +2602,7 @@ namespace cli::commands
                 while (!all_done() && (ElapsedMilliseconds(stop_start) < STOP_TIMEOUT_MS))
                 {
                     task::Task::GetTask().Yield();
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(10));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(10));
                 }
 
                 if (all_done())
@@ -3032,17 +3039,26 @@ namespace cli::commands
 
         task::Task &self = task::Task::GetTask();
 
-        //  Single sleeps by this task.
+        //  Single sleeps.
 
         const uint64_t single_sleeps_ms[] = {1, 10, 100};
 
         for (uint64_t sleep_ms : single_sleeps_ms)
         {
-            const auto start = PhysicalTimer::Now();
+            Sleeper sleeper;
+            UUID id;
 
-            self.SleepFor(milliseconds(sleep_ms));
+            sleeper.Initialize(sleep_ms);
 
-            failures += CheckElapsed(context, "CLI task", sleep_ms, ElapsedMicroseconds(start));
+            if (!ForkPinned(context, sleeper, "Sleeper", GetCoreID(), id, TIMING_PRIORITY))
+            {
+                failures++;
+                continue;
+            }
+
+            JoinTask(context, id);
+
+            failures += CheckElapsed(context, "one sleeper", sleep_ms, sleeper.ElapsedUs());
         }
 
         //  A sleeping task is not scheduled.
@@ -3080,7 +3096,7 @@ namespace cli::commands
             {
                 sleepers[i].Initialize(10 + (10 * (i % 8)));
 
-                forked[i] = ForkPinned(context, sleepers[i], "Sleeper", i % core_count, ids[i]);
+                forked[i] = ForkPinned(context, sleepers[i], "Sleeper", i % core_count, ids[i], TIMING_PRIORITY);
                 failures += forked[i] ? 0 : 1;
             }
 
@@ -4541,7 +4557,7 @@ namespace cli::commands
 
                 if (!ready)
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -5175,7 +5191,7 @@ namespace cli::commands
                     }
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
         }
 
@@ -5242,7 +5258,7 @@ namespace cli::commands
                     return true;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return false;
@@ -5298,7 +5314,7 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const int result = GetChannel(ChannelId::TEST_ECHO).Call(request, request_length, reply, reply_capacity, reply_length, timeout);
+            const int result = GetChannel(TestEchoChannel()).Call(request, request_length, reply, reply_capacity, reply_length, timeout);
 
             if (result != expected)
             {
@@ -5373,8 +5389,8 @@ namespace cli::commands
             call.data_in = in;
             call.data_in_capacity = sizeof(in);
 
-            const int expected = (length > GetChannel(ChannelId::TEST_ECHO).DataSize()) ? CHANNEL_TOO_LONG : CHANNEL_SUCCESS;
-            const int result = GetChannel(ChannelId::TEST_ECHO).Call(call, CALL_TIMEOUT);
+            const int expected = (length > GetChannel(TestEchoChannel()).DataSize()) ? CHANNEL_TOO_LONG : CHANNEL_SUCCESS;
+            const int result = GetChannel(TestEchoChannel()).Call(call, CALL_TIMEOUT);
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
@@ -5444,7 +5460,7 @@ namespace cli::commands
                     return last_exited == client;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return false;
@@ -5495,7 +5511,7 @@ namespace cli::commands
 
             AwaitReport(held);
             failures += Failures(context, held, "a channel client to kill");
-            PhysicalTimer::Wait(minstd::chrono::milliseconds(100));
+            task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(100));
 
             const auto killed_at = PhysicalTimer::UptimeSinceBoot();
             auto task = task::GetTaskManager().FindTask(held.task_id);
@@ -5514,7 +5530,7 @@ namespace cli::commands
                 failures++;
             }
 
-            PhysicalTimer::Wait(minstd::chrono::milliseconds(2100));
+            task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(2100));
 
             if (!AwaitClientExit(context, 2, held.process_id))
             {
@@ -5539,7 +5555,7 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            task::Channel &channel = GetChannel(ChannelId::TEST_ECHO);
+            task::Channel &channel = GetChannel(TestEchoChannel());
 
             uint8_t reply[16] = {};
             size_t reply_length = 0;
@@ -5664,15 +5680,15 @@ namespace cli::commands
         {
             for (uint32_t poll = 0; poll < MAX_POLLS; poll++)
             {
-                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
-                const uint32_t server = GetChannel(ChannelId::TEST_ECHO).Server();
+                const ProgramStatus status = GetProgramStatus(TestEcho());
+                const uint32_t server = GetChannel(TestEchoChannel()).Server();
 
                 if ((status.state == ProgramState::RUNNING) && (server != 0) && (server != previous) && (server == status.process_id))
                 {
                     return server;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return 0;
@@ -5702,7 +5718,7 @@ namespace cli::commands
                     return status.process_id;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return 0;
@@ -5717,7 +5733,7 @@ namespace cli::commands
                     return true;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return false;
@@ -5732,15 +5748,15 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(TestEcho());
 
-            if ((before.state != ProgramState::STOPPED) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+            if ((before.state != ProgramState::STOPPED) || (GetChannel(TestEchoChannel()).Server() != 0))
             {
                 context << minstd::format(buffer, "  FAIL: the test-echo driver is {}, not stopped and unserved\n", ToString(before.state));
                 return 1;
             }
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
 
             //  Before the driver serves: the call waits for it.
 
@@ -5751,7 +5767,7 @@ namespace cli::commands
             if (process_id == 0)
             {
                 context << "  FAIL: the program manager never started the test-echo driver\n";
-                StopProgram(ProgramId::TEST_ECHO);
+                StopProgram(TestEcho());
                 return failures + 1;
             }
 
@@ -5770,13 +5786,13 @@ namespace cli::commands
                 if (restarted == 0)
                 {
                     context << "  FAIL: the program manager did not restart the crashed driver\n";
-                    StopProgram(ProgramId::TEST_ECHO);
+                    StopProgram(TestEcho());
                     return failures + 1;
                 }
 
                 process_id = restarted;
 
-                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(TestEcho());
 
                 if ((status.exits != before.exits + crash + 1) || (status.starts != before.starts + crash + 2) ||
                     (status.last_restart_delay_ms != expected_delays[crash]))
@@ -5799,11 +5815,11 @@ namespace cli::commands
 
                 const bool started = Start(context, without_right, CASE_23, CASE_23_HUNG_WITHOUT_RIGHT, test_programs::ECHO_CLIENT);
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(500));
 
                 if (Start(context, client, CASE_23, CASE_23_HUNG, test_programs::ECHO_RESTARTER))
                 {
-                    PhysicalTimer::Wait(minstd::chrono::seconds(10));
+                    task::Task::GetTask().SleepFor(minstd::chrono::seconds(10));
                     AwaitReport(client);
                     Finish(context, client);
                     failures += Failures(context, client, "a client that restarts a hung driver");
@@ -5811,7 +5827,7 @@ namespace cli::commands
                 else
                 {
                     failures++;
-                    RestartProgram(ProgramId::TEST_ECHO);
+                    RestartProgram(TestEcho());
                 }
 
                 if (started)
@@ -5831,12 +5847,12 @@ namespace cli::commands
             if (unhung == 0)
             {
                 context << "  FAIL: the program manager did not kill and restart the hung driver\n";
-                StopProgram(ProgramId::TEST_ECHO);
+                StopProgram(TestEcho());
                 return failures + 1;
             }
 
             {
-                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(TestEcho());
 
                 if ((status.kills != before.kills + 1) || (status.exits != before.exits + 3) || (status.last_restart_delay_ms != 400))
                 {
@@ -5850,15 +5866,15 @@ namespace cli::commands
 
             //  Stopped: killed while it waits for a request, and stays down.
 
-            StopProgram(ProgramId::TEST_ECHO);
+            StopProgram(TestEcho());
 
-            const bool stopped = AwaitStopped(ProgramId::TEST_ECHO);
+            const bool stopped = AwaitStopped(TestEcho());
 
-            PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
+            task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(500));
 
-            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus after = GetProgramStatus(TestEcho());
 
-            if (!stopped || (after.state != ProgramState::STOPPED) || (after.process_id != 0) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0) ||
+            if (!stopped || (after.state != ProgramState::STOPPED) || (after.process_id != 0) || (GetChannel(TestEchoChannel()).Server() != 0) ||
                 (after.kills != before.kills + 2))
             {
                 context << minstd::format(buffer, "  FAIL: the stopped driver is {}, process {}, after {} kill(s)\n", ToString(after.state), after.process_id,
@@ -5875,14 +5891,14 @@ namespace cli::commands
 
             //  Started again after a stop, the driver's first crash restarts it after the shortest delay.
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
 
             const uint32_t started_again = AwaitManagedEcho(0);
 
             failures += EndTheDriver(context, ECHO_OP_CRASH, "a crash after a stop and a start");
 
             const bool restarted_again = (started_again != 0) && (AwaitManagedEcho(started_again) != 0);
-            const uint32_t delay_ms = GetProgramStatus(ProgramId::TEST_ECHO).last_restart_delay_ms;
+            const uint32_t delay_ms = GetProgramStatus(TestEcho()).last_restart_delay_ms;
 
             if (!restarted_again || (delay_ms != 100))
             {
@@ -5890,9 +5906,9 @@ namespace cli::commands
                 failures++;
             }
 
-            StopProgram(ProgramId::TEST_ECHO);
+            StopProgram(TestEcho());
 
-            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            if (!AwaitStopped(TestEcho()))
             {
                 context << "  FAIL: the driver did not stop a second time\n";
                 failures++;
@@ -5906,7 +5922,8 @@ namespace cli::commands
             return failures;
         }
 
-        //  Echoes back to back from its own task, each with a timeout shorter than a caller may be parked for.
+        //  Echoes back to back from its own task, each with a timeout shorter than a caller may be parked for.  The timeout runs on while the task
+        //      waits for the core, so it has a driver's priority: no less, or a busy driver keeps it waiting, and no more, or it does that to its own.
 
         class EchoStream : public Runnable
         {
@@ -5925,7 +5942,7 @@ namespace cli::commands
                     size_t reply_length = 0;
 
                     const auto started = PhysicalTimer::UptimeSinceBoot();
-                    const int result = GetChannel(ChannelId::TEST_ECHO).Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
+                    const int result = GetChannel(TestEchoChannel()).Call(request, sizeof(request), reply, sizeof(reply), reply_length, TIMEOUT);
                     const uint32_t took_ms = static_cast<uint32_t>(duration_cast<milliseconds>(PhysicalTimer::UptimeSinceBoot() - started).count());
 
                     longest_ms_.store((took_ms > longest_ms_.load()) ? took_ms : longest_ms_.load());
@@ -5956,7 +5973,7 @@ namespace cli::commands
 
                 while (!stopped_.load(minstd::memory_order_acquire))
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -5983,7 +6000,7 @@ namespace cli::commands
 
                 while (!stopped_.load(minstd::memory_order_acquire) && (calls_.load() < calls + 2))
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(1));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(1));
                 }
 
                 return longest_ms_.exchange(0);
@@ -6011,7 +6028,7 @@ namespace cli::commands
                     return status.swaps == before.swaps + 1;
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             return false;
@@ -6024,13 +6041,13 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
 
-            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(TestEcho());
 
-            SetTestEchoFlags(flags);
+            SetTestTimerFlags(flags);
 
-            const bool asked = SwapProgram(ProgramId::TEST_ECHO, state);
-            const bool swapped = asked && AwaitSwap(ProgramId::TEST_ECHO, before);
-            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
+            const bool asked = SwapProgram(TestEcho(), state);
+            const bool swapped = asked && AwaitSwap(TestEcho(), before);
+            const ProgramStatus after = GetProgramStatus(TestEcho());
 
             if (!asked || (swapped != expected) || (after.failed_swaps != before.failed_swaps + (expected ? 0 : 1)) ||
                 ((after.process_id == before.process_id) != same_process))
@@ -6072,19 +6089,19 @@ namespace cli::commands
 
             constexpr uint32_t SWAPS = 5;
 
-            if (SwapProgram(ProgramId::TEST_ECHO))
+            if (SwapProgram(TestEcho()))
             {
                 context << "  FAIL: a swap of a stopped driver was not refused\n";
                 failures++;
             }
 
-            SetTestEchoFlags(CASE_19_SLOW_TO_QUIESCE);
-            StartProgram(ProgramId::TEST_ECHO);
+            SetTestTimerFlags(CASE_19_SLOW_TO_QUIESCE);
+            StartProgram(TestEcho());
 
             if (AwaitManagedEcho(0) == 0)
             {
                 context << "  FAIL: the driver to swap never started\n";
-                StopProgram(ProgramId::TEST_ECHO);
+                StopProgram(TestEcho());
                 return failures + 1;
             }
 
@@ -6094,10 +6111,10 @@ namespace cli::commands
 
             stream.Reset();
 
-            if (task::GetTaskManager().ForkKernelTask(&stream, "echo stream").Failed())
+            if (task::GetTaskManager().ForkKernelTask(&stream, task::TaskDefinition{"echo stream", DRIVER_PRIORITY}).Failed())
             {
                 context << "  FAIL: the stream of echoes could not be forked\n";
-                StopProgram(ProgramId::TEST_ECHO);
+                StopProgram(TestEcho());
                 return failures + 1;
             }
 
@@ -6130,7 +6147,7 @@ namespace cli::commands
             failures += CheckPassedState(context, 0, "a swap that dropped the state");
 
             const uint32_t called_off_ms = stream.TakeLongest();
-            const ProgramStatus before_death = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus before_death = GetProgramStatus(TestEcho());
 
             failures += CheckSwap(context, CASE_19_DIES_ADOPTING, false, false, "a new process that exits once it has taken over");
 
@@ -6176,24 +6193,24 @@ namespace cli::commands
 
             //  Stopped during a swap: both processes go, and nobody stays parked.
 
-            SetTestEchoFlags(CASE_19_NEVER_READY);
+            SetTestTimerFlags(CASE_19_NEVER_READY);
 
-            const bool asked = SwapProgram(ProgramId::TEST_ECHO);
+            const bool asked = SwapProgram(TestEcho());
 
-            PhysicalTimer::Wait(minstd::chrono::milliseconds(200));
-            StopProgram(ProgramId::TEST_ECHO);
+            task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(200));
+            StopProgram(TestEcho());
 
             const uint8_t request[1] = {ECHO_OP_ECHO};
             uint8_t reply[4] = {};
             size_t reply_length = 0;
 
-            if (!asked || !AwaitStopped(ProgramId::TEST_ECHO))
+            if (!asked || !AwaitStopped(TestEcho()))
             {
                 context << "  FAIL: the driver did not stop during a swap\n";
                 failures++;
             }
 
-            SetTestEchoFlags(0);
+            SetTestTimerFlags(0);
 
             failures += Call(context, request, sizeof(request), reply, sizeof(reply), reply_length, CALL_TIMEOUT, CHANNEL_NO_SERVER,
                              "a call after the driver stopped during a swap");
@@ -6214,32 +6231,32 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            for (const TestEchoFile file : {TestEchoFile::ALTERED, TestEchoFile::ANOTHER_DRIVERS, TestEchoFile::MISSING})
+            for (const minstd::string_view file : {test_echo_files::ALTERED, test_echo_files::ANOTHER_DRIVERS, test_echo_files::MISSING})
             {
-                const uint32_t starts = GetProgramStatus(ProgramId::TEST_ECHO).starts;
+                const uint32_t starts = GetProgramStatus(TestEcho()).starts;
 
-                SetTestEchoFile(file);
-                StartProgram(ProgramId::TEST_ECHO);
+                SetNextProgramFile(TestEcho(), file);
+                StartProgram(TestEcho());
 
-                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetProgramStatus(ProgramId::TEST_ECHO).starts == starts) ||
-                                                               (GetProgramStatus(ProgramId::TEST_ECHO).state != ProgramState::REFUSED)); poll++)
+                for (uint32_t poll = 0; (poll < MAX_POLLS) && ((GetProgramStatus(TestEcho()).starts == starts) ||
+                                                               (GetProgramStatus(TestEcho()).state != ProgramState::REFUSED)); poll++)
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
 
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(300));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(300));
 
-                const ProgramStatus status = GetProgramStatus(ProgramId::TEST_ECHO);
+                const ProgramStatus status = GetProgramStatus(TestEcho());
 
-                if ((status.state != ProgramState::REFUSED) || (status.starts != starts + 1) || (GetChannel(ChannelId::TEST_ECHO).Server() != 0))
+                if ((status.state != ProgramState::REFUSED) || (status.starts != starts + 1) || (GetChannel(TestEchoChannel()).Server() != 0))
                 {
-                    context << minstd::format(buffer, "  FAIL: a driver from bad file {} is {}, after {} start(s)\n", static_cast<uint32_t>(file),
+                    context << minstd::format(buffer, "  FAIL: a driver from '{}' is {}, after {} start(s)\n", file,
                                               ToString(status.state), status.starts - starts);
                     failures++;
                 }
             }
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
 
             if (AwaitManagedEcho(0) == 0)
             {
@@ -6248,14 +6265,14 @@ namespace cli::commands
             }
             else
             {
-                SetTestEchoFile(TestEchoFile::ALTERED);
+                SetNextProgramFile(TestEcho(), test_echo_files::ALTERED);
                 failures += CheckSwap(context, 0, false, true, "a swap to a file that is refused");
                 failures += CheckEcho(context, 16);
             }
 
-            StopProgram(ProgramId::TEST_ECHO);
+            StopProgram(TestEcho());
 
-            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            if (!AwaitStopped(TestEcho()))
             {
                 context << "  FAIL: the driver did not stop\n";
                 failures++;
@@ -6276,7 +6293,7 @@ namespace cli::commands
         {
             uint32_t failures = 0;
 
-            const auto owns_timer = []() { return UserDeviceOwner(UserDeviceId::TEST_TIMER) == GetProgramStatus(ProgramId::TEST_ECHO).process_id; };
+            const auto owns_timer = []() { return UserDeviceOwner(UserDeviceId::TEST_TIMER) == GetProgramStatus(TestEcho()).process_id; };
 
             const auto check = [&context, &failures](bool passed, const char *what)
             {
@@ -6287,37 +6304,37 @@ namespace cli::commands
                 }
             };
 
-            const auto check_refused = [&](TestEchoFile file, const char *label)
+            const auto check_refused = [&](minstd::string_view file, const char *label)
             {
-                SetTestEchoFile(file);
+                SetNextProgramFile(TestEcho(), file);
                 failures += CheckSwap(context, 0, false, true, label);
-                check(GetProgramStatus(ProgramId::TEST_ECHO).last_swap_failure == "the new version may not use a channel or device that the running one has", label);
+                check(GetProgramStatus(TestEcho()).last_swap_failure == "the new version may not use a channel or device that the running one has", label);
                 failures += CheckEcho(context, 16);
             };
 
-            SetTestEchoFlags(CASE_19_OPENS_TIMER);
-            StartProgram(ProgramId::TEST_ECHO);
+            SetTestTimerFlags(CASE_19_OPENS_TIMER);
+            StartProgram(TestEcho());
             failures += CheckEcho(context, 16);
             check(owns_timer(), "the driver did not open the test timer");
 
-            check_refused(TestEchoFile::NO_CHANNEL, "a swap to a version that may not serve the channel");
-            check_refused(TestEchoFile::NO_DEVICE, "a swap to a version that may not open the device");
+            check_refused(test_echo_files::NO_CHANNEL, "a swap to a version that may not serve the channel");
+            check_refused(test_echo_files::NO_DEVICE, "a swap to a version that may not open the device");
             check(owns_timer(), "the driver lost the test timer in a refused swap");
 
             failures += CheckSwap(context, 0, true, false, "a swap with an open device");
             failures += CheckEcho(context, 16);
             check(owns_timer(), "the device was not passed on in a swap");
 
-            StopProgram(ProgramId::TEST_ECHO);
-            check(AwaitStopped(ProgramId::TEST_ECHO) && AwaitRelease(UserDeviceId::TEST_TIMER), "the driver did not stop and give its device back");
+            StopProgram(TestEcho());
+            check(AwaitStopped(TestEcho()) && AwaitRelease(UserDeviceId::TEST_TIMER), "the driver did not stop and give its device back");
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
             failures += CheckEcho(context, 16);
-            SetTestEchoFile(TestEchoFile::NO_DEVICE);
+            SetNextProgramFile(TestEcho(), test_echo_files::NO_DEVICE);
             failures += CheckSwap(context, 0, true, false, "a swap to a version without a device that isn't open");
             failures += CheckEcho(context, 16);
-            StopProgram(ProgramId::TEST_ECHO);
-            check(AwaitStopped(ProgramId::TEST_ECHO), "the driver did not stop");
+            StopProgram(TestEcho());
+            check(AwaitStopped(TestEcho()), "the driver did not stop");
 
             if (failures == 0)
             {
@@ -6335,27 +6352,27 @@ namespace cli::commands
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             uint32_t failures = 0;
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
             failures += CheckEcho(context, 16);
 
-            SetTestEchoFile(TestEchoFile::FAILING);
+            SetNextProgramFile(TestEcho(), test_echo_files::FAILING);
             failures += CheckSwap(context, 0, false, true, "a swap to a version that can't read the state");
 
-            const ProgramStatus before = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus before = GetProgramStatus(TestEcho());
 
-            SetTestEchoFile(TestEchoFile::FAILING);
+            SetNextProgramFile(TestEcho(), test_echo_files::FAILING);
 
-            const bool swapped = SwapProgram(ProgramId::TEST_ECHO, SwapState::DROP) && AwaitSwap(ProgramId::TEST_ECHO, before);
-            const ProgramStatus failing = GetProgramStatus(ProgramId::TEST_ECHO);
+            const bool swapped = SwapProgram(TestEcho(), SwapState::DROP) && AwaitSwap(TestEcho(), before);
+            const ProgramStatus failing = GetProgramStatus(TestEcho());
 
-            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetProgramStatus(ProgramId::TEST_ECHO).rollbacks == before.rollbacks); poll++)
+            for (uint32_t poll = 0; swapped && (poll < 2 * MAX_POLLS) && (GetProgramStatus(TestEcho()).rollbacks == before.rollbacks); poll++)
             {
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             failures += CheckEcho(context, 16);
 
-            const ProgramStatus after = GetProgramStatus(ProgramId::TEST_ECHO);
+            const ProgramStatus after = GetProgramStatus(TestEcho());
 
             if (!swapped || (before.version == 0) || (failing.version == before.version) || (after.version != before.version) ||
                 (after.rollbacks != before.rollbacks + 1) || (after.exits != before.exits + 3) || (after.last_restart_delay_ms != 100))
@@ -6370,9 +6387,9 @@ namespace cli::commands
                                           after.exits - before.exits, after.version);
             }
 
-            StopProgram(ProgramId::TEST_ECHO);
+            StopProgram(TestEcho());
 
-            if (!AwaitStopped(ProgramId::TEST_ECHO))
+            if (!AwaitStopped(TestEcho()))
             {
                 context << "  FAIL: the driver did not stop\n";
                 failures++;
@@ -6504,7 +6521,7 @@ namespace cli::commands
 
                 if (!recovered)
                 {
-                    PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                    task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 }
             }
 
@@ -6543,7 +6560,7 @@ namespace cli::commands
             {
                 asked = (digit == SWAP_AT) ? SwapProgram(ProgramId::CONSOLE) : asked;
                 context << minstd::format(buffer, "{}", digit % 10);
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(5));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(5));
             }
 
             const bool swapped = asked && AwaitSwap(ProgramId::CONSOLE, before);
@@ -6579,11 +6596,14 @@ namespace cli::commands
 
             context << "  console: written before its driver is killed\n";
 
+            //  A driver killed between sending a byte and saying so has it sent again, which would spoil the line.
+
+            FlushConsole();
             RestartProgram(ProgramId::CONSOLE);
 
             //  After the manager's line about the kill, and well before the reaper releases the driver.
 
-            PhysicalTimer::Wait(minstd::chrono::milliseconds(300));
+            task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(300));
 
             context << "  console: written while its driver restarts\n";
 
@@ -6591,7 +6611,7 @@ namespace cli::commands
 
             for (uint32_t poll = 0; (restarted != 0) && (poll < MAX_POLLS) && (GetChannel(ChannelId::CONSOLE).Server() != restarted); poll++)
             {
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
             }
 
             context << "  console: written after its driver restarted\n";
@@ -6927,7 +6947,7 @@ namespace cli::commands
 
             for (uint32_t poll = 1; (poll < MAX_POLLS) && (Listed(devices) != expected); poll++)
             {
-                PhysicalTimer::Wait(minstd::chrono::milliseconds(POLL_MS));
+                task::Task::GetTask().SleepFor(minstd::chrono::milliseconds(POLL_MS));
                 devices = UsbList();
             }
 

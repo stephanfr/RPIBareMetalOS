@@ -59,6 +59,16 @@ bool RequestSwap(string_view name, bool drop_state)
     return SetName(request.program_, name) && (sc_Manage(MANAGEMENT_SWAP_PROGRAM, &request, sizeof(request)) == MANAGEMENT_SUCCESS);
 }
 
+LoadAnswer RequestLoad(string_view name, uint32_t kind)
+{
+    ManagementLoad request = {.program_ = {}, .kind_ = kind, .reserved_ = 0, .reason_ = {}};
+
+    const int result = SetName(request.program_, name) ? sc_Manage(MANAGEMENT_LOAD_PROGRAM, &request, sizeof(request)) : MANAGEMENT_NOT_FOUND;
+    const string_view reason = TextOf(request.reason_);
+
+    return {.result_ = result, .reason_ = minstd::fixed_string<127>(reason.data(), reason.length())};
+}
+
 #ifdef WITH_TESTS
 bool StartProgram(string_view name)
 {

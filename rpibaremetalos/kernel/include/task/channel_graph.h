@@ -4,45 +4,62 @@
 
 #pragma once
 
-#include <array>
+#include <stdint.h>
 
 #include "task/channel_registry.h"
 
-//  Which channels each channel's server calls, by ChannelId.  A service that called itself, through others or not, would
-//      wait for its own reply until it timed out, so a cycle is refused.
+//  Which channels each channel's server calls.  A service that called itself, through others or not, would wait for its own reply
+//      until it timed out, so a cycle is refused.
 
-using ChannelCallGraph = minstd::array<ChannelSet, static_cast<size_t>(ChannelId::COUNT)>;
-
-//  'from', and every channel their servers call in turn.
-
-constexpr ChannelSet ReachableChannels(const ChannelCallGraph &calls, const ChannelSet &from)
+struct ChannelCalls
 {
-    ChannelSet reached = from;
-
-    for (;;)
+    typedef enum class Visit : uint32_t
     {
-        ChannelSet next = reached;
+        NOT_REACHED = 0,
+        REACHED,
+        FOLLOWED,
+    } Visit;
 
-        reached.ForEach([&calls, &next](ChannelId id)
-                        {
-                            next = next | calls[static_cast<size_t>(id)];
-                            return true;
-                        });
+    ChannelSet calls_;                      //  by the process that serves the channel
+    Visit visit_ = Visit::NOT_REACHED;      //  WouldFormCycle()'s own
+};
 
-        if (next == reached)
-        {
-            return reached;
-        }
+//  True if a process that serves 'served' and calls 'server_calls' would call itself.  A graph has Of(ChannelId), the channel's
+//      ChannelCalls, and ForEach(action), for each channel's.  It takes one caller at a time.
 
-        reached = next;
-    }
-}
-
-//  True if a process that serves 'served' and calls 'server_calls' would call itself.
-
-constexpr bool WouldFormCycle(const ChannelCallGraph &calls, const ChannelSet &served, const ChannelSet &server_calls)
+template <typename Graph>
+constexpr bool WouldFormCycle(Graph &graph, const ChannelSet &served, const ChannelSet &server_calls)
 {
-    const ChannelSet reached = ReachableChannels(calls, server_calls);
+    using Visit = ChannelCalls::Visit;
 
-    return !served.ForEach([&reached](ChannelId id) { return !reached.Contains(id); });
+    const auto reach = [&graph](const ChannelSet &channels)
+    {
+        channels.ForEach([&graph](ChannelId id)
+                         {
+                             ChannelCalls &channel = graph.Of(id);
+
+                             channel.visit_ = (channel.visit_ == Visit::NOT_REACHED) ? Visit::REACHED : channel.visit_;
+                             return true;
+                         });
+    };
+
+    graph.ForEach([](ChannelCalls &channel) { channel.visit_ = Visit::NOT_REACHED; });
+    reach(server_calls);
+
+    for (bool more = true; more;)
+    {
+        more = false;
+
+        graph.ForEach([&reach, &more](ChannelCalls &channel)
+                      {
+                          if (channel.visit_ == Visit::REACHED)
+                          {
+                              channel.visit_ = Visit::FOLLOWED;
+                              reach(channel.calls_);
+                              more = true;
+                          }
+                      });
+    }
+
+    return !served.ForEach([&graph](ChannelId id) { return graph.Of(id).visit_ == Visit::NOT_REACHED; });
 }

@@ -365,7 +365,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 10 is back', 'swaps by rights OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1003 exited 3 times, and version 11 is back', 'swaps by rights OK',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK', 'video OK: ',
@@ -389,13 +389,26 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('driver swap', output, "'network' is a service: use `service swap network`")
         output = send_command('service swap wifi')
         check('service swap', output, "'wifi' is a driver: use `driver swap wifi`")
-        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+        listed = {kind: re.findall(r'^([a-z-]+) +(running|stopped|no device)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+        on_this_board = 'running' if machine == 'raspi3b' else 'no device'
 
-        if listed == {'drivers': ['test-echo', 'test-nic', 'hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}:
+        # The system's own first, and then those found on the card, by name: test-boot started at boot, as its record asks.
+        if listed == {'drivers': [('hw-rng', on_this_board), ('console', 'running'), ('video', 'running'), ('sd-card', 'running'), ('wifi', 'no device'),
+                                  ('usb', on_this_board), ('test-boot', 'running'), ('test-echo', 'stopped'), ('test-nic', 'stopped')],
+                      'services': [('filesystem', 'running'), ('network', 'running'), ('cli', 'running')]}:
             print('\nPASS [list drivers, list services]')
         else:
             print(f'\nFAIL [list drivers, list services]: {listed}')
             failures += 1
+
+        # test load -- drivers copied to the card of the running system: bad files refused, each for its reason, and a good one
+        # loaded, called, swapped and stopped.  Then what `driver load` says of one that it can't load.
+        output = send_command('test load', timeout=60)
+        check('test load', output, 'PASS: load test', 'or that take a channel or device, refused',
+              'a driver copied to the card: loaded, called, swapped and stopped')
+        check('driver load', send_command('driver load nothing'), "There is no file for a driver 'nothing' in /drivers")
+        check('driver load', send_command('driver load sd-card'), "There is a driver or service 'sd-card' already")
+        check('service load', send_command('service load nothing'), "There is no file for a service 'nothing' in /services")
 
         # list grants -- what the signed files of the running programs give them, by name and for all.
         output = send_command('list grants network')
@@ -406,6 +419,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         output = send_command('list grants')
         check('list grants', output, 'sd-card (process ', 'serve    sd-card', 'filesystem (process ', 'channel  sd-card restart-server', 'system   console-input',
               'channel  filesystem restart-server read write path / system-files', 'serve    filesystem understands')
+        output = send_command('list grants test-boot')
+        check('list grants', output, 'test-boot (process ', 'run      at-boot', 'run      background', 'serve    test-boot')
         output = send_command('list grants nothing')
         check('list grants', output, "No driver or service 'nothing' is running")
 
@@ -785,8 +800,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # Eleven cases are SUPPOSED to be killed (args 1, 2, 3, 4, 6, 8, 9, 22, 25, 29, 31).  Each announces
         # itself just before the faulting access and prints "NOT KILLED" if it survives, so
         # require every announcement exactly once; the 'NOT KILLED' scan below then proves each
-        # one died.  (The kernel's own "task killed" message is a warning and the OS runs at
-        # log level ERROR, so it is counted by the tasks.user_faults statistic instead, below.)
+        # one died, and the kernel's "task killed" line must name each.
         # A positive case dying early is caught by the "OK" lines above, 'hello from EL0', and
         # the case 4 check.
         for announced in ('case 1: reading the kernel linear map',
@@ -803,6 +817,11 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
             if output.count(announced) != 1:
                 print(f'\nFAIL [test usertask]: expected exactly one "{announced}"')
                 failures += 1
+
+        killed = len(re.findall(r'ERROR .*Exception in User Task - task killed: \S+', output))
+        if killed != 11:
+            print(f'\nFAIL [test usertask]: expected 11 "task killed" errors, got {killed}')
+            failures += 1
 
         check('test usertask', output, 'HYP TRAP core=', ' el=0 esr=0x62')
 
@@ -863,13 +882,14 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # started it again and restarted it five times, each after a kill, twice for a protocol error, and stopped it:
         # 9 starts, 6 restarts, 9 kills, besides the swap counted above.
         # The network service started at boot, and test netclient swapped it twice, stopped it and started it again: 4 starts, 3 kills.
-        # The command line started at boot.
+        # The command line started at boot, and so did the test-boot driver.
+        # test load started the test-late driver, swapped it and stopped it: 2 starts, 2 kills.
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 5 + usb_driver
-        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 3 + 9 + 4 + 1),
+        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 3 + 9 + 4 + 1 + 1 + 2),
                                         (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 7 + 15 + 1 + 6 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 3 + 7 + 4)):
+                                        (50, 'tasks.kills', 7 + 15 + 1 + 6 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 3 + 7 + 4 + 2)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '
@@ -1190,7 +1210,7 @@ def run_release(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
 
         check('list tasks', send_command('list tasks'), ('Kernel Main Task', '\ncli '), ('Kernel CLI',))
 
-        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
+        listed = {kind: re.findall(r'^([a-z-]+) +(?:running|stopped|no device)', send_command(f'list {kind}'), re.MULTILINE) for kind in ('drivers', 'services')}
         wanted = {'drivers': ['hw-rng', 'console', 'video', 'sd-card', 'wifi', 'usb'], 'services': ['filesystem', 'network', 'cli']}
         check(f'list drivers, list services: {listed}', '', () if listed == wanted else (str(wanted),))
 
@@ -1202,6 +1222,7 @@ def run_release(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         check('list directory', send_command('list directory'), (), ('release.txt',))
 
         check('driver swap test-nic', send_command('driver swap test-nic'), ("There is no driver 'test-nic'",))
+        check('driver load test-nic', send_command('driver load test-nic'), ("There is no file for a driver 'test-nic'",))
         check('driver swap sd-card', send_command('driver swap sd-card'), ("Driver 'sd-card' swapped",))
 
         for service in ('filesystem', 'network'):

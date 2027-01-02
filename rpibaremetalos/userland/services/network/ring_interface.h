@@ -45,9 +45,9 @@ public:
 
     RingInterface(minstd::string_view name, const minimaltcpip::stack_platform &clock, uint32_t token, minstd::pmr::memory_resource &frames);
 
-    //  Becomes a client of the NIC's channel, a literal's name.  False if the kernel refuses it.
+    //  Becomes a client of the NIC's channel, a literal's name.  Gives the CHANNEL_* result.
 
-    bool Connect(minstd::string_view channel);
+    int Connect(minstd::string_view channel);
 
     LinkState Link() const
     {

@@ -73,3 +73,11 @@ private:
 
     BootFileResultCode OpenHandle();
 };
+
+//  The file in 'folder' whose name ends in 'extension' and comes first after 'previous', in the order of their bytes: an empty one for the first.
+//      NOT_FOUND after the last.  In lower case, as a volume may list a short name in capitals, and finds a file by either.  It holds no more than that name, so a long folder is listed once for each of its files.  Waits as BootFile does.
+
+using boot_file_name = minstd::fixed_string<MAX_FILENAME_LENGTH>;
+using BootFileNameResult = minstd::value_result<BootFileResultCode, boot_file_name>;
+
+BootFileNameResult NextBootFile(minstd::string_view folder, minstd::string_view extension, minstd::string_view previous);

@@ -14,7 +14,7 @@
 #include "uapi/program_record.h"
 #include "uapi/user_devices.h"
 
-#include "program_file_fixture.h" //  the sd-card driver's record, version 1, and a 100-byte image, signed with the test key
+#include "program_file_fixture.h" //  the sd-card driver's and test-late's record, each with a 100-byte image, signed with the test key
 #include "record_builder.h"
 #include "signing_keys.h"
 
@@ -30,7 +30,7 @@ namespace
 
     constexpr ExpectedProgram NET = {.name_ = "net",
                                      .most_ = {.devices_ = UserDeviceSet{UserDeviceId::HW_RNG, UserDeviceId::USB},
-                                               .serves_ = ChannelSet{ChannelId::TEST_ECHO},
+                                               .serves_ = ChannelSet{ChannelId::VIDEO},
                                                .calls_ = ChannelSet{ChannelId::WIFI, ChannelId::HW_RNG},
                                                .max_heap_ = 0x10000,
                                                .system_ = SystemGroups{SystemGroup::CONSOLE_INPUT}}};
@@ -50,7 +50,19 @@ namespace
         return all;
     }
 
-    //  What a table holds at a program's handle, and COUNT of a handle it has none at.
+    ChannelSet EverySystemChannel()
+    {
+        ChannelSet all;
+
+        for (const ChannelDefinition &channel : SYSTEM_CHANNELS)
+        {
+            all.Add(channel.id_);
+        }
+
+        return all;
+    }
+
+    //  What a table holds at a program's handle, and COUNT or NONE of a handle it has none at.
 
     constexpr UserDeviceId DeviceAt(const GrantTable &table, uint32_t handle)
     {
@@ -63,7 +75,7 @@ namespace
     {
         const minstd::optional<ChannelGrant> grant = table.Channel(handle);
 
-        return grant ? *grant : ChannelGrant{.channel_ = ChannelId::COUNT};
+        return grant ? *grant : ChannelGrant{.channel_ = ChannelId::NONE};
     }
 
     constexpr uint32_t HandleOf(const minstd::optional<uint32_t> handle)
@@ -108,10 +120,11 @@ namespace
         void AllowEverything()
         {
             expected.most_ = {.devices_ = EveryId<UserDeviceId>(),
-                              .serves_ = EveryId<ChannelId>(),
-                              .calls_ = EveryId<ChannelId>(),
+                              .serves_ = EverySystemChannel(),
+                              .calls_ = EverySystemChannel(),
                               .max_heap_ = UINT64_MAX,
-                              .system_ = EveryId<SystemGroup>()};
+                              .system_ = EveryId<SystemGroup>(),
+                              .serves_any_other_ = true};
         }
 
         ProgramGrantsResult Check()
@@ -137,7 +150,7 @@ namespace
         const ChannelGrant serves = {.channel_ = ChannelId::SD_CARD, .serves_ = true};
 
         CHECK_TRUE(serves == GrantAt(table, 0));
-        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::COUNT), static_cast<uint32_t>(GrantAt(table, 1).channel_));
+        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::NONE), static_cast<uint32_t>(GrantAt(table, 1).channel_));
 
         CHECK_EQUAL(static_cast<uint32_t>(UserDeviceId::SD_CARD), static_cast<uint32_t>(DeviceAt(table, 0)));
         CHECK_EQUAL(static_cast<uint32_t>(UserDeviceId::COUNT), static_cast<uint32_t>(DeviceAt(table, 1)));
@@ -219,7 +232,7 @@ namespace
         builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_IPROC_RNG200);
         builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
         builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_BCM2835_RNG);
-        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_TEST_ECHO);
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_VIDEO);
         builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_USB);
 
         const ProgramGrantsResult grants = Check();
@@ -234,14 +247,14 @@ namespace
         CHECK_EQUAL(static_cast<uint32_t>(UserDeviceId::USB), static_cast<uint32_t>(DeviceAt(table, 1)));
 
         const ChannelGrant calls = {.channel_ = ChannelId::WIFI, .serves_ = false};
-        const ChannelGrant serves = {.channel_ = ChannelId::TEST_ECHO, .serves_ = true};
+        const ChannelGrant serves = {.channel_ = ChannelId::VIDEO, .serves_ = true};
 
         CHECK_TRUE(calls == GrantAt(table, 0));
         CHECK_TRUE(serves == GrantAt(table, 1));
-        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::COUNT), static_cast<uint32_t>(GrantAt(table, 2).channel_));
+        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::NONE), static_cast<uint32_t>(GrantAt(table, 2).channel_));
 
         CHECK_TRUE(ChannelSet{ChannelId::WIFI} == table.Called());
-        CHECK_TRUE(ChannelSet{ChannelId::TEST_ECHO} == table.Served());
+        CHECK_TRUE(ChannelSet{ChannelId::VIDEO} == table.Served());
     }
 
     TEST(ProgramRecordTests, AGrantOfAnotherKindsIsRefused)
@@ -306,7 +319,7 @@ namespace
         CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
 
         builder.Clear();
-        builder.Entry(PROGRAM_ENTRY_CHANNEL, ChannelName(ChannelId::TEST_ECHO));
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_USB);
         CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
 
         builder.Clear();
@@ -392,19 +405,24 @@ namespace
         CheckRefused(ProgramFileResultCodes::MALFORMED);
     }
 
-    TEST(ProgramRecordTests, AnUnknownDeviceOrChannelNameIsRefused)
+    TEST(ProgramRecordTests, AnUnknownDeviceIsRefusedAndAnUnknownNameOfAChannelIsAnotherChannel)
     {
         builder.Entry(PROGRAM_ENTRY_DEVICE, "toaster");
         CheckRefused(ProgramFileResultCodes::UNKNOWN_GRANT);
 
         builder.Clear();
         builder.Entry(PROGRAM_ENTRY_CHANNEL, "wif");
-        CheckRefused(ProgramFileResultCodes::UNKNOWN_GRANT);
+
+        const ProgramGrantsResult grants = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(grants));
+        CHECK_FALSE(IsSystemChannel(GrantAt(grants->table_, 0).channel_));
+        CHECK_TRUE(ChannelName(GrantAt(grants->table_, 0).channel_) == "wif");
     }
 
     TEST(ProgramRecordTests, AnEntryOfTypeTheKernelDoesntKnowIsRefused)
     {
-        for (const uint32_t type : {uint32_t{0}, uint32_t{5}, uint32_t{0xFFFF}})
+        for (const uint32_t type : {uint32_t{0}, uint32_t{6}, uint32_t{0xFFFF}})
         {
             builder.Clear();
             builder.Entry(type, DEVICE_NAME_USB);
@@ -533,7 +551,7 @@ namespace
         //  Either of them on a grant of another type.
         builder.Clear();
         builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_WIFI);
-        builder.Attribute("rings");
+        builder.Attribute("restart-server");
         CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
 
         builder.Clear();
@@ -652,7 +670,7 @@ namespace
 
         CHECK_TRUE(serves == GrantAt(table, 0));
         CHECK_TRUE(calls == GrantAt(table, 1));
-        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::COUNT), static_cast<uint32_t>(GrantAt(table, 2).channel_));
+        CHECK_EQUAL(static_cast<uint32_t>(ChannelId::NONE), static_cast<uint32_t>(GrantAt(table, 2).channel_));
 
         CHECK_EQUAL(static_cast<uint32_t>(UserDeviceId::USB), static_cast<uint32_t>(DeviceAt(table, 0)));
         CHECK_EQUAL(static_cast<uint32_t>(UserDeviceId::SD_CARD), static_cast<uint32_t>(DeviceAt(table, 1)));
@@ -749,7 +767,7 @@ namespace
     TEST(ProgramRecordTests, EntriesSizeIsAcceptedOnlyAtAnEntryBoundary)
     {
         builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
-        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_TEST_ECHO);
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_VIDEO);
         builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_USB);
 
         const size_t full = builder.EntriesSize();
@@ -769,8 +787,7 @@ namespace
     TEST(ProgramRecordTests, AnyOtherValueOfAnyByteIsRefusedButInTheProgramsOwnNumbers)
     {
         builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_IPROC_RNG200);
-        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_TEST_ECHO);
-        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_VIDEO);
         CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
 
         uint8_t *const bytes = reinterpret_cast<uint8_t *>(&builder.Record());
@@ -786,11 +803,12 @@ namespace
             {
                 bytes[at] ^= static_cast<uint8_t>(change);
 
+                const bool calls_any_name = (at == offsetof(ProgramRecord, entries_)) && (bytes[at] == PROGRAM_ENTRY_CHANNEL);
                 const bool accepted = Check().has_value();
 
                 bytes[at] ^= static_cast<uint8_t>(change);
 
-                if (accepted != own_number)
+                if (accepted != (own_number || calls_any_name))
                 {
                     CHECK_EQUAL(SIZE_MAX, at); //  says which byte
                 }
@@ -798,15 +816,380 @@ namespace
         }
     }
 
-    TEST(ProgramRecordTests, EveryChannelIsFoundByItsName)
+    TEST(ProgramFileTests, AFileOfAnUnknownProgramGivesItsNameAndAllThatItSaysOfIt)
     {
-        for (uint32_t id = 0; id < static_cast<uint32_t>(ChannelId::COUNT); id++)
-        {
-            const minstd::string_view name = ChannelName(static_cast<ChannelId>(id));
+        const NewProgramFileResult opened = OpenNewProgramFile(byte_view(NEW_PROGRAM_FILE_FIXTURE), ProgramKind::DRIVER, KEYS);
 
-            CHECK_FALSE(name.empty());
-            CHECK_TRUE(FindChannel(name).has_value());
-            CHECK_EQUAL(id, static_cast<uint32_t>(*FindChannel(name)));
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(opened));
+        CHECK_TRUE(opened->name_ == "test-late");
+        CHECK_TRUE(opened->kind_ == ProgramKind::DRIVER);
+        CHECK_TRUE(opened->file_.grants_.at_boot_);
+        CHECK_FALSE(opened->file_.grants_.background_);
+        CHECK_EQUAL(100u, opened->file_.image_.length());
+        CHECK_TRUE(opened->file_.grants_.table_.Served() == ChannelSet{*FindChannel("test-late")});
+        CHECK_TRUE(ShapeByServer(opened->file_.grants_.entries_, "test-late") == ChannelShape{.data_size_ = 0x2000});
+    }
+
+    TEST(ProgramFileTests, AnUnknownProgramsFileIsCheckedAsAnyOther)
+    {
+        const byte_view genuine(NEW_PROGRAM_FILE_FIXTURE);
+
+        CheckCode(ProgramFileResultCodes::WRONG_KIND, CodeOf(OpenNewProgramFile(genuine, ProgramKind::SERVICE, KEYS)));
+        CheckCode(ProgramFileResultCodes::BAD_SIGNATURE, CodeOf(OpenNewProgramFile(genuine, ProgramKind::DRIVER, {.keys_ = SIGNING_KEYS, .count_ = 0})));
+        CheckCode(ProgramFileResultCodes::NOT_SIGNED, CodeOf(OpenNewProgramFile(genuine.first(genuine.length() - 1), ProgramKind::DRIVER, KEYS)));
+        CheckCode(ProgramFileResultCodes::MALFORMED, CodeOf(OpenNewProgramFile(byte_view(SIGNED_BAD_RECORD_FIXTURE), ProgramKind::DRIVER, KEYS)));
+        CheckCode(ProgramFileResultCodes::MALFORMED, CodeOf(OpenNewProgramFile(byte_view(SIGNED_WITHOUT_IMAGE_FIXTURE), ProgramKind::DRIVER, KEYS)));
+
+        uint8_t altered[sizeof(NEW_PROGRAM_FILE_FIXTURE)];
+
+        memcpy(altered, NEW_PROGRAM_FILE_FIXTURE, sizeof(altered));
+        altered[sizeof(altered) - 1] ^= 1;
+
+        CheckCode(ProgramFileResultCodes::BAD_SIGNATURE, CodeOf(OpenNewProgramFile(byte_view(altered), ProgramKind::DRIVER, KEYS)));
+    }
+
+    //  The fixture is the SD card driver's genuine file.
+
+    TEST(ProgramFileTests, AnUnknownProgramMayNotServeAChannelOfTheSystems)
+    {
+        CheckCode(ProgramFileResultCodes::GRANT_NOT_ALLOWED, CodeOf(OpenNewProgramFile(byte_view(file), ProgramKind::DRIVER, KEYS)));
+    }
+
+    TEST(ProgramFileTests, NoChannelIsAddedForAFileThatIsNotSigned)
+    {
+        const uint32_t before = ChannelCount();
+
+        RecordBuilder builder;
+
+        builder.Entry(PROGRAM_ENTRY_SERVE, "unsigned-channel");
+
+        uint8_t altered[sizeof(NEW_PROGRAM_FILE_FIXTURE)];
+
+        memcpy(altered, NEW_PROGRAM_FILE_FIXTURE, sizeof(altered));
+        memcpy(altered + PROGRAM_FILE_RECORD_OFFSET, builder.RecordBytes().data(), sizeof(ProgramRecord));
+
+        CheckCode(ProgramFileResultCodes::BAD_SIGNATURE, CodeOf(OpenNewProgramFile(byte_view(altered), ProgramKind::DRIVER, KEYS)));
+        CHECK_FALSE(FindChannel("unsigned-channel").has_value());
+        CHECK_EQUAL(before, ChannelCount());
+    }
+
+    constexpr minstd::string_view LONGEST_NAME = "a-very-long-program-name-xxxxxx";
+
+    void CheckNameOf(minstd::string_view program, ProgramKind kind, minstd::string_view expected)
+    {
+        const program_file_name name = FileNameOf(program, kind);
+
+        CHECK_EQUAL(expected.length(), name.length());
+        CHECK_TRUE(minstd::string_view(name.data(), name.length()) == expected);
+    }
+
+    TEST(ProgramFileTests, AProgramsFileIsNamedForItsProgramAndItsKind)
+    {
+        CHECK_EQUAL(static_cast<size_t>(PROGRAM_NAME_LENGTH - 1), LONGEST_NAME.length());
+
+        CheckNameOf("test-echo", ProgramKind::DRIVER, "test_echo.drv");
+        CheckNameOf("sd-card", ProgramKind::DRIVER, "sd_card.drv");
+        CheckNameOf("cli", ProgramKind::SERVICE, "cli.svc");
+        CheckNameOf("net", ProgramKind::SERVICE, "net.svc");
+        CheckNameOf("test-echo", ProgramKind::APPLICATION, "test_echo.exe");
+        CheckNameOf(LONGEST_NAME, ProgramKind::DRIVER, "a_very_long_program_name_xxxxxx.drv");
+    }
+
+    TEST(ProgramRecordTests, ARunOptionSaysHowTheProgramIsRun)
+    {
+        expected.kind_ = ProgramKind::SERVICE;
+        builder.Record().kind_ = PROGRAM_KIND_SERVICE;
+
+        builder.Clear();
+        const ProgramGrantsResult none = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(none));
+        CHECK_FALSE(none->at_boot_);
+        CHECK_FALSE(none->background_);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_RUN, PROGRAM_RUN_AT_BOOT);
+
+        const ProgramGrantsResult at_boot = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(at_boot));
+        CHECK_TRUE(at_boot->at_boot_);
+        CHECK_FALSE(at_boot->background_);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_RUN, PROGRAM_RUN_BACKGROUND);
+
+        const ProgramGrantsResult background = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(background));
+        CHECK_FALSE(background->at_boot_);
+        CHECK_TRUE(background->background_);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_RUN, PROGRAM_RUN_AT_BOOT);
+        builder.Entry(PROGRAM_ENTRY_RUN, PROGRAM_RUN_BACKGROUND);
+
+        const ProgramGrantsResult both = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(both));
+        CHECK_TRUE(both->at_boot_);
+        CHECK_TRUE(both->background_);
+    }
+
+    TEST(ProgramRecordTests, ARunOptionOfAnotherNameIsNotAGrant)
+    {
+        for (const minstd::string_view name : {minstd::string_view("at_boot"), minstd::string_view("At-boot"), minstd::string_view("atboot"),
+                                               minstd::string_view("boot"), minstd::string_view("run")})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_RUN, name);
+            CheckRefused(ProgramFileResultCodes::UNKNOWN_GRANT);
+        }
+    }
+
+    TEST(ProgramRecordTests, ARunOptionDoesNotTakeAnAttribute)
+    {
+        for (const minstd::string_view name : {minstd::string_view(PROGRAM_RUN_AT_BOOT), minstd::string_view(PROGRAM_RUN_BACKGROUND)})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_RUN, name);
+            builder.Attribute("plain");
+            CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
+
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_RUN, name);
+            builder.Attribute("data-size", uint64_t{0x1000});
+            CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
+        }
+    }
+
+    TEST(ProgramRecordTests, AnApplicationIsNotRunAtBootOrInBackground)
+    {
+        expected.kind_ = ProgramKind::APPLICATION;
+        builder.Record().kind_ = PROGRAM_KIND_APPLICATION;
+
+        for (const minstd::string_view name : {minstd::string_view(PROGRAM_RUN_AT_BOOT), minstd::string_view(PROGRAM_RUN_BACKGROUND)})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_RUN, name);
+            CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
+        }
+    }
+
+    TEST(ProgramRecordTests, TheShapeOfAServedChannelIsWhatItsLineSays)
+    {
+        AllowEverything();
+
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-plain");
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-data");
+        builder.Attribute("data-size", uint64_t{0x4000});
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-rings");
+        builder.Attribute("rings");
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-understood");
+        builder.Attribute("understands", minstd::string_view("read write"));
+        builder.Attribute("data-size", uint64_t{0x2000});
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        CHECK_TRUE(ChannelShape() == ShapeByServer(builder.Entries(), "shape-plain"));
+        CHECK_TRUE(ChannelShape{.data_size_ = 0x4000} == ShapeByServer(builder.Entries(), "shape-data"));
+        CHECK_TRUE(PACKET_RINGS == ShapeByServer(builder.Entries(), "shape-rings"));
+        CHECK_TRUE(ChannelShape{.data_size_ = 0x2000} == ShapeByServer(builder.Entries(), "shape-understood"));
+        CHECK_TRUE(ChannelShape() == ShapeByServer(builder.Entries(), "shape-unknown"));
+
+        //  A size of 0 is what a line without one says.
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-zero");
+        builder.Attribute("data-size", uint64_t{0});
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+        CHECK_TRUE(ChannelShape() == ShapeByServer(builder.Entries(), "shape-zero"));
+    }
+
+    TEST(ProgramRecordTests, AStatedShapeOfABadFormIsMalformed)
+    {
+        AllowEverything();
+
+        for (const uint64_t size : {uint64_t{0x1001}, uint64_t{4097}, uint64_t{CHANNEL_DATA_MAX} + 4096})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+            builder.Attribute("data-size", size);
+            CheckRefused(ProgramFileResultCodes::MALFORMED);
+        }
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("data-size");
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("data-size", minstd::string_view("4096"));
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("rings", uint64_t{1});
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        //  One shape on one line: either of the two orders.
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("data-size", uint64_t{0x1000});
+        builder.Attribute("rings");
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("rings");
+        builder.Attribute("data-size", uint64_t{0x1000});
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-bad");
+        builder.Attribute("data-size", uint64_t{0x1000});
+        builder.Attribute("data-size", uint64_t{0x2000});
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+    }
+
+    TEST(ProgramRecordTests, AShapeIsNotStatedForAChannelOfTheSystems)
+    {
+        AllowEverything();
+
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_CONSOLE);
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_CONSOLE);
+        builder.Attribute("data-size", uint64_t{CONSOLE_DATA_SIZE});
+        CheckRefused(ProgramFileResultCodes::OTHER_CHANNEL_SHAPE);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_VIDEO);
+        builder.Attribute("rings");
+        CheckRefused(ProgramFileResultCodes::OTHER_CHANNEL_SHAPE);
+    }
+
+    TEST(ProgramRecordTests, AChannelKeepsTheShapeItWasRegisteredWith)
+    {
+        AllowEverything();
+
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-kept");
+        builder.Attribute("data-size", uint64_t{0x4000});
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        const minstd::optional<ChannelId> channel = FindChannel("shape-kept");
+
+        CHECK_TRUE(channel.has_value());
+
+        if (channel)
+        {
+            SetChannelShape(*channel, ChannelShape{.data_size_ = 0x4000});
+        }
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-kept");
+        builder.Attribute("data-size", uint64_t{0x8000});
+        CheckRefused(ProgramFileResultCodes::OTHER_CHANNEL_SHAPE);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-kept");
+        builder.Attribute("rings");
+        CheckRefused(ProgramFileResultCodes::OTHER_CHANNEL_SHAPE);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "shape-kept");
+        CheckRefused(ProgramFileResultCodes::OTHER_CHANNEL_SHAPE);
+    }
+
+    TEST(ProgramRecordTests, AnyProgramMayCallAChannelThatIsNotTheSystemsButNotServeIt)
+    {
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, "anywhere");
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "anywhere");
+        CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
+
+        //  Served because the limits name it, and then because they allow any channel that isn't the system's.
+
+        const minstd::optional<ChannelId> channel = FindChannel("anywhere");
+
+        CHECK_TRUE(channel.has_value());
+
+        if (channel)
+        {
+            expected.most_.serves_.Add(*channel);
+        }
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, "anywhere-else");
+        CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
+
+        expected.most_.serves_any_other_ = true;
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+    }
+
+    TEST(ProgramRecordTests, AChannelOfTheSystemsIsCalledAndServedOnlyWithinTheLimits)
+    {
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_CONSOLE);
+        CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_VIDEO);
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_CONSOLE);
+        CheckRefused(ProgramFileResultCodes::GRANT_NOT_ALLOWED);
+    }
+
+    TEST(ProgramRecordTests, AnUnknownProgramMayHaveAnyDeviceAndCallButNotServeTheSystemsChannels)
+    {
+        for (const ProgramKind kind : {ProgramKind::DRIVER, ProgramKind::SERVICE})
+        {
+            const ProgramLimits most = LimitsOfKind(kind);
+
+            for (uint32_t id = 0; id < static_cast<uint32_t>(UserDeviceId::COUNT); id++)
+            {
+                CHECK_TRUE(most.devices_.Contains(static_cast<UserDeviceId>(id)));
+            }
+
+            for (const ChannelDefinition &channel : SYSTEM_CHANNELS)
+            {
+                CHECK_TRUE(most.calls_.Contains(channel.id_));
+                CHECK_FALSE(most.serves_.Contains(channel.id_));
+            }
+
+            CHECK_TRUE(most.serves_any_other_);
+        }
+    }
+
+    TEST(ProgramRecordTests, OnlyAServiceMayHaveAHeapAndRightsToTheSystem)
+    {
+        const ProgramLimits driver = LimitsOfKind(ProgramKind::DRIVER);
+        const ProgramLimits service = LimitsOfKind(ProgramKind::SERVICE);
+
+        CHECK_EQUAL(0u, driver.max_heap_);
+        CHECK_TRUE(service.max_heap_ > 0);
+
+        CHECK_TRUE(driver.system_.Empty());
+
+        for (uint32_t group = 0; group < static_cast<uint32_t>(SystemGroup::COUNT); group++)
+        {
+            CHECK_TRUE(service.system_.Contains(static_cast<SystemGroup>(group)));
         }
     }
 } // namespace

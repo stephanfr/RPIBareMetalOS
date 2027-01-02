@@ -44,7 +44,7 @@ namespace cli::commands
             int32_t reply[2] = {};
             size_t length = 0;
 
-            const int result = GetChannel(ChannelId::TEST_ECHO).Call(&request, sizeof(request), reinterpret_cast<uint8_t *>(reply), sizeof(reply), length, CALL_TIMEOUT);
+            const int result = GetChannel(TestEchoChannel()).Call(&request, sizeof(request), reinterpret_cast<uint8_t *>(reply), sizeof(reply), length, CALL_TIMEOUT);
 
             session.Check((result == CHANNEL_SUCCESS) && (length == sizeof(reply)) && (reply[0] == CHANNEL_FROM_KERNEL) && (reply[1] == 0),
                           "a driver did not learn that a request was the kernel's");
@@ -56,9 +56,9 @@ namespace cli::commands
         {
             const uint32_t failures = session.failures;
 
-            StartProgram(ProgramId::TEST_ECHO);
+            StartProgram(TestEcho());
 
-            if (!session.Check(Await([]() { return GetChannel(ChannelId::TEST_ECHO).Server() != 0; }), "the test-echo driver did not start"))
+            if (!session.Check(Await([]() { return GetChannel(TestEchoChannel()).Server() != 0; }), "the test-echo driver did not start"))
             {
                 return;
             }
@@ -69,20 +69,20 @@ namespace cli::commands
 
             session.Check(client.AwaitReport() == 0, "a client's driver was not given its scopes");
 
-            SetTestEchoFile(TestEchoFile::NO_DEVICE);
-            session.Check(Swap(ProgramId::TEST_ECHO), "the driver was not swapped for one without the attribute");
+            SetNextProgramFile(TestEcho(), test_echo_files::NO_DEVICE);
+            session.Check(Swap(TestEcho()), "the driver was not swapped for one without the attribute");
             client.SetGauge(EXPECT_REFUSED);
             session.Check(client.AwaitReport() == 0, "a driver was sent a request limited by an attribute it doesn't know");
 
-            session.Check(Swap(ProgramId::TEST_ECHO), "the driver was not swapped back");
+            session.Check(Swap(TestEcho()), "the driver was not swapped back");
             client.SetGauge(EXPECT_ALLOWED);
             session.Check(client.AwaitReport() == 0, "a client could not go on once its driver knew its attribute again");
 
             client.SetGauge(STOP);
             session.Check(client.Finish() == 0, "the client of the test-echo driver failed");
 
-            StopProgram(ProgramId::TEST_ECHO);
-            session.Check(Await([]() { return GetChannel(ChannelId::TEST_ECHO).Server() == 0; }), "the test-echo driver didn't stop");
+            StopProgram(TestEcho());
+            session.Check(Await([]() { return GetChannel(TestEchoChannel()).Server() == 0; }), "the test-echo driver didn't stop");
 
             if (session.failures == failures)
             {

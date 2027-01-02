@@ -1,4 +1,4 @@
-program cli service version 10
+program cli service version 11
 memory  4 MB
 channel filesystem restart-server read write path / system-files
 channel filesystem read write path / volume 1                   # the card's other volumes
@@ -14,4 +14,5 @@ system  inspect
 system  console-input
 
 with-tests channel test-nic
+with-tests channel test-late    # which no driver serves until `test load` has copied one to the card
 with-tests system modules       # the kernel's tests

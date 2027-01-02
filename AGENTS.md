@@ -180,6 +180,7 @@ that sees only `include/uapi`.  The build signs it, with the record in `userland
 `<name>.drv` (`include/uapi/program_record.h`): add it to `CARD_DRIVERS` (`Makefile.aarch64.mk`), and the build puts it in
 `/drivers` on the boot partition.  A changed driver needs only its file copied: `driver swap NAME` runs it at
 once, and so does the next start.  A restart after an exit uses the copy the kernel kept in memory.
+A driver or service that isn't the system's own needs no change to the kernel: it is found by its file, at boot or with `driver load NAME` or `service load NAME`, as below.
 A service is in `userland/services/<name>/`, its `main()` in `<name>_service.cpp` and its record in `userland/services/records/<name>.record`.  Its file is
 `<name>.svc`, in `/services` (`CARD_SERVICES`), and its commands are `list services` and `service swap NAME`.
 The drivers of the console, the screen and the SD card, the filesystem service and the command line are in `boot_bundle.bin` instead (`BUNDLE_DRIVERS`, `BUNDLE_SERVICES`,
@@ -210,14 +211,24 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **Give it only what it needs:**
   - its device in `user_device_registry.cpp`, whose pages must also be on the board's stage-2 allow-list
     (`hypervisor_memory.c`);
-  - its channel in `channel_registry.h`;
+  - what the kernel does for that device's driver in `user_device_setup.cpp`: whether the board has it, what the driver is told of it at its start, and a reset
+    if it must start from a known state.  The manager runs the reset on its own task before every start, restarts and swaps included (the WiFi chip's power cycle);
   - its record, a text file that names its kind, the devices it opens (`device`), the channels it serves (`serve`) and calls (`channel`), and for a
     service its rights to the system (`system`, below) and its heap (`memory`) if it uses `sc_Malloc()`.  Raise its version with each change, and
     add its rights to `test/src/program_records_test.cpp`, which holds every record against what its program is meant to have;
-  - its entry in `PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may ask for (`ProgramLimits`).  The kernel refuses a file that asks
-    for more, belongs to another program or isn't signed by a key it trusts, and the program stays down (`REFUSED`);
-  - a reset function there if a driver's device must start from a known state: the manager runs it on its own task
-    before every start, restarts and swaps included (the WiFi chip's power cycle).
+  - only for one that the kernel itself calls or depends on, a row in `SYSTEM_PROGRAMS` (`program_manager.cpp`), a `DeviceDriver` or a `Service`, with the most its record may
+    ask for (`ProgramLimits`), and its channel in `SYSTEM_CHANNELS` (`channel_registry.h`).
+- **The kernel refuses a file that asks for more** than its program may have, belongs to another program or isn't signed by a key it trusts, and the program stays
+  down (`REFUSED`).  One whose device the board lacks is `no device`.
+- **A program found on the card is known by its record alone.**  At boot the kernel lists `/drivers` and `/services` (`services/program_finder.h`) before it starts any program from the
+  card.  The file has the record's name, with `_` for `-`, and is refused, with a line in the log, if its name, a channel it serves or a device of its
+  is another program's.  It starts at boot if its record has `run at-boot`, and has the lowest priority with `run background`.
+- **Its later files may serve and open only what it was registered with,** as that was checked against the other programs'.  Its other rights are those of the file that runs.  It
+  stays known until the next boot, with or without its file.
+- **A channel that isn't the system's is there once a program that serves it is registered:** its `serve` line says what it carries beside its messages, `data-size 64 KB` or
+  `rings`, or nothing.  That never changes, so a new version with another is refused.  Until then `sc_ChannelConnect()` returns `CHANNEL_NO_SERVER`, and any signed program may ask for the channel.
+- **Ids are for the running system only:** `ChannelId` and `ProgramId` name the system's own, and those of the found ones come after them, in the order they were found.  The
+  kernel's code asks for one of those by name (`FindChannel()`, `FindProgram()`).
 - **Device registers** take `DeviceRead32` / `DeviceWrite32`, or `DeviceWrite8` where a register needs a byte store:
   single accesses, since EL2 can't emulate a pair or a writeback on a trapped page.  A block through a mediated data
   port takes one `sc_DeviceTransfer`, falling back to single reads on `DEVICE_NOT_SUPPORTED`.
@@ -256,7 +267,7 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   service, or a test program.  `userland/drivers/test_nic/` is the reference.  Who has the rings, and what they are told, is
   `RingServer`'s (`userland/drivers/lib/ring_server.h`): without a client, leave the rings alone.  Take the driver's own
   requests from the kernel only.  To add a NIC, give it a bit in the service's argument (`NETWORK_ARGUMENT_*`), a
-  `RingInterface` in the service, a row in `interfaces[]` (`net/network.cpp`) and `HasPacketRings()` (`channel_registry.h`).
+  `RingInterface` in the service, a row in `interfaces[]` (`net/network.cpp`) and `rings` on its record's `serve` line.
 - **A client has the rings with `sc_ChannelMapRings()`,** which maps them, and only them, for one client at a time; it then attaches as
   `packet_ring.h` describes.  When a driver exits, the kernel clears the link and the token in the rings' status, so its client
   sees the link down until the next driver serves.  The rings are free again once the client is released and the driver has started afresh.
@@ -324,8 +335,12 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
   and never waits: a driver that falls behind loses text, and a new one draws the ring's 64 KB again, so it passes on no state.
 - **A driver that nothing waits for** is `background_` in its definition, and has the lowest priority.  One with much to do at a time looks at its channel in
   between, as a swap waits 500 ms for it.
+- **A busy driver keeps lower priorities waiting** for up to several hundred milliseconds, as a task's counter falls by one each 50 ms tick.  So
+  what callers wait for runs above the default of 1: a service, a driver, and above both the program manager (`services/system_program.h`).
 - **A program that serves no channel** has `sc_EventWait()` as its only wait, and `EVENT_HAND_OVER` there tells it of a swap:
   it then calls `sc_ProgramHandOver()`, as a server does on `CHANNEL_QUIESCE`.  The kernel's events are bits 61 to 63, above any channel's.
+- **A test in the kernel waits with `SleepFor()`, never `PhysicalTimer::Wait()`,** which keeps the core from what it waits for.  A task that
+  measures time has a priority to match (`TIMING_PRIORITY`), or it measures how busy the SD card's driver is.
 - **A driver's tests** go in `test drivers`, including killing the driver and checking its proxy recovers.
 
 ## Toolchain
@@ -354,7 +369,8 @@ short suite on it.
   reach them.
 - **Code for the tests alone is within `#ifdef WITH_TESTS`,** which every other build and the host tests define.  Three places are left out whole:
   `kernel/src/c/cli/`, `userland/services/*/test_*.cpp`, and the drivers that the makefile adds to `CARD_DRIVERS` for the tests.
-- **A test's program, channel or device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
+- **The tests' drivers are found on the card as any other,** so the kernel has no row for them.  One that `test load` copies, or that a test swaps in, is in `/tests` (`TEST_DRIVERS`).
+- **A test's device comes first in its enum,** so that one `#ifdef` there and one in its table leave it out.
 
 ## Kernel Memory Permissions
 

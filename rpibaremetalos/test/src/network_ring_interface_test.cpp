@@ -183,7 +183,7 @@ namespace
         void setup() override
         {
             nic.Start();
-            CHECK_TRUE(interface.Connect("test-nic"));
+            CHECK_EQUAL(CHANNEL_SUCCESS, interface.Connect("test-nic"));
         }
     };
 #pragma GCC diagnostic pop
@@ -446,7 +446,7 @@ namespace
         RingInterface successor("test-nic", clock, 100, __os_dynamic_heap_resource);
 
         (void)interface.Look();
-        CHECK_TRUE(successor.Connect("test-nic"));
+        CHECK_EQUAL(CHANNEL_SUCCESS, successor.Connect("test-nic"));
         successor.Resume(interface.Link());
         CHECK_TRUE(successor.link_up());
         CHECK_TRUE(successor.address() == interface.address());
@@ -486,7 +486,7 @@ namespace
         {
             RingInterface successor("test-nic", clock, 100, __os_dynamic_heap_resource);
 
-            CHECK_TRUE(successor.Connect("test-nic"));
+            CHECK_EQUAL(CHANNEL_SUCCESS, successor.Connect("test-nic"));
             successor.Resume(interface.Link());
             nic.status_.link_up = each.link_up_ ? 1 : 0;
             nic.status_.link_ups = each.link_ups_;
@@ -505,7 +505,7 @@ namespace
 
             nic.Start();
             (void)interface.Look();
-            CHECK_TRUE(successor.Connect("test-nic"));
+            CHECK_EQUAL(CHANNEL_SUCCESS, successor.Connect("test-nic"));
             successor.Resume({.link_up_ = true, .link_ups_ = 1, .drivers_link_ups_ = 1, .address_ = interface.address(), .mtu_ = MTU});
             nic.accepts_ = false;
             nic.served_ = served;

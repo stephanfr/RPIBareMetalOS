@@ -1,4 +1,4 @@
-program test-echo driver version 10
+program test-echo driver version 11
 state-layout 1
 device  test-timer              # only when a test has it open that
-serve   test-echo understands "test-scope"
+serve   test-echo data-size 64 KB understands "test-scope"

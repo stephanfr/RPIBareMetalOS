@@ -28,7 +28,41 @@ namespace cli::commands
         {
             return static_cast<int64_t>(((test_case / 10) << 12) | ((test_case % 10) << 8));
         }
+
+        ProgramId ProgramNamed(minstd::string_view name)
+        {
+            const minstd::optional<ProgramId> id = FindProgram(name);
+
+            return id ? *id : ProgramId::NONE;
+        }
+
+        ChannelId ChannelNamed(minstd::string_view name)
+        {
+            const minstd::optional<ChannelId> id = FindChannel(name);
+
+            return id ? *id : ChannelId::NONE;
+        }
     } // namespace
+
+    ProgramId TestEcho()
+    {
+        return ProgramNamed("test-echo");
+    }
+
+    ProgramId TestNic()
+    {
+        return ProgramNamed("test-nic");
+    }
+
+    ChannelId TestEchoChannel()
+    {
+        return ChannelNamed(CHANNEL_NAME_TEST_ECHO);
+    }
+
+    ChannelId TestNicChannel()
+    {
+        return ChannelNamed(CHANNEL_NAME_TEST_NIC);
+    }
 
     ValueResult<task::TaskResultCodes, UUID> ForkTestProgram(const TestProgram &program, unsigned long argument, minstd::string_view task_name)
     {
@@ -68,7 +102,7 @@ namespace cli::commands
                 return value - report_;
             }
 
-            PhysicalTimer::Wait(milliseconds(POLL_MS));
+            task::Task::GetTask().SleepFor(milliseconds(POLL_MS));
         }
 
         return -1;

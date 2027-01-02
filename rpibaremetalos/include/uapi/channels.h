@@ -124,7 +124,10 @@
 //  For testing the channel calls: `test drivers` sends hello.bin requests on it.  It has a 64 KB data area.
 
 #define CHANNEL_NAME_TEST_ECHO      "test-echo"
+#define CHANNEL_NAME_TEST_BOOT      "test-boot"
+#define CHANNEL_NAME_TEST_LATE      "test-late"
 #define TEST_ECHO_SCOPE             "test-scope"    /* an attribute its server understands, and gives no meaning */
+#define TEST_LATE_DATA_SIZE         0x2000          /* as its record has it */
 
 #ifndef __ASSEMBLER__
 

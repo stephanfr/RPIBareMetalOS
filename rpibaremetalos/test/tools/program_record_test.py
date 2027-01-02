@@ -190,6 +190,31 @@ class ProgramRecordTest(unittest.TestCase):
             self.assert_refused('program wtest service version 1\nwith-tests channel a size 1x\n', 2, 'number',
                                 with_tests)
 
+    def test_a_run_line_is_an_entry_of_its_name_and_nothing_else(self):
+        text = ('program runner service version 1\n'
+                'run at-boot\n'
+                'run background\n')
+        record = program_record.parse(text, RECORD, True, constants)
+        fixed = constants['PROGRAM_RECORD_FIXED_SIZE']
+
+        self.assertEqual([(item.type, item.name, item.attributes) for item in record.entries],
+                         [('run', 'at-boot', []), ('run', 'background', [])])
+
+        entries = (entry(constants['PROGRAM_ENTRY_RUN'], 'at-boot', ())
+                   + entry(constants['PROGRAM_ENTRY_RUN'], 'background', ()))
+        data = program_record.encode(record, constants)
+
+        self.assertEqual(data[fixed:fixed + len(entries)], entries)
+        self.assertEqual(program_record.decode(data, constants), record)
+        self.assertEqual(list(program_record.record_lines(record)),
+                         ['program runner service version 1', 'run at-boot', 'run background'])
+        self.assert_same_bytes(record)
+
+    def test_a_run_line_of_an_application_is_refused(self):
+        for with_tests in (False, True):
+            self.assert_refused('program t application version 1\nrun at-boot\n', 2, 'run', with_tests)
+            self.assert_refused('program t application version 1\nwith-tests run at-boot\n', 2, 'run', with_tests)
+
     def test_parse_refuses_and_says_why(self):
         for description, text, line, word in REFUSALS:
             with self.subTest(description):

@@ -21,7 +21,7 @@
 #include "wifi.h"
 
 #define SYSTEM_NAME_POWER               "power"         /* sc_Manage: halt and reboot */
-#define SYSTEM_NAME_PROGRAMS            "programs"      /* sc_Manage: start, stop and swap drivers and services */
+#define SYSTEM_NAME_PROGRAMS            "programs"      /* sc_Manage: load, start, stop and swap drivers and services */
 #define SYSTEM_NAME_UPDATE              "update"        /* sc_Manage: replace the hypervisor */
 #define SYSTEM_NAME_NETWORK             "network"       /* sc_Manage: configure interfaces, trace their frames, and join WiFi networks */
 #define SYSTEM_NAME_MODULES             "modules"       /* sc_Manage: run the kernel's own tests */
@@ -48,6 +48,9 @@
 #define MANAGEMENT_NOT_FOUND            -6
 #define MANAGEMENT_NOT_RUNNING          -7
 #define MANAGEMENT_NO_MEMORY            -8
+#define MANAGEMENT_REFUSED              -9
+#define MANAGEMENT_EXISTS               -10
+#define MANAGEMENT_NO_DEVICE            -11
 
 #define MANAGEMENT_HALT                 1
 #define MANAGEMENT_REBOOT               2
@@ -71,6 +74,21 @@ typedef struct ManagementSwap
     uint32_t drop_state_;               /* 1: its clients lose what it keeps for them */
     uint32_t reserved_;
 } ManagementSwap;
+
+//  Takes in a driver or service whose file was copied to the card after the start, and starts it: /drivers/<name>.drv or /services/<name>.svc, with '_'
+//      for each '-' of its name.  At the next start of the system it is found there.  Waits for the file to be read.
+//
+//  MANAGEMENT_REFUSED says why in reason_.  MANAGEMENT_NO_DEVICE: it was taken in, but this board lacks its device.  MANAGEMENT_EXISTS: swap it instead.
+
+#define MANAGEMENT_LOAD_PROGRAM         11      /* a ManagementLoad */
+
+typedef struct ManagementLoad
+{
+    char program_[32];
+    uint32_t kind_;                     /* PROGRAM_KIND_* (program_record.h) */
+    uint32_t reserved_;
+    char reason_[128];                  /* the kernel's */
+} ManagementLoad;
 
 //  Replaces the running hypervisor with the signed image given, at most HYPERVISOR_UPDATE_MAX bytes, and returns when that has
 //      succeeded or failed: MANAGEMENT_SUCCESS, or why not.  Input typed meanwhile can be lost.

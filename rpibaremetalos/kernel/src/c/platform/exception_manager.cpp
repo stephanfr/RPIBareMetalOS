@@ -57,9 +57,6 @@ extern "C" void HandleIRQ()
 
 namespace
 {
-    //  The kill itself is only a warning-level log line, which a normal run does not print, so this is the way to
-    //      see that it happened: 'list statistics'.
-
     system_stats::KernelCounterStatistic<system_stats::KernelStatisticId::USER_TASK_FAULTS>
         user_task_faults("tasks", "user_faults", "User tasks killed by a fault taken at EL0", 0);
 }
@@ -79,7 +76,7 @@ extern "C" void HandleUserTaskFault(unsigned long esr, unsigned long elr, unsign
 
     user_task_faults.Increment();
 
-    LogWarning("Exception in User Task - task killed: %s: ESR=%016lx PC=%016lx FAR=%016lx\n",
+    LogError("Exception in User Task - task killed: %s: ESR=%016lx PC=%016lx FAR=%016lx\n",
              task.Name().c_str(), esr, elr, far);
 
     task.Exit();

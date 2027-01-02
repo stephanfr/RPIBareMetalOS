@@ -70,9 +70,19 @@ namespace task
     };
 }
 
-//  Gives every channel its memory: the control page and its data area.  Once, at boot, before any driver runs.
+//  Gives every channel of the system's its memory: the control page and its data area.  Once, at boot, before any driver runs.
 
 void InitializeChannels();
+
+//  So that the kernel has its own side of every channel that a signed record has named.  Before a process gets a grant made from such a record, and
+//      false if there is no memory for that.
+
+bool MakeChannelStates();
+
+//  Gives one that a record has named its shape and its memory, after which it can be served and called.  False if it has a shape already, or there is no
+//      memory.  One caller at a time.
+
+bool AddChannel(ChannelId id, const ChannelShape &shape);
 
 //  For kernel callers: Call() fails with CHANNEL_NO_SERVER while no driver serves the channel.
 

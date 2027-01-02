@@ -31,6 +31,7 @@
 #include "devices/wifi_proxy.h"
 #include "devices/wifi_requests.h"
 #include "task/channels.h"
+#include "services/program_finder.h"
 #include "services/program_manager.h"
 #include "devices/scheduler_clock.h"
 
@@ -253,6 +254,10 @@ extern "C" void kernel_main()
     {
         printf("The console's or SD card's driver, or the filesystem service, is not serving\n");
     }
+
+    //  Before the first program from the card starts, as it may want to connect to one of them.
+
+    FindProgramsOnCard();
 
     NotifyBootFilesystemServed();
 

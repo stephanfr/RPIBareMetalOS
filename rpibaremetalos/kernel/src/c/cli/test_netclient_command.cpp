@@ -165,7 +165,7 @@ namespace cli::commands
 
                 const task::TaskImpl &process = static_cast<task::TaskImpl &>(*task);
                 const auto grants = process.FinalGrants();
-                const minstd::optional<uint32_t> handle = grants ? grants->get().HandleToCall(ChannelId::TEST_NIC) : minstd::nullopt;
+                const minstd::optional<uint32_t> handle = grants ? grants->get().HandleToCall(TestNicChannel()) : minstd::nullopt;
 
                 if (!handle)
                 {
@@ -202,7 +202,7 @@ namespace cli::commands
 
         bool AwaitFreeRings()
         {
-            return Await([]() { return !RingsTaken(ChannelId::TEST_NIC); });
+            return Await([]() { return !RingsTaken(TestNicChannel()); });
         }
 
         //  A program that serves a channel and has a NIC's rings, as a network service does.
@@ -222,7 +222,7 @@ namespace cli::commands
                 uint8_t reply = 0;
                 size_t length = 0;
 
-                const int result = GetChannel(ChannelId::TEST_ECHO).Call(&request, sizeof(request), &reply, sizeof(reply), length, CALL_TIMEOUT);
+                const int result = GetChannel(TestEchoChannel()).Call(&request, sizeof(request), &reply, sizeof(reply), length, CALL_TIMEOUT);
 
                 answered += ((result == CHANNEL_SUCCESS) && (length == 1) && (reply == static_cast<uint8_t>(request + 1))) ? 1 : 0;
             }
@@ -258,12 +258,12 @@ namespace cli::commands
             RingClient(session, RingClient::EXPECT_BUSY, test_programs::RING_CLIENT).Stop("a second client was not kept from the rings");
             RingClient(session, RingClient::EXPECT_DENIED, test_programs::RING_REFUSED).Stop("a client without the right to the rings had them");
 
-            const bool swapped = Swap(ProgramId::TEST_NIC);
-            const uint32_t starts = GetProgramStatus(ProgramId::TEST_NIC).starts;
+            const bool swapped = Swap(TestNic());
+            const uint32_t starts = GetProgramStatus(TestNic()).starts;
 
             session.Check(swapped && client.Echoes() && (client.Read("public") == 1), "the ring client lost its driver in a swap");
 
-            RestartProgram(ProgramId::TEST_NIC);
+            RestartProgram(TestNic());
 
             (void)Await([&]() { return client.Read("public") != 1; });
 
@@ -273,7 +273,7 @@ namespace cli::commands
 
             client.Stop("the ring client failed");
             session.Check(AwaitFreeRings(), "the ring client kept the rings after it exited");
-            session.Check(GetProgramStatus(ProgramId::TEST_NIC).starts == starts + 1, "the driver was restarted for more than the kill");
+            session.Check(GetProgramStatus(TestNic()).starts == starts + 1, "the driver was restarted for more than the kill");
 
             if (session.failures == failures)
             {
@@ -295,15 +295,15 @@ namespace cli::commands
         Session session{context, 0};
 
         DeconfigureNetworkInterface(TEST_NIC_INTERFACE_NAME); //  in case an earlier run stopped part way
-        StartProgram(ProgramId::TEST_NIC);
+        StartProgram(TestNic());
         CheckSocketClient(session);
 
         StopProgram(ProgramId::NETWORK);
         session.Check(AwaitFreeRings(), "the network service kept the rings after it was stopped");
         CheckRingClient(session);
         StartProgram(ProgramId::NETWORK);
-        StopProgram(ProgramId::TEST_NIC);
-        session.Check(Await([]() { return GetChannel(ChannelId::TEST_NIC).Server() == 0; }), "the test NIC driver didn't stop");
+        StopProgram(TestNic());
+        session.Check(Await([]() { return GetChannel(TestNicChannel()).Server() == 0; }), "the test NIC driver didn't stop");
 
         if (session.failures == 0)
         {

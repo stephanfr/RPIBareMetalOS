@@ -1,3 +1,3 @@
-program ring-server driver version 1
-serve   test-echo
+program ring-server driver version 2
+serve   test-echo data-size 64 KB
 channel test-nic rings restart-server

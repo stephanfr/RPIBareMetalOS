@@ -35,6 +35,7 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/services/stats_db/stats_db.cpp \
 			kernel/src/c/services/stats_db/user_statistics.cpp \
 			kernel/src/c/services/uuid.cpp \
+			kernel/src/c/task/channel_registry.cpp \
 			kernel/src/c/task/channel_scopes.cpp \
 			kernel/src/c/utility/regex.cpp
 
@@ -138,9 +139,11 @@ $(SIGNING_FIXTURE_DIR)/program_record_tool.tested: test/tools/program_record_tes
 	@touch $@
 
 $(SIGNING_FIXTURE_DIR)/program_file_fixture.h: test/tools/make_program_file_fixture.py userland/drivers/records/sd_card.record \
+                                              userland/drivers/records/test_late.record \
                                               $(SIGNING_FIXTURE_DIR)/program_record_tool.tested $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
 	python3 $(RECORD_TOOL) make --uapi include/uapi userland/drivers/records/sd_card.record $(@D)/sd_card_record.bin
-	python3 $< $(SIGNING_TOOL) $(TEST_SIGNING_KEY) $(@D)/sd_card_record.bin $@
+	python3 $(RECORD_TOOL) make --uapi include/uapi userland/drivers/records/test_late.record $(@D)/test_late_record.bin
+	python3 $< $(SIGNING_TOOL) $(TEST_SIGNING_KEY) $(@D)/sd_card_record.bin $(@D)/test_late_record.bin $@
 
 $(SIGNING_FIXTURE_DIR)/program_records_fixture.h: test/tools/make_program_records_fixture.py $(PROGRAM_RECORDS) \
                                                  $(SIGNING_FIXTURE_DIR)/program_record_tool.tested

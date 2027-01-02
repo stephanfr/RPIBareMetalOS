@@ -8,8 +8,9 @@
 //
 //      [ signed-image header ][ record, to PROGRAM_FILE_IMAGE_OFFSET ][ user image (user_image.h) ]
 //
-//  One signature covers all of it, so a program's grants can't be altered, nor its image given another's.  The kernel
-//      refuses a grant beyond what it keeps for the program of that name.
+//  One signature covers all of it, so a program's grants can't be altered, nor its image given another's.  The kernel keeps the most that
+//      each of the system's own programs may ask for, and the channels and devices that are theirs alone.  Any other driver or service is known by its file only,
+//      which is /drivers/<name>.drv or /services/<name>.svc, with '_' for each '-' of its name.
 //
 //  The build makes the record from a text file, userland/drivers/records/<name>.record or userland/services/records/<name>.record
 //      (userland/tools/program_record.py, which reads the numbers it needs from this header).
@@ -22,7 +23,7 @@
 //  Entries only allow.  Several for one channel are separate scopes: a request is allowed if one of them allows all of it.
 //
 //  Whatever isn't understood is refused, as it may be a limit.  The kernel refuses the file for a type of entry or a name it doesn't know,
-//      and for an attribute of anything but a channel.  A channel's attributes are for its server, but for the kernel's own below: as long
+//      and for an attribute of anything but a channel or a server.  A channel's attributes are for its server, but for the kernel's own below: as long
 //      as the server doesn't understand one that a client has, it gets no request of that client's (CHANNEL_NOT_PERMITTED).
 
 #include <stdint.h>
@@ -43,6 +44,12 @@
 #define PROGRAM_ENTRY_SERVE         2           /* being the channel's server: not an application's */
 #define PROGRAM_ENTRY_CHANNEL       3           /* calling it */
 #define PROGRAM_ENTRY_SYSTEM        4           /* a SYSTEM_NAME_* (management.h): not a driver's */
+#define PROGRAM_ENTRY_RUN           5           /* a PROGRAM_RUN_*: not an application's */
+
+//  How the program is run, which gives it no right.  The kernel has its own answer for the system's own programs.
+
+#define PROGRAM_RUN_AT_BOOT         "at-boot"       /* else when it is asked for: `driver load NAME` */
+#define PROGRAM_RUN_BACKGROUND      "background"    /* nothing waits for it, so it gives way to what is waited for */
 
 #define PROGRAM_VALUE_NONE          0
 #define PROGRAM_VALUE_NUMBER        1           /* 8 bytes */
@@ -59,6 +66,12 @@
 //  Of a PROGRAM_ENTRY_SERVE: the attributes that the server enforces on its clients, as a text with a space between each two.
 
 #define PROGRAM_ATTRIBUTE_UNDERSTANDS       "understands"
+
+//  Of the same, for a channel that isn't the system's: the size of its data area (channels.h), a whole number of pages, which is 0 without this.  Or
+//      PROGRAM_ATTRIBUTE_RINGS, for one that holds packet rings (packet_ring.h), whose size is known.  The channel keeps what it was first
+//      registered with until the next boot, and a file that says something else is refused.
+
+#define PROGRAM_ATTRIBUTE_DATA_SIZE         "data-size"
 
 #define PROGRAM_RECORD_MAX_ENTRIES  64
 #define PROGRAM_RECORD_FIXED_SIZE   64

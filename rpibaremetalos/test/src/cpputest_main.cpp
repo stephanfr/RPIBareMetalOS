@@ -12,6 +12,7 @@
 #include "platform/platform_sw_rngs.h"
 
 #undef EOF
+#include <pthread.h>
 #include <stdio.h>
 
 //  Stub out some of the synchronization functions
@@ -54,8 +55,44 @@ minstd::single_block_memory_heap __os_static_heap_core(static_heap_buffer, TEST_
 
 minstd::single_block_memory_heap __os_dynamic_heap_core(dynamic_heap_buffer, TEST_DYNAMIC_HEAP_SIZE);
 
+//  Any thread of a test may use the dynamic heap, as any task may the kernel's, but a single_block_memory_heap takes one caller at a time.
+
+class LockedHeapResource : public minstd::pmr::memory_resource
+{
+public:
+    explicit LockedHeapResource(minstd::memory_heap &heap)
+        : heap_(heap)
+    {
+    }
+
+private:
+    void *do_allocate(size_t bytes, size_t alignment) override
+    {
+        pthread_mutex_lock(&lock_);
+        void *const block = heap_.allocate(bytes, alignment);
+        pthread_mutex_unlock(&lock_);
+
+        return block;
+    }
+
+    void do_deallocate(void *block, size_t bytes, size_t alignment) override
+    {
+        pthread_mutex_lock(&lock_);
+        heap_.deallocate(block, bytes, alignment);
+        pthread_mutex_unlock(&lock_);
+    }
+
+    bool do_is_equal(memory_resource const &other) const noexcept override
+    {
+        return this == &other;
+    }
+
+    minstd::pmr::memory_heap_resource_adapter heap_;
+    pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
+};
+
 minstd::pmr::memory_heap_resource_adapter __os_static_heap_resource_core(__os_static_heap_core);
-minstd::pmr::memory_heap_resource_adapter __os_dynamic_heap_resource_core(__os_dynamic_heap_core);
+LockedHeapResource __os_dynamic_heap_resource_core(__os_dynamic_heap_core);
 
 minstd::pmr::memory_resource &__os_static_heap_resource = __os_static_heap_resource_core;
 minstd::pmr::memory_resource &__os_dynamic_heap_resource = __os_dynamic_heap_resource_core;

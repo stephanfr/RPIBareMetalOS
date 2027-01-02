@@ -4,12 +4,14 @@
 
 #include "filesystem/boot_file.h"
 
+#include <ctype.h>
 #include <string.h>
 
 #include <chrono>
 
 #include "devices/log.h"
 #include "filesystem/filesystem_call.h"
+#include "platform/page_buffer.h"
 #include "task/task_impl.h"
 
 namespace
@@ -20,6 +22,36 @@ namespace
 
     constexpr milliseconds FILES_POLL(20);
     constexpr uint32_t MAX_FILES_POLLS = 500;
+
+    bool EndsWith(minstd::string_view text, minstd::string_view end)
+    {
+        return (text.length() >= end.length()) && (minstd::string_view(text.data() + text.length() - end.length(), end.length()) == end);
+    }
+
+    boot_file_name InLowerCase(const char *name, size_t length)
+    {
+        boot_file_name lower;
+
+        for (size_t i = 0; i < length; i++)
+        {
+            lower.push_back(static_cast<char>(tolower(name[i])));
+        }
+
+        return lower;
+    }
+
+    bool ComesBefore(minstd::string_view first, minstd::string_view second)
+    {
+        for (size_t i = 0; (i < first.length()) && (i < second.length()); i++)
+        {
+            if (first[i] != second[i])
+            {
+                return static_cast<uint8_t>(first[i]) < static_cast<uint8_t>(second[i]);
+            }
+        }
+
+        return first.length() < second.length();
+    }
 }
 
 minstd::string_view ToString(BootFileResultCode code)
@@ -160,4 +192,57 @@ BootFile::ReadResult BootFile::Read(uint64_t offset, minstd::byte_region destina
     }
 
     return total;
+}
+
+BootFileNameResult NextBootFile(minstd::string_view folder, minstd::string_view extension, minstd::string_view previous)
+{
+    const PageBuffer listing(FILESYSTEM_DATA_SIZE);
+
+    if (!listing.Allocated() || (folder.length() > FILESYSTEM_PATH_MAX))
+    {
+        return minstd::unexpected(BootFileResultCode::UNREADABLE);
+    }
+
+    FilesystemRequest request = {.operation = FILESYSTEM_LIST, .volume = FILESYSTEM_BOOT_VOLUME, .path_length = static_cast<uint32_t>(folder.length())};
+
+    memcpy(request.path, folder.data(), folder.length());
+
+    boot_file_name next;
+
+    for (;;)
+    {
+        const FilesystemAnswer listed = AskFilesystem(request, minstd::byte_region(listing.Data(), listing.Length()));
+
+        if (!listed.Gave(FILESYSTEM_SUCCESS))
+        {
+            return minstd::unexpected(listed.Gave(FILESYSTEM_NOT_FOUND) ? BootFileResultCode::NOT_FOUND : BootFileResultCode::UNREADABLE);
+        }
+
+        const size_t count = listed.data_length_ / sizeof(FilesystemEntry);
+
+        if (count == 0)
+        {
+            break;
+        }
+
+        for (size_t i = 0; i < count; i++)
+        {
+            FilesystemEntry entry;
+
+            memcpy(&entry, listing.Data() + (i * sizeof(entry)), sizeof(entry));
+
+            const boot_file_name lower = InLowerCase(entry.name, strnlen(entry.name, sizeof(entry.name)));
+            const minstd::string_view name(lower.data(), lower.length());
+
+            if ((entry.type == FILESYSTEM_ENTRY_FILE) && EndsWith(name, extension) && ComesBefore(previous, name) &&
+                (next.empty() || ComesBefore(name, minstd::string_view(next.data(), next.length()))))
+            {
+                next = lower;
+            }
+        }
+
+        request.offset += count;
+    }
+
+    return next.empty() ? BootFileNameResult(minstd::unexpected(BootFileResultCode::NOT_FOUND)) : BootFileNameResult(next);
 }

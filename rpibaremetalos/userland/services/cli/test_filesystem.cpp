@@ -14,132 +14,21 @@
 #include <format>
 #include <string_view>
 
-#include "channel_handle.h"
 #include "filesystem.h"
 #include "heaps.h"
 #include "program_control.h"
 #include "system_calls.h"
+#include "test_file_client.h"
 #include "test_support.h"
 
 namespace
 {
+    using Answer = FileAnswer;
+    using Client = TestFileClient;
+
     using minstd::chrono::duration_cast;
     using minstd::chrono::microseconds;
     using minstd::chrono::milliseconds;
-
-    constexpr uint64_t CALL_TIMEOUT_US = 30000000;
-
-    ChannelHandle channel_handle(CHANNEL_NAME_FILESYSTEM);
-
-    struct Answer
-    {
-        int channel_ = CHANNEL_NOT_FOUND;
-        FilesystemReply reply_ = {};
-        size_t data_length_ = 0;
-
-        bool Gave(int32_t result) const
-        {
-            return (channel_ == CHANNEL_SUCCESS) && (reply_.result == result) && (data_length_ == reply_.length);
-        }
-    };
-
-    //  The service's client, with a buffer of its own for the answers' data.
-
-    class Client
-    {
-    public:
-        using data_type = minstd::array<uint8_t, FILESYSTEM_DATA_SIZE>;
-
-        explicit Client(data_type &data)
-            : data_(data)
-        {
-        }
-
-        data_type &Data()
-        {
-            return data_;
-        }
-
-        Answer Volume(uint32_t volume)
-        {
-            return Ask({.operation = FILESYSTEM_VOLUME, .volume = volume});
-        }
-
-        Answer Open(minstd::string_view path, uint32_t flags = 0, uint32_t volume = FILESYSTEM_BOOT_VOLUME)
-        {
-            return AskAbout(path, {.operation = FILESYSTEM_OPEN, .volume = volume, .flags = flags});
-        }
-
-        Answer List(minstd::string_view path, uint64_t first)
-        {
-            return AskAbout(path, {.operation = FILESYSTEM_LIST, .volume = FILESYSTEM_BOOT_VOLUME, .offset = first});
-        }
-
-        Answer Read(uint64_t handle, uint64_t offset, uint32_t length)
-        {
-            return Ask({.operation = FILESYSTEM_READ, .handle = handle, .offset = offset, .length = length});
-        }
-
-        //  'length' bytes of Data().
-
-        Answer Write(uint64_t handle, uint64_t offset, uint32_t length)
-        {
-            return Ask({.operation = FILESYSTEM_WRITE, .handle = handle, .offset = offset, .length = length}, sizeof(FilesystemRequest), length);
-        }
-
-        //  One of the changes to a directory.
-
-        Answer Change(uint32_t operation, minstd::string_view path, minstd::string_view new_name = {})
-        {
-            FilesystemRequest request = {.operation = operation, .volume = FILESYSTEM_BOOT_VOLUME, .new_name_length = static_cast<uint32_t>(new_name.length())};
-
-            memcpy(request.path + path.length(), new_name.data(), new_name.length());
-
-            return AskAbout(path, request);
-        }
-
-        Answer Close(uint64_t handle)
-        {
-            return Ask({.operation = FILESYSTEM_CLOSE, .handle = handle});
-        }
-
-        Answer Ask(const FilesystemRequest &request, size_t request_length = sizeof(FilesystemRequest), size_t data_length = 0)
-        {
-            Answer answer;
-            const minstd::optional<uint32_t> channel = channel_handle.Connect();
-
-            if (!channel)
-            {
-                return answer;
-            }
-
-            ChannelClientCall call = {.request = &request,
-                                      .request_length = request_length,
-                                      .reply = &answer.reply_,
-                                      .reply_capacity = sizeof(answer.reply_),
-                                      .data_out = data_.data(),
-                                      .data_out_length = data_length,
-                                      .data_in = data_.data(),
-                                      .data_in_capacity = data_.size(),
-                                      .timeout_microseconds = CALL_TIMEOUT_US};
-
-            answer.channel_ = sc_ChannelCall(*channel, &call);
-            answer.data_length_ = call.data_in_length;
-
-            return answer;
-        }
-
-    private:
-        data_type &data_;
-
-        Answer AskAbout(minstd::string_view path, FilesystemRequest request)
-        {
-            request.path_length = static_cast<uint32_t>(path.length());
-            memcpy(request.path, path.data(), minstd::min(path.length(), sizeof(request.path)));
-
-            return Ask(request);
-        }
-    };
 
     //  All of 'path' read from its start, then the same pieces from its end, each of which the service seeks to.
 
