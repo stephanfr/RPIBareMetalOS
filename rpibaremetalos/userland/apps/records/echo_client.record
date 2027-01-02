@@ -1,0 +1,2 @@
+program echo-client application version 1
+channel test-echo

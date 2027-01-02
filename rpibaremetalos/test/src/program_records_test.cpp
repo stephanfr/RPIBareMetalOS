@@ -8,8 +8,13 @@
 
 #include <stddef.h>
 
+#include "services/record_entries.h"
+#include "task/channel_scopes.h"
+#include "uapi/filesystem.h"
 #include "uapi/management.h"
+#include "uapi/network.h"
 #include "uapi/program_record.h"
+#include "uapi/usb.h"
 
 #include "../../userland/services/filesystem/service_state.h"
 #include "../../userland/services/network/network_state_layout.h"
@@ -34,6 +39,7 @@ namespace
         uint64_t max_heap_ = 0;
         GrantTable grants_;                 //  in the order of their handles
         GrantTable only_with_tests_;
+        string_view understands_;           //  of its clients' attributes, as the one channel's server
     };
 
     constexpr ChannelGrant Serves(ChannelId channel)
@@ -61,7 +67,7 @@ namespace
         {.file_ = "sd_card", .name_ = "sd-card", .kind_ = ProgramKind::DRIVER,
          .grants_ = GrantTable::Of(UserDeviceId::SD_CARD, Serves(ChannelId::SD_CARD))},
         {.file_ = "test_echo", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
-         .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER, Serves(ChannelId::TEST_ECHO))},
+         .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER, Serves(ChannelId::TEST_ECHO)), .understands_ = TEST_ECHO_SCOPE},
         {.file_ = "test_echo_failing", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 2,
          .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO))},
         {.file_ = "test_echo_no_device", .name_ = "test-echo", .kind_ = ProgramKind::DRIVER, .state_layout_ = 1,
@@ -71,7 +77,7 @@ namespace
         {.file_ = "test_nic", .name_ = "test-nic", .kind_ = ProgramKind::DRIVER,
          .grants_ = GrantTable::Of(Serves(ChannelId::TEST_NIC))},
         {.file_ = "usb", .name_ = "usb", .kind_ = ProgramKind::DRIVER,
-         .grants_ = GrantTable::Of(UserDeviceId::USB, Serves(ChannelId::USB))},
+         .grants_ = GrantTable::Of(UserDeviceId::USB, Serves(ChannelId::USB)), .understands_ = USB_UNDERSTANDS},
         {.file_ = "video", .name_ = "video", .kind_ = ProgramKind::DRIVER,
          .grants_ = GrantTable::Of(UserDeviceId::FRAMEBUFFER, Serves(ChannelId::VIDEO))},
         {.file_ = "wifi", .name_ = "wifi", .kind_ = ProgramKind::DRIVER,
@@ -82,10 +88,47 @@ namespace
                                    SystemGroup::CONSOLE_INPUT),
          .only_with_tests_ = GrantTable::Of(Calls(ChannelId::TEST_NIC), SystemGroup::MODULES)},
         {.file_ = "filesystem", .name_ = "filesystem", .kind_ = ProgramKind::SERVICE, .state_layout_ = ServiceState<1>::LAYOUT, .max_heap_ = 4 * MB,
-         .grants_ = GrantTable::Of(Serves(ChannelId::FILESYSTEM), Calls(ChannelId::SD_CARD, RESTARTS))},
+         .grants_ = GrantTable::Of(Serves(ChannelId::FILESYSTEM), Calls(ChannelId::SD_CARD, RESTARTS)), .understands_ = FILESYSTEM_UNDERSTANDS},
         {.file_ = "network", .name_ = "network", .kind_ = ProgramKind::SERVICE, .state_layout_ = NETWORK_STATE_LAYOUT, .max_heap_ = 5 * MB,
          .grants_ = GrantTable::Of(Serves(ChannelId::NETWORK), UsesRingsOf(ChannelId::WIFI)),
-         .only_with_tests_ = GrantTable::Of(UsesRingsOf(ChannelId::TEST_NIC))}};
+         .only_with_tests_ = GrantTable::Of(UsesRingsOf(ChannelId::TEST_NIC)), .understands_ = NETWORK_UNDERSTANDS},
+
+        //  The tests' programs, which no release has.
+
+        {.file_ = "timer_owner", .name_ = "timer-owner", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER, Calls(ChannelId::TEST_ECHO))},
+        {.file_ = "timer_only", .name_ = "timer-only", .kind_ = ProgramKind::DRIVER, .grants_ = GrantTable::Of(UserDeviceId::TEST_TIMER)},
+        {.file_ = "echo_client", .name_ = "echo-client", .kind_ = ProgramKind::APPLICATION, .grants_ = GrantTable::Of(Calls(ChannelId::TEST_ECHO))},
+        {.file_ = "echo_restarter", .name_ = "echo-restarter", .kind_ = ProgramKind::APPLICATION,
+         .grants_ = GrantTable::Of(Calls(ChannelId::TEST_ECHO, RESTARTS))},
+        {.file_ = "echo_server", .name_ = "echo-server", .kind_ = ProgramKind::DRIVER, .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO))},
+        {.file_ = "echo_cycle", .name_ = "echo-cycle", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO), Calls(ChannelId::TEST_ECHO))},
+        {.file_ = "ring_server", .name_ = "ring-server", .kind_ = ProgramKind::DRIVER,
+         .grants_ = GrantTable::Of(Serves(ChannelId::TEST_ECHO), UsesRingsOf(ChannelId::TEST_NIC))},
+        {.file_ = "ring_client", .name_ = "ring-client", .kind_ = ProgramKind::APPLICATION,
+         .grants_ = GrantTable::Of(UsesRingsOf(ChannelId::TEST_NIC), ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .rings_ = true})},
+        {.file_ = "ring_refused", .name_ = "ring-refused", .kind_ = ProgramKind::APPLICATION,
+         .grants_ = GrantTable::Of(Calls(ChannelId::TEST_NIC), ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .rings_ = true})},
+        {.file_ = "socket_client", .name_ = "socket-client", .kind_ = ProgramKind::APPLICATION, .grants_ = GrantTable::Of(Calls(ChannelId::NETWORK))},
+        {.file_ = "scoped_echo", .name_ = "scoped-echo", .kind_ = ProgramKind::APPLICATION,
+         .grants_ = GrantTable::Of(Calls(ChannelId::TEST_ECHO, RESTARTS))},
+        {.file_ = "scoped_files", .name_ = "scoped-files", .kind_ = ProgramKind::APPLICATION, .grants_ = GrantTable::Of(Calls(ChannelId::FILESYSTEM))},
+        {.file_ = "scoped_root", .name_ = "scoped-root", .kind_ = ProgramKind::APPLICATION, .grants_ = GrantTable::Of(Calls(ChannelId::FILESYSTEM))},
+        {.file_ = "scoped_network", .name_ = "scoped-network", .kind_ = ProgramKind::APPLICATION, .grants_ = GrantTable::Of(Calls(ChannelId::NETWORK))}};
+
+    string_view UnderstoodOn(string_view channel)
+    {
+        for (const ProgramRights &rights : RIGHTS)
+        {
+            if (rights.name_ == channel)
+            {
+                return rights.understands_;         //  a server has its channel's name, and the first row of a name is the one in use
+            }
+        }
+
+        return {};
+    }
 
     template <typename Id>
     IdSet<Id> Every()
@@ -171,6 +214,20 @@ namespace
                 CheckSame(MeantFor(rights, built.with_tests_), grants->table_, built.file_);
                 CHECK_EQUAL_TEXT(rights.max_heap_, grants->max_heap_, built.file_);
                 CHECK_EQUAL_TEXT(rights.state_layout_, record.le32(offsetof(ProgramRecord, state_layout_)), built.file_);
+
+                for (const ChannelGrant &channel : grants->table_.Channels())
+                {
+                    const string_view name = ChannelName(channel.channel_);
+
+                    if (channel.serves_)
+                    {
+                        CHECK_TEXT(UnderstoodByServer(grants->entries_, name) == rights.understands_, built.file_);
+                    }
+                    else
+                    {
+                        CHECK_TEXT(ChannelScopes(grants->entries_, name).UnderstoodBy(UnderstoodOn(name)), built.file_);
+                    }
+                }
 
                 checked++;
             }

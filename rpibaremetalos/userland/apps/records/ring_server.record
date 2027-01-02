@@ -1,0 +1,3 @@
+program ring-server driver version 1
+serve   test-echo
+channel test-nic rings restart-server

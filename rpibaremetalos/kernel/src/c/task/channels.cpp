@@ -12,6 +12,7 @@
 #include "platform/memory_model.h"
 #include "services/program_manager.h"
 #include "task/channel_graph.h"
+#include "task/channel_scopes.h"
 #include "task/task_impl.h"
 #include "task/user_access.h"
 #include "uapi/channels.h"
@@ -71,7 +72,7 @@ namespace
         {
             result = CHANNEL_CYCLE;
         }
-        else if (!channels[static_cast<uint32_t>(id)].Bind(task.ProcessId()))
+        else if (!channels[static_cast<uint32_t>(id)].Bind(task.ProcessId(), UnderstoodByServer(task.GrantEntries(), ChannelName(id))))
         {
             result = CHANNEL_BUSY;
         }
@@ -400,7 +401,8 @@ int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, u
 
     if (!connection)
     {
-        connection = make_dynamic_unique<task::ChannelConnection>(task.ProcessId(), task.Events(), CHANNEL_EVENT_BIT(*granted));
+        connection = make_dynamic_unique<task::ChannelConnection>(task.ProcessId(), task.Events(), CHANNEL_EVENT_BIT(*granted),
+                                                                  ChannelScopes(task.GrantEntries(), ChannelName(id)));
 
         if (!connection)
         {
@@ -593,6 +595,15 @@ int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint6
     return served ? GetChannel(*served).Reply(length, data_length) : CHANNEL_INVALID_HANDLE;
 }
 
+int ReadClientScopes(task::TaskImpl &task, uint32_t handle, uint32_t client, minstd::byte_region scopes, size_t &length)
+{
+    const minstd::optional<ChannelId> served = ServedChannel(task, handle);
+
+    length = 0;
+
+    return served ? GetChannel(*served).ScopesOf(client, scopes, length) : CHANNEL_INVALID_HANDLE;
+}
+
 int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message, size_t length)
 {
     const minstd::optional<ChannelId> served = ServedChannel(task, handle);
@@ -750,16 +761,18 @@ bool ServerWouldCallItself(const ChannelSet &served, const ChannelSet &calls)
     return cycle;
 }
 
-bool RebindChannels(const ChannelSet &set, const ChannelSet &calls, uint32_t from, uint32_t to)
+bool RebindChannels(const ChannelSet &set, uint32_t from, const task::TaskImpl &successor)
 {
+    const ChannelSet &calls = successor.Grants().Called();
+
     task::KernelWaitPolicy::IRQGuard irqs;
 
     graph_lock.Lock();
 
     const bool rebound = !WouldFormCycle(call_graph, set, calls) &&
-                         ForEachChannel(set, [&calls, from, to](uint32_t id)
+                         ForEachChannel(set, [&calls, from, &successor](uint32_t id)
                                         {
-                                            if (!channels[id].Rebind(from, to))
+                                            if (!channels[id].Rebind(from, successor.ProcessId(), UnderstoodByServer(successor.GrantEntries(), ChannelName(static_cast<ChannelId>(id)))))
                                             {
                                                 return false;
                                             }

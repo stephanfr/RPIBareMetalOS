@@ -9,18 +9,18 @@
 #include <string_view>
 
 #include "cli/session_context.h"
+#include "cli/test_programs.h"
 #include "services/uuid.h"
-#include "task/grant_table.h"
 
 namespace cli::commands
 {
-    //  hello.bin, run by a test as one of its cases (userland/apps/hello.c), with what the test lets it call and serve.  It
-    //      reports how many of its checks failed, and waits until Finish() has read that.
+    //  A test's program, run as one of the cases of userland/apps/hello.c.  It reports how many of its checks failed, and waits until
+    //      Finish() has read that.
 
     class HelloProgram
     {
     public:
-        HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const GrantTable &grants);
+        HelloProgram(CLISessionContext &context, const TestProgram &program, uint32_t test_case, uint64_t payload = 0);
 
         bool Started() const
         {

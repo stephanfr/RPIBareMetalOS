@@ -13,7 +13,7 @@
     A boot card is a removable drive named RPI BOOT, or one that has kernel8.img and config.txt.  No other drive is touched.
 
     Files that differ are copied and read back.  Programs that the build doesn't have are removed from the card's drivers and
-    services folders, and so are the files of the board tests when the build is a release.  Everything else on the card stays,
+    services folders, and so are the files of the board tests, the folder tests among them, when the build is a release.  Everything else on the card stays,
     and so does its cmdline.txt, which may have settings of its own.
 
 .EXAMPLE
@@ -36,7 +36,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $REQUIRED = @('kernel8.img', 'boot_bundle.bin', 'supervisor.bin', 'config.txt', 'drivers', 'services')
-$TEST_FILES = @('hello.bin', 'hypervisor.bin', 'hypervisor_v0_2.bin', 'hypervisor_unsigned.bin')
+$TEST_FILES = @('tests', 'hello.bin', 'hypervisor.bin', 'hypervisor_v0_2.bin', 'hypervisor_unsigned.bin')
 $KERNEL = 'kernel8.img'
 
 function Test-SameFile([string]$First, [string]$Second) {
@@ -83,7 +83,7 @@ function Update-Card([string]$Source, [string]$Root) {
                         ForEach-Object { Join-Path $folder $_.Name } | Where-Object { $files -notcontains $_ })
         }
     }
-    $stale += @($TEST_FILES | Where-Object { ($files -notcontains $_) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
+    $stale += @($TEST_FILES | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Source $_)) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
 
     if (($changed.Count + $stale.Count) -eq 0) {
         Write-Host '  already up to date' -ForegroundColor Green
@@ -96,7 +96,7 @@ function Update-Card([string]$Source, [string]$Root) {
     if (Test-Path -LiteralPath $kernel_target) { Remove-Item -LiteralPath $kernel_target -Force }
 
     foreach ($file in $stale) {
-        Remove-Item -LiteralPath (Join-Path $Root $file) -Force
+        Remove-Item -LiteralPath (Join-Path $Root $file) -Recurse -Force
         Write-Host "  removed  $file"
     }
 

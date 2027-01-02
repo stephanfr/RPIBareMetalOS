@@ -46,6 +46,7 @@ struct ProgramGrants
 {
     GrantTable table_;
     uint64_t max_heap_ = 0;
+    minstd::byte_view entries_;             //  the record's, which the table was made from: well formed, and in the record's bytes
 };
 
 struct ProgramLimits

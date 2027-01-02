@@ -8,6 +8,7 @@
 
 #include "heaps.h"
 #include "single_block_memory_heap"
+#include "record_builder.h"
 #include "task/basic_channel.h"
 #include "task/basic_event_set.h"
 
@@ -1425,6 +1426,167 @@ namespace
 
         channel->Unbind(DRIVER);
         CHECK_EQUAL(OTHER_DRIVER, channel->Server());
+    }
+
+    //  What a client's record limits it by reaches its server, or no request does.
+
+    Connection ConnectWith(uint32_t process_id, const RecordBuilder &record)
+    {
+        return make_dynamic_unique<task::ChannelConnection>(process_id, ChannelScopes(record.Entries(), "echo"));
+    }
+
+    struct GivenScopes
+    {
+        int result_;
+        size_t length_ = 0;
+        uint8_t bytes_[256] = {};
+    };
+
+    GivenScopes given;
+    uint32_t asked_for;
+
+    //  Process ids aren't used again, so a channel may remember what it found out about one.
+
+    uint32_t NextServer()
+    {
+        static uint32_t next = 1000;
+
+        return next++;
+    }
+
+    void DriverAsksForScopesThenReplies(FakeTask &)
+    {
+        FakeWaitPolicy::current_ = &b;
+
+        received = channel->ReceiveFrom(0, receipt);
+        given = {};
+        given.result_ = channel->ScopesOf(asked_for, minstd::byte_region(given.bytes_, sizeof(given.bytes_)), given.length_);
+        replied = channel->Reply(Answer(static_cast<size_t>(received)));
+    }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+    TEST_GROUP(ChannelScopesOfTests)
+    {
+        RecordBuilder record_;
+
+        void setup() override
+        {
+            record_.Entry(PROGRAM_ENTRY_CHANNEL, "echo");
+            record_.Attribute("limit", uint64_t{3});
+        }
+    };
+#pragma GCC diagnostic pop
+
+    TEST(ChannelScopesOfTests, TheServerIsGivenItsClientsLinesAndNoOthers)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+        channel->Unbind(DRIVER);
+        CHECK_TRUE(channel->Bind(DRIVER, "limit"));
+
+        Connection client = ConnectWith(CLIENT, record_);
+
+        channel->Connect(*client);
+        asked_for = CLIENT;
+        CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(client, DriverAsksForScopesThenReplies));
+        CHECK_EQUAL(CHANNEL_SUCCESS, given.result_);
+        CHECK_TRUE(minstd::equal_bytes(record_.Entries(), minstd::byte_view(given.bytes_, given.length_)));
+
+        for (const uint32_t other : {OTHER_CLIENT, uint32_t{CHANNEL_KERNEL_CLIENT}})
+        {
+            asked_for = other;
+            CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(client, DriverAsksForScopesThenReplies));
+            CHECK_EQUAL(CHANNEL_NO_CLIENT, given.result_);
+            CHECK_EQUAL(0U, given.length_);
+        }
+    }
+
+    TEST(ChannelScopesOfTests, OnlyTheKernelsOwnRequestIsFromTheKernel)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        asked_for = CHANNEL_KERNEL_CLIENT;
+        a.on_block_ = DriverAsksForScopesThenReplies;
+        CHECK_EQUAL(CHANNEL_SUCCESS, PlainCall(a));
+        CHECK_EQUAL(CHANNEL_FROM_KERNEL, given.result_);
+
+        //  Once it is answered, there is no such request.
+
+        size_t length = 1;
+
+        CHECK_EQUAL(CHANNEL_NO_CLIENT, channel->ScopesOf(CHANNEL_KERNEL_CLIENT, minstd::byte_region(given.bytes_, sizeof(given.bytes_)), length));
+        CHECK_EQUAL(0U, length);
+    }
+
+    TEST(ChannelScopesOfTests, AServerThatDoesNotKnowAnAttributeGetsNoRequest)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        const Connection client = ConnectWith(CLIENT, record_);
+
+        uint32_t server = DRIVER;
+
+        for (const minstd::string_view understands : {minstd::string_view(""), minstd::string_view("limits"), minstd::string_view("other")})
+        {
+            channel->Unbind(server);
+            server = NextServer();
+            CHECK_TRUE(channel->Bind(server, understands));
+            CHECK_EQUAL(CHANNEL_NOT_PERMITTED, ClientCall(client, DriverEchoesAClient));
+        }
+
+        //  The channel is free for others, and for the client once its server knows the attribute.
+
+        CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(Connect(OTHER_CLIENT), DriverEchoesAClient));
+
+        channel->Unbind(server);
+        CHECK_TRUE(channel->Bind(NextServer(), "other limit"));
+        CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(client, DriverEchoesAClient));
+    }
+
+    TEST(ChannelScopesOfTests, AClientThatIsGoneHasNoScopes)
+    {
+        Channel under_test;
+        ResetForClients(under_test);
+
+        Connection client = ConnectWith(CLIENT, record_);
+        size_t length = 0;
+
+        channel->Connect(*client);
+        CHECK_EQUAL(CHANNEL_SUCCESS, channel->ScopesOf(CLIENT, minstd::byte_region(given.bytes_, sizeof(given.bytes_)), length));
+        CHECK_EQUAL(record_.EntriesSize(), length);
+
+        channel->Disconnect(minstd::move(client));
+        CHECK_EQUAL(CHANNEL_NO_CLIENT, channel->ScopesOf(CLIENT, minstd::byte_region(given.bytes_, sizeof(given.bytes_)), length));
+        CHECK_EQUAL(0U, length);
+    }
+
+    TEST(ChannelSwapTests, ARequestAfterASwapGoesByWhatTheNewDriverUnderstands)
+    {
+        Channel under_test;
+        ResetSwap(under_test);
+
+        RecordBuilder record;
+
+        record.Entry(PROGRAM_ENTRY_CHANNEL, "echo");
+        record.Attribute("limit", uint64_t{3});
+
+        const Connection client = ConnectWith(CLIENT, record);
+
+        CHECK_TRUE(channel->Bind(DRIVER, "limit"));
+        CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(client, DriverEchoesAClient));
+
+        CloseAdmission();
+        CHECK_TRUE(channel->Rebind(DRIVER, OTHER_DRIVER, "other"));
+        CHECK_TRUE(channel->BeginServing());
+        CHECK_EQUAL(CHANNEL_NOT_PERMITTED, ClientCall(client, DriverEchoesAClient));
+
+        CloseAdmission();
+        CHECK_TRUE(channel->Rebind(OTHER_DRIVER, NextServer(), "limit"));
+        CHECK_TRUE(channel->BeginServing());
+        CHECK_EQUAL(CHANNEL_SUCCESS, ClientCall(client, DriverEchoesAClient));
     }
 
     TEST(ChannelSwapTests, PendingEventsAndClientExitsPassToTheNewDriver)

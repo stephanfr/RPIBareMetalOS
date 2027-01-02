@@ -8,7 +8,7 @@
 //      by the kernel.
 //
 //  A request is a FilesystemRequest, the reply a FilesystemReply.  Volumes are numbered from 0, the one the board boots
-//      from.  A path is absolute, with '/' between names, FILESYSTEM_PATH_MAX characters at most, and not NUL terminated.
+//      from.  A path is absolute, with '/' between names and no '.' or '..', FILESYSTEM_PATH_MAX characters at most, and not NUL terminated.
 //
 //  A file is open for the client that opened it, until it closes the file or exits.  It stays open
 //      when the service is swapped, but not when it restarts: a handle from before then gives FILESYSTEM_STALE_HANDLE, never
@@ -16,6 +16,11 @@
 //
 //  A file opened with a flag is open to nobody else, and an open file can't be deleted or renamed: FILESYSTEM_BUSY.  Every change is
 //      on the card when its reply comes.  A call that ends without one, as its server exited, may have made its change or part of it.
+
+//  What a program may do with the files is in its record, on its lines for this channel (program_record.h); a line without a path gives
+//      nothing.  Anything else is FILESYSTEM_NOT_PERMITTED, whether or not it exists.  A file stays open with what it was opened for.
+//
+//      channel filesystem read write path /data open-files 8
 
 #include <stdint.h>
 
@@ -27,6 +32,19 @@
 #define FILESYSTEM_PATH_MAX             1024
 #define FILESYSTEM_NAME_LENGTH          256         /* including the terminating NUL */
 #define FILESYSTEM_BOOT_VOLUME          0
+
+#define FILESYSTEM_SCOPE_PATH           "path"          /* a folder, with all in it: not the right to delete or rename the folder itself */
+#define FILESYSTEM_SCOPE_VOLUME         "volume"        /* that the path is on; without it, the boot volume */
+#define FILESYSTEM_SCOPE_READ           "read"
+#define FILESYSTEM_SCOPE_WRITE          "write"         /* to create, change, rename and delete; and to read */
+#define FILESYSTEM_SCOPE_OPEN_FILES     "open-files"    /* how many the client may have open when it opens another: at most the service's own limit */
+
+//  What the system starts from, which a path doesn't include by itself: everything directly in the boot volume's root, and all in
+//      its folders drivers, services, apps, modules, firmware and overlays.  The root's own listing needs only the path, and names them.
+
+#define FILESYSTEM_SCOPE_SYSTEM_FILES   "system-files"
+
+#define FILESYSTEM_UNDERSTANDS          "read write path volume open-files system-files"
 
 #define FILESYSTEM_VOLUME               1       /* volume -> its name, in the data area */
 #define FILESYSTEM_OPEN                 2       /* volume, path, flags -> handle, size */
@@ -72,6 +90,7 @@ typedef struct FilesystemRequest
 #define FILESYSTEM_NOT_EMPTY            -12
 #define FILESYSTEM_READ_ONLY            -13     /* the file's attribute, or a handle opened for reading */
 #define FILESYSTEM_FULL                 -14     /* the volume, or the file at FAT32's 4 GB */
+#define FILESYSTEM_NOT_PERMITTED        -15     /* not in the client's record */
 
 typedef struct FilesystemReply
 {

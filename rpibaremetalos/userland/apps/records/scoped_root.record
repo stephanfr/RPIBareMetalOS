@@ -1,0 +1,2 @@
+program scoped-root application version 1
+channel filesystem read write path /          # without system-files

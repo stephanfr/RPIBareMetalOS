@@ -46,7 +46,9 @@
 #define SYS_MANAGE_NUMBER           31
 #define SYS_INSPECT_NUMBER          32
 
-#define NUMBER_OF_SYSTEM_CALLS 33
+#define SYS_CHANNEL_CLIENT_GRANT_NUMBER 33
+
+#define NUMBER_OF_SYSTEM_CALLS 34
 
 #define SYS_NOT_PERMITTED           -1                      /* from any call: the program was given nothing that the call needs */
 
@@ -99,6 +101,7 @@ extern "C"
     int sc_ChannelReply(uint32_t handle, uint64_t length, uint64_t data_length);
     int sc_ChannelPost(uint32_t handle, const void *message, uint64_t length);
     int sc_ChannelReceiveFrom(uint32_t handle, uint64_t timeout_microseconds, ChannelRequest *request);
+    int sc_ChannelClientGrant(uint32_t handle, uint32_t client, void *buffer, uint64_t capacity, uint64_t *length);
 
     //  The channel calls, for a client.
 

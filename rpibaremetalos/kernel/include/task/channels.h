@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <array>
+#include <bytes>
 #include <memory>
 
 #include "task/basic_channel.h"
@@ -93,6 +94,7 @@ int OpenChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64
 int ReceiveOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t timeout_microseconds, size_t &data_length);
 int ReceiveFromClients(task::TaskImpl &task, uint32_t handle, uint64_t timeout_microseconds, task::ChannelReceipt &receipt);
 int ReplyOnChannel(task::TaskImpl &task, uint32_t handle, uint64_t length, uint64_t data_length);
+int ReadClientScopes(task::TaskImpl &task, uint32_t handle, uint32_t client, minstd::byte_region scopes, size_t &length);
 int PostOnChannel(task::TaskImpl &task, uint32_t handle, const uint8_t *message, size_t length);
 
 int ConnectToChannel(task::TaskImpl &task, const char *name, uint32_t &handle, uint64_t &data_size);
@@ -123,7 +125,7 @@ int RestartHungServer(task::TaskImpl &task, uint32_t handle);
 //  The channel half of a driver swap (services/program_manager.h), for every channel in 'channels', or that the task may
 //      serve.  See BasicChannel for admission.  Prepare, on the new process, allocates what opening its channels, and
 //      mapping rings, will need.  Surrender, on the old one, unmaps them all and ends its connections as a client.  Rebind
-//      gives them to the new one, which calls the channels in 'calls'; false if a channel wasn't the old one's or was in use, or
+//      gives them to the new one, 'successor'; false if a channel wasn't the old one's or was in use, or
 //      if the new one would call itself, which ServerWouldCallItself() tells beforehand.
 
 void CloseChannelAdmission(const ChannelSet &channels, microseconds limit);
@@ -136,7 +138,7 @@ bool PrepareChannels(task::TaskImpl &task);
 int AwaitIdleChannels(task::TaskImpl &task);
 void SurrenderChannels(task::TaskImpl &task);
 bool ServerWouldCallItself(const ChannelSet &served, const ChannelSet &calls);
-bool RebindChannels(const ChannelSet &channels, const ChannelSet &calls, uint32_t from, uint32_t to);
+bool RebindChannels(const ChannelSet &channels, uint32_t from, const task::TaskImpl &successor);
 
 //  Tells the channels' listeners that what they knew of the driver no longer holds: ChannelListener::Released().
 

@@ -1,0 +1,3 @@
+program scoped-network application version 1
+channel network listen-tcp 7001
+channel network status

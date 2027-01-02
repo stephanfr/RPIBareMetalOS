@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "task/basic_wait_queue.h"
+#include "task/channel_scopes.h"
 #include "task/tasks.h"
 #include "uapi/channels.h"
 
@@ -69,15 +70,19 @@ namespace task
     class ChannelConnection
     {
     public:
-        explicit ChannelConnection(uint32_t process_id)
-            : process_id_(process_id)
+        //  What 'scopes' refers to must stay until the channel has been told Disconnect().
+
+        explicit ChannelConnection(uint32_t process_id, const ChannelScopes &scopes = {})
+            : process_id_(process_id),
+              scopes_(scopes)
         {
         }
 
-        ChannelConnection(uint32_t process_id, ChannelEventSink &sink, uint64_t event)
+        ChannelConnection(uint32_t process_id, ChannelEventSink &sink, uint64_t event, const ChannelScopes &scopes = {})
             : process_id_(process_id),
               sink_(&sink),
-              event_(event)
+              event_(event),
+              scopes_(scopes)
         {
         }
 
@@ -126,12 +131,19 @@ namespace task
         const uint32_t process_id_;
         ChannelEventSink *const sink_ = nullptr;
         const uint64_t event_ = 0;
+        const ChannelScopes scopes_;
         bool server_hung_ = false;
         minstd::unique_ptr<ChannelConnection> next_exited_;
 
         //  The channel's list of the connected, under its lock.
 
         bool connected_ = false;
+
+        //  Whether that server understands the scopes: also under the channel's lock.
+
+        mutable uint32_t compared_with_ = 0;
+        mutable bool understood_ = false;
+
         ChannelConnection *next_connected_ = nullptr;
         ChannelConnection *previous_connected_ = nullptr;
     };
@@ -163,6 +175,9 @@ namespace task
     //  ParkWhenServerExits() makes a driver's exit close admission too, for a driver that is about to be restarted: the
     //      call it held fails, and the rest wait for its successor.  ServerExiting() does so ahead of Unbind(), which
     //      comes only once the process has been released.
+    //
+    //  A client whose scopes have an attribute that the present driver doesn't understand gets CHANNEL_NOT_PERMITTED.  That is looked
+    //      at as its request becomes the driver's, which can't change after that without failing the call, so no swap comes between.
     //
     //  The driver may write its memory at any time, so a reply and its data are untrusted.  Receive() and Reply() are
     //      for the channel's driver alone: the system calls check that the caller serves the channel.  Policy is as for
@@ -264,7 +279,9 @@ namespace task
 
         //  False if another process serves the channel; true, too, if 'server' already does.
 
-        bool Bind(uint32_t server)
+        //      'understands' lists the attributes it enforces, and must stay until Unbind().
+
+        bool Bind(uint32_t server, minstd::string_view understands = {})
         {
             if ((server == NO_SERVER) || (memory_ == nullptr))
             {
@@ -278,6 +295,7 @@ namespace task
             if (current == NO_SERVER)
             {
                 server_.store(server, minstd::memory_order_release);
+                understands_ = understands;
                 new_server_ = true;
                 announce_server_.store(true, minstd::memory_order_release);
                 return true;
@@ -449,7 +467,7 @@ namespace task
         //  Gives the channel to another driver, with its pending events and the clients whose exits are yet to be told.
         //      False unless 'from' serves it, admission is closed and nothing is in flight.
 
-        bool Rebind(uint32_t from, uint32_t to)
+        bool Rebind(uint32_t from, uint32_t to, minstd::string_view understands = {})
         {
             Locked locked(lock_);
 
@@ -459,6 +477,7 @@ namespace task
             }
 
             server_.store(to, minstd::memory_order_release);
+            understands_ = understands;
             new_server_ = true;
             announce_server_.store(true, minstd::memory_order_release);
 
@@ -481,6 +500,7 @@ namespace task
 
                 ParkForExit();
                 server_.store(NO_SERVER, minstd::memory_order_release);
+                understands_ = {};
                 event_.store(false, minstd::memory_order_relaxed);
 
                 exited_clients = TakeExitedClients();
@@ -553,6 +573,36 @@ namespace task
             return found;
         }
 
+        //  For the driver: the scopes of a client, as sc_ChannelClientGrant() gives them.  CHANNEL_FROM_KERNEL goes by who made the call
+        //      that the driver holds, not by the client's id alone.
+
+        int ScopesOf(uint32_t process_id, minstd::byte_region to, size_t &length)
+        {
+            Locked locked(lock_);
+
+            length = 0;
+
+            if (process_id == CHANNEL_KERNEL_CLIENT)
+            {
+                const State state = GetState();
+                const bool held = (state == State::SERVING) || (state == State::ABANDONED);
+
+                return (held && request_from_kernel_) ? CHANNEL_FROM_KERNEL : CHANNEL_NO_CLIENT;
+            }
+
+            for (const ChannelConnection *client = connected_; client != nullptr; client = client->next_connected_)
+            {
+                if (client->process_id_ == process_id)
+                {
+                    length = client->scopes_.CopyTo(to);
+
+                    return (length <= to.length()) ? CHANNEL_SUCCESS : CHANNEL_TOO_LONG;
+                }
+            }
+
+            return CHANNEL_NO_CLIENT;
+        }
+
         //  Once the client can make no more calls.  Its driver, if the channel has one, is told.
 
         void Disconnect(ConnectionPointer client)
@@ -585,17 +635,17 @@ namespace task
 
         int Call(ChannelCall &call, microseconds timeout)
         {
-            return CallWith<KernelMemory>(CHANNEL_KERNEL_CLIENT, call, Policy::DeadlineAfter(timeout), WaitReason::IO);
+            return CallWith<KernelMemory>(minstd::nullopt, call, Policy::DeadlineAfter(timeout), WaitReason::IO);
         }
 
-        //  A process's call: as above, or CHANNEL_INTERRUPTED if it is being killed, or CHANNEL_BAD_ADDRESS.  Memory copies
+        //  A process's call: as above, or CHANNEL_NOT_PERMITTED, CHANNEL_INTERRUPTED if it is being killed, or CHANNEL_BAD_ADDRESS.  Memory copies
         //      from and to the process, and fails rather than faults on an address that isn't its own.  deadline_ticks is
         //      0 for none.
 
         template <typename Memory>
         int CallAs(const ChannelConnection &client, ChannelCall &call, uint64_t deadline_ticks)
         {
-            return CallWith<Memory>(client.ProcessId(), call, deadline_ticks, WaitReason::CHANNEL);
+            return CallWith<Memory>(minstd::reference_wrapper<const ChannelConnection>(client), call, deadline_ticks, WaitReason::CHANNEL);
         }
 
         //  A call with messages only.
@@ -713,6 +763,7 @@ namespace task
 
         //  Under lock_.
 
+        minstd::string_view understands_;   //  by the server
         bool new_server_ = false;           //  bound since admission closed
         uint64_t closed_at_ = 0;
         uint64_t closed_until_ = 0;
@@ -725,6 +776,7 @@ namespace task
         //  Under lock_, for the call in flight.
 
         uint32_t request_client_ = CHANNEL_KERNEL_CLIENT;
+        bool request_from_kernel_ = false;
         size_t request_length_ = 0;
         size_t request_data_length_ = 0;
         size_t reply_capacity_ = 0;
@@ -825,8 +877,25 @@ namespace task
             return ((deadline_ticks == 0) || (deadline_ticks > UINT64_MAX - parked)) ? deadline_ticks : deadline_ticks + parked;
         }
 
+        //  Under lock_, with a server.  Compared once for each server that a client calls.
+
+        bool ServerUnderstands(const ChannelConnection &client) const
+        {
+            const uint32_t server = Server();
+
+            if (client.compared_with_ != server)
+            {
+                client.understood_ = client.scopes_.UnderstoodBy(understands_);
+                client.compared_with_ = server;
+            }
+
+            return client.understood_;
+        }
+
+        //  Without a client, the kernel's.
+
         template <typename Memory>
-        int CallWith(uint32_t client, ChannelCall &call, uint64_t deadline_ticks, WaitReason reason)
+        int CallWith(minstd::optional<minstd::reference_wrapper<const ChannelConnection>> client, ChannelCall &call, uint64_t deadline_ticks, WaitReason reason)
         {
             call.reply_length = 0;
             call.data_in_length = 0;
@@ -854,24 +923,36 @@ namespace task
                     return CHANNEL_BAD_ADDRESS;
                 }
 
+                bool permitted = true;
+
                 {
                     Locked locked(lock_);
 
-                    requested = (Server() != NO_SERVER);
+                    const bool served = (Server() != NO_SERVER);
+
+                    permitted = !served || !client || ServerUnderstands(client->get());
+                    requested = served && permitted;
 
                     if (requested)
                     {
-                        request_client_ = client;
+                        request_client_ = client ? client->get().process_id_ : CHANNEL_KERNEL_CLIENT;
+                        request_from_kernel_ = !client;
                         request_length_ = call.request_length;
                         request_data_length_ = call.data_out_length;
                         reply_capacity_ = (call.reply_capacity < CHANNEL_MESSAGE_MAX) ? call.reply_capacity : CHANNEL_MESSAGE_MAX;
                         data_in_capacity_ = (call.data_in_capacity < data_size_) ? call.data_in_capacity : data_size_;
                         SetState(State::REQUESTED);
                     }
-                    else
+                    else if (permitted)
                     {
                         SetState(State::IDLE);
                     }
+                }
+
+                if (!permitted)
+                {
+                    FreeChannel();
+                    return CHANNEL_NOT_PERMITTED;
                 }
 
                 //  The driver exited before it had the request, so claiming again either waits for the next or fails.

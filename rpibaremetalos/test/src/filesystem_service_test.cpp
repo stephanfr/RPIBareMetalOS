@@ -249,6 +249,16 @@ namespace
         CHECK_TRUE((deeper->directory_ == "/a/b") && (deeper->name_ == "c.txt"));
     }
 
+    TEST(SplitPathTests, FindsAControlCharacterAnywhereInAName)
+    {
+        CHECK_TRUE(HasControlCharacter(minstd::string_view("/a/..\0", 6)));
+        CHECK_TRUE(HasControlCharacter(minstd::string_view("\0/a", 3)));
+        CHECK_TRUE(HasControlCharacter(minstd::string_view("/a\x1F" "b")));
+
+        CHECK_FALSE(HasControlCharacter(minstd::string_view("/a file/\xC3\xA9.txt")));
+        CHECK_FALSE(HasControlCharacter(minstd::string_view()));
+    }
+
     TEST(SplitPathTests, RefusesPathsThatNameNoFile)
     {
         CHECK_FALSE(SplitPath::From("").has_value());

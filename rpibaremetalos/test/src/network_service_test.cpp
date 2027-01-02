@@ -17,7 +17,9 @@
 
 #include "__memory_resource/memory_heap_resource_adapter.h"
 
+#include "fake_client_grants.h"
 #include "heaps.h"
+#include "record_builder.h"
 
 namespace
 {
@@ -259,6 +261,9 @@ namespace
 
     struct Host
     {
+        FakeClientGrants grants_;
+        ScopesOfClients<NetworkRights, 4> clients_;
+
         using data_type = minstd::array<uint8_t, NETWORK_DATA_SIZE>;
 
         Host(minstd::string_view name, uint8_t number)
@@ -269,6 +274,25 @@ namespace
               service_(dynamic_new<SocketService>(*stack_, INSTANCE, minstd::byte_region(*data_)))
         {
             CHECK_TRUE(service_->AddInterface(device_));
+            GiveAll();
+        }
+
+        //  What every client may do but for the tests of just that.
+
+        void GiveAll()
+        {
+            RecordBuilder record;
+
+            record.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_NETWORK);
+
+            for (const minstd::string_view name : {minstd::string_view(NETWORK_SCOPE_CONNECT), minstd::string_view(NETWORK_SCOPE_LISTEN_ANY),
+                                                   minstd::string_view(NETWORK_SCOPE_UDP), minstd::string_view(NETWORK_SCOPE_LOOKUP),
+                                                   minstd::string_view(NETWORK_SCOPE_PING), minstd::string_view(NETWORK_SCOPE_STATUS)})
+            {
+                record.Attribute(name);
+            }
+
+            grants_.SetOthers(record.Entries());
         }
 
         static minstd::unique_ptr<network_stack> NewStack(uint8_t number)
@@ -329,7 +353,7 @@ namespace
 
         NetworkReply Ask(uint32_t client, const NetworkRequest &request, uint64_t data_length = 0)
         {
-            return service_->Serve(client, request, data_length);
+            return service_->Serve(client, clients_.Of(0, client), request, data_length);
         }
 
         NetworkReply Configure(uint32_t client, const NetworkConfiguration &configuration, uint32_t interface = 1)
@@ -1137,6 +1161,29 @@ namespace
         CHECK_EQUAL(SOCKETS / 2, open_all(KERNEL));
     }
 
+    TEST(NetworkServiceHandleTests, AClientWithoutTheRightOrThatHasExitedOpensNothing)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        const NetworkRequest requests[] = {{.operation = NETWORK_CONNECT, .address = PEER_ADDRESS},
+                                           {.operation = NETWORK_LISTEN, .address = PEER_ADDRESS},
+                                           {.operation = NETWORK_OPEN_UDP},
+                                           {.operation = NETWORK_PING, .address = PEER_ADDRESS, .length = 56, .timeout_ms = 1000},
+                                           {.operation = NETWORK_COUNTERS}};
+        RecordBuilder nothing;
+
+        nothing.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_NETWORK);
+        ours.grants_.Set(CLIENT, nothing.Entries());
+        ours.grants_.Exit(OTHER_CLIENT);
+
+        for (const NetworkRequest &request : requests)
+        {
+            CHECK_EQUAL(NETWORK_NOT_PERMITTED, ours.Ask(CLIENT, request).result);
+            CHECK_EQUAL(NETWORK_NOT_PERMITTED, ours.Ask(OTHER_CLIENT, request).result);
+            CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(OTHER_CLIENT + 1, request).result);
+        }
+    }
+
     TEST(NetworkServiceHandleTests, BadRequestsAreRefused)
     {
         auto network = dynamic_new<Network>();
@@ -1287,6 +1334,46 @@ namespace
 
         CHECK_EQUAL(NETWORK_WOULD_BLOCK, ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = listener}).result);
         CHECK_EQUAL(NETWORK_PORT_IN_USE, ours.Ask(CLIENT, {.operation = NETWORK_LISTEN, .address = port}).result);
+    }
+
+    //  The listener's port comes from the state, and the client's count from the sockets that came with it.
+
+    TEST(NetworkServiceSwapTests, AListenersClientKeepsToItsPortsLimit)
+    {
+        auto network = dynamic_new<Network>();
+        Host &ours = network->ours_;
+        Host &peer = network->peer_;
+        const NetworkAddress port = {.family = NETWORK_IPV4, .port = 80, .bytes = {}};
+        const NetworkAddress our_port = {.family = NETWORK_IPV4, .port = 80, .bytes = {10, 0, 0, 1}};
+        RecordBuilder record;
+
+        record.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_NETWORK);
+        record.Attribute(NETWORK_SCOPE_LISTEN_TCP, uint64_t{80});
+        record.Attribute(NETWORK_SCOPE_CONNECTIONS, uint64_t{2});
+        record.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_NETWORK);
+        record.Attribute(NETWORK_SCOPE_LISTEN_TCP, uint64_t{81});
+        ours.grants_.Set(CLIENT, record.Entries());
+
+        const uint64_t listener = ours.Ask(CLIENT, {.operation = NETWORK_LISTEN, .address = port}).handle;
+
+        for (int i = 0; i < 3; i++)
+        {
+            CHECK_EQUAL(NETWORK_SUCCESS, peer.Ask(KERNEL, {.operation = NETWORK_CONNECT, .address = our_port}).result);
+        }
+
+        network->Run();
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = listener}).result);
+
+        ours.Swap();
+        network->Run();
+
+        const NetworkReply second = ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = listener});
+
+        CHECK_EQUAL(NETWORK_SUCCESS, second.result);
+        CHECK_EQUAL(NETWORK_NO_ROOM, ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = listener}).result);
+
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(CLIENT, {.operation = NETWORK_CLOSE, .handle = second.handle}).result);
+        CHECK_EQUAL(NETWORK_SUCCESS, ours.Ask(CLIENT, {.operation = NETWORK_ACCEPT, .handle = listener}).result);
     }
 
     TEST(NetworkServiceSwapTests, SocketsLookupsAndPingsStartAgain)

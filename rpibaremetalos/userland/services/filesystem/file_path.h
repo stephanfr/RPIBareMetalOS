@@ -9,6 +9,21 @@
 #include <optional>
 #include <string_view>
 
+//  FAT has no names with these, and the library takes a NUL as a name's end.
+
+constexpr bool HasControlCharacter(minstd::string_view text)
+{
+    for (size_t i = 0; i < text.length(); i++)
+    {
+        if (static_cast<unsigned char>(text[i]) < ' ')
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 //  An absolute path's directory and the last name in it.
 
 struct SplitPath

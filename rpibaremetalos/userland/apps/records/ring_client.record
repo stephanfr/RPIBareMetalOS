@@ -1,0 +1,3 @@
+program ring-client application version 1
+channel test-nic rings restart-server
+channel test-echo rings         # it has none

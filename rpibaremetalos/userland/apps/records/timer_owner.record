@@ -1,0 +1,3 @@
+program timer-owner driver version 1
+device  test-timer
+channel test-echo

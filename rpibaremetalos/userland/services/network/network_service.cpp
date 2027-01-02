@@ -12,7 +12,9 @@
 #include <minimaltcpip.h>
 #include <sha2.h>
 
+#include "client_scopes.h"
 #include "heaps.h"
+#include "network_rights.h"
 #include "network_state_layout.h"
 #include "passed_state.h"
 #include "ring_interface.h"
@@ -251,6 +253,7 @@ namespace
         bool received_ = false;
         int length_ = CHANNEL_TIMED_OUT;
         ChannelRequest from_ = {};
+        ScopesOfClients<NetworkRights, 16> clients_;
 
         void Receive(uint64_t timeout_us)
         {
@@ -386,6 +389,7 @@ namespace
             else if (length_ == CHANNEL_CLIENT_EXITED)
             {
                 service.ClientExited(from_.client);
+                clients_.Forget(from_.client);
             }
             else if (length_ == CHANNEL_QUIESCE)
             {
@@ -416,7 +420,7 @@ namespace
                 NetworkRequest request;
 
                 memcpy(&request, page_ + CHANNEL_REQUEST_OFFSET, sizeof(request));
-                reply = service.Serve(from_.client, request, from_.data_length);
+                reply = service.Serve(from_.client, clients_.Of(channel_, from_.client), request, from_.data_length);
             }
 
             memcpy(page_ + CHANNEL_REPLY_OFFSET, &reply, sizeof(reply));

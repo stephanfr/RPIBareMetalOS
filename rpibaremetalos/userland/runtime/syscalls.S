@@ -134,6 +134,12 @@ sc_ChannelReceiveFrom:
     svc     #0
     ret
 
+    .globl sc_ChannelClientGrant
+sc_ChannelClientGrant:
+    mov     w8, #SYS_CHANNEL_CLIENT_GRANT_NUMBER
+    svc     #0
+    ret
+
     .globl sc_ProgramTakeOver
 sc_ProgramTakeOver:
     mov     w8, #SYS_PROGRAM_TAKE_OVER_NUMBER

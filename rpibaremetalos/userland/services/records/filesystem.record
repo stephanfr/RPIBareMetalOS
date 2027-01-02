@@ -1,5 +1,5 @@
-program filesystem service version 7
+program filesystem service version 8
 memory  4 MB
 state-layout 1                  # ServiceState::LAYOUT
-serve   filesystem
+serve   filesystem understands "read write path volume open-files system-files"
 channel sd-card restart-server

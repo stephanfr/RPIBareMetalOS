@@ -12,6 +12,7 @@
 
 #include <minimaltcpip.h>
 
+#include "client_scopes.h"
 #include "handle_table.h"
 #include "network.h"
 
@@ -43,7 +44,7 @@ private:
     {
         Kind kind_ = Kind::NONE;
         uint32_t events_ = 0;           //  that the client hasn't been told of by NETWORK_EVENTS
-        NetworkRequest opened_by_ = {}; //  a UDP socket, lookup or ping; the port is the socket's own
+        NetworkRequest opened_by_ = {}; //  all but a connection; a UDP socket's has the port it was given
 
         minstd::optional<minimaltcpip::tcp_connection> connection_;
         minstd::optional<minimaltcpip::tcp_listener> listener_;
@@ -77,9 +78,9 @@ public:
 
     bool AddInterface(minimaltcpip::network_interface &device);
 
-    //  'data_length' bytes came with the request.
+    //  'scopes' are the client's.  'data_length' bytes came with the request.
 
-    NetworkReply Serve(uint32_t client, const NetworkRequest &request, uint64_t data_length);
+    NetworkReply Serve(uint32_t client, const ClientScopes &scopes, const NetworkRequest &request, uint64_t data_length);
 
     //  For the service that replaces this one in a swap: its clients' handles, then the stack.  TCP goes on as it was.  UDP sockets
     //      lose what they hold, and lookups and pings start again.  The stack must then do nothing more, unless the swap is called off.
@@ -173,6 +174,11 @@ private:
         return (kind == Kind::CONNECTION) || (kind == Kind::LISTENER);
     }
 
+    static bool KeepsRequest(Kind kind)
+    {
+        return StartsAgain(kind) || (kind == Kind::LISTENER);
+    }
+
     static bool StartsAgain(Kind kind)
     {
         return (kind == Kind::UDP) || (kind == Kind::LOOKUP) || (kind == Kind::PING);
@@ -182,6 +188,7 @@ private:
     void CollectInterfaceEvents();
 
     GroupResult Group(uint32_t interface);
+    uint32_t CountOf(uint32_t client, Kind kind);
     bool MayOpen(uint32_t client, Kind kind);
     bool ReadHandles(minimaltcpip::state_reader &archive, RestoredOwners &owners);
     void ForgetHandles();
@@ -199,13 +206,13 @@ private:
     }
 
     NetworkReply DescribeInterface(uint32_t interface);
-    NetworkReply DescribeState(uint32_t client, const NetworkRequest &request);
-    NetworkReply Trace(uint32_t client, const NetworkRequest &request, minimaltcpip::network_interface &device);
+    NetworkReply DescribeState(const NetworkRequest &request);
+    NetworkReply Trace(const NetworkRequest &request, minimaltcpip::network_interface &device);
     NetworkReply ListCounters();
-    NetworkReply Configure(uint32_t client, uint32_t interface, uint64_t data_length);
+    NetworkReply Configure(uint32_t interface, uint64_t data_length);
     NetworkReply Connect(uint32_t client, const NetworkRequest &request);
     NetworkReply Listen(uint32_t client, const NetworkRequest &request);
-    NetworkReply Accept(uint32_t client, uint64_t handle);
+    NetworkReply Accept(uint32_t client, const ClientScopes &scopes, uint64_t handle);
     NetworkReply Open(uint32_t client, Kind kind, const NetworkRequest &request);
     int32_t Start(Socket &socket);
     int32_t StartUdp(Socket &socket, minimaltcpip::interface_group &group);

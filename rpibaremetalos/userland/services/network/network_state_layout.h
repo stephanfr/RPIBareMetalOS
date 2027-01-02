@@ -7,4 +7,4 @@
 //  Of what the service passes on in a swap (program_swap.h).  Raise it with any change to that, the stack's own part included.
 //      The service's record (records/network.record) has the same number, and program_records_test.cpp checks that.
 
-#define NETWORK_STATE_LAYOUT 1
+#define NETWORK_STATE_LAYOUT 2

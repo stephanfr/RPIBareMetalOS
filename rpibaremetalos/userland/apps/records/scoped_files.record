@@ -1,0 +1,3 @@
+program scoped-files application version 1
+channel filesystem read path /tests/read-only open-files 2
+channel filesystem write path /tests/scoped-files

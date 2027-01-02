@@ -6,7 +6,9 @@
 
 #include <new>
 
+#include "client_scopes.h"
 #include "deadline.h"
+#include "file_rights.h"
 #include "file_service.h"
 #include "start_information.h"
 #include "system_calls.h"
@@ -97,6 +99,8 @@ extern "C" int main(const StartInformation *start)
 
     TakeOpenFiles(service, restore_by);
 
+    static ScopesOfClients<FileRights, 16> clients;
+
     for (;;)
     {
         ChannelRequest from = {};
@@ -111,6 +115,7 @@ extern "C" int main(const StartInformation *start)
         if (length == CHANNEL_CLIENT_EXITED)
         {
             service.ClientExited(from.client);
+            clients.Forget(from.client);
             continue;
         }
 
@@ -133,7 +138,7 @@ extern "C" int main(const StartInformation *start)
             FilesystemRequest request;
 
             memcpy(&request, reinterpret_cast<const void *>(page + CHANNEL_REQUEST_OFFSET), sizeof(request));
-            reply = service.Serve(from.client, request, from.data_length);
+            reply = service.Serve(from.client, clients.Of(channel, from.client), request, from.data_length);
         }
 
         memcpy(reinterpret_cast<void *>(page + CHANNEL_REPLY_OFFSET), &reply, sizeof(reply));

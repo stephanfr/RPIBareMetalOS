@@ -65,6 +65,7 @@ constexpr ProgramHoldings NeededFor(uint64_t system_call)
     case SYS_CHANNEL_OPEN_NUMBER:
     case SYS_CHANNEL_RECEIVE_NUMBER:
     case SYS_CHANNEL_RECEIVE_FROM_NUMBER:
+    case SYS_CHANNEL_CLIENT_GRANT_NUMBER:
     case SYS_CHANNEL_REPLY_NUMBER:
     case SYS_CHANNEL_POST_NUMBER:
         return HOLDS_CHANNEL_TO_SERVE;
@@ -83,14 +84,12 @@ constexpr ProgramHoldings NeededFor(uint64_t system_call)
     case SYS_EVENT_WAIT_NUMBER:
         return HOLDS_CHANNEL_TO_SERVE | HOLDS_CHANNEL_TO_CALL | HOLDS_SIGNED_PROGRAM;
 
-    //  A test's server may run unsigned, and makes them as a driver does.
-
     case SYS_PROGRAM_TAKE_OVER_NUMBER:
     case SYS_PROGRAM_HAND_OVER_NUMBER:
     case SYS_PROGRAM_PASS_STATE_NUMBER:
     case SYS_PROGRAM_PASS_MORE_STATE_NUMBER:
     case SYS_PROGRAM_TAKE_STATE_NUMBER:
-        return HOLDS_SIGNED_PROGRAM | HOLDS_CHANNEL_TO_SERVE;
+        return HOLDS_SIGNED_PROGRAM;
 
     case SYS_CONSOLE_READ_NUMBER:
         return HOLDS_CONSOLE_INPUT;

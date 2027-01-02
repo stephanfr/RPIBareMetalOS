@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file.
 
 #include "cli/test_command.h"
+#include "cli/test_programs.h"
 
 #include <array>
 #include <atomic>
@@ -5093,10 +5094,6 @@ namespace cli::commands
         constexpr unsigned long CASE_19_OPENS_TIMER = 0x100;
         constexpr unsigned long CASE_23_HUNG_WITHOUT_RIGHT = 0x10;
 
-        constexpr ChannelGrant SERVES_ECHO = {.channel_ = ChannelId::TEST_ECHO, .serves_ = true};
-        constexpr ChannelGrant CALLS_ECHO = {.channel_ = ChannelId::TEST_ECHO};
-        constexpr ChannelGrant CALLS_AND_RESTARTS_ECHO = {.channel_ = ChannelId::TEST_ECHO, .restart_server_ = true};
-
         constexpr uint8_t ECHO_OP_ECHO = 1;
         constexpr uint8_t ECHO_OP_SLOW = 2;
         constexpr uint8_t ECHO_OP_STATUS = 3;
@@ -5130,19 +5127,18 @@ namespace cli::commands
             int64_t failures = -1;
         };
 
-        bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags, const GrantTable &grants)
+        bool Start(CLISessionContext &context, HelloCase &hello, unsigned long test_case, unsigned long flags, const TestProgram &program)
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-            minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
 
             hello.test_case = test_case;
             hello.report = (test_case == CASE_18) ? CASE_18_REPORT : (test_case == CASE_23) ? CASE_23_REPORT : CASE_19_REPORT;
 
-            auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (flags << 8), task::TaskDefinition{"driver calls"}, grants);
+            auto forked = ForkTestProgram(program, test_case | (flags << 8), "driver calls");
 
             if (forked.Failed())
             {
-                context << minstd::format(buffer, "  FAIL: ForkServiceTask(driver calls) -- {}\n", task::ErrorMessage(forked.ResultCode()));
+                context << minstd::format(buffer, "  FAIL: ForkTestProgram(driver calls) -- {}\n", task::ErrorMessage(forked.ResultCode()));
                 return false;
             }
 
@@ -5219,12 +5215,12 @@ namespace cli::commands
 
         //  A case that only checks it is refused: forked, its report awaited, then let go.
 
-        uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, const GrantTable &grants,
+        uint32_t RunRefused(CLISessionContext &context, unsigned long test_case, unsigned long flags, const TestProgram &program,
                             const char *label)
         {
             HelloCase hello;
 
-            if (!Start(context, hello, test_case, flags, grants))
+            if (!Start(context, hello, test_case, flags, program))
             {
                 return 1;
             }
@@ -5270,14 +5266,14 @@ namespace cli::commands
                 context << "  the test timer's interrupt is not checked: QEMU doesn't route it to the GIC\n";
             }
 
-            if (!Start(context, owner, CASE_18, interrupts ? 0 : CASE_18_NO_INTERRUPTS, GrantTable::Of(UserDeviceId::TEST_TIMER, CALLS_ECHO)))
+            if (!Start(context, owner, CASE_18, interrupts ? 0 : CASE_18_NO_INTERRUPTS, test_programs::TIMER_OWNER))
             {
                 return 1;
             }
 
             AwaitReport(owner);
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, GrantTable::Of(UserDeviceId::TEST_TIMER),
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_BUSY, test_programs::TIMER_ONLY,
                                    "a second owner");
 
             Finish(context, owner);
@@ -5289,7 +5285,7 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, {},
+            failures += RunRefused(context, CASE_18, CASE_18_EXPECT_DENIED, test_programs::UNSIGNED,
                                    "a process without the grant");
 
             return failures;
@@ -5471,7 +5467,7 @@ namespace cli::commands
 
             HelloCase client;
 
-            if (!Start(context, client, CASE_23, 0, GrantTable::Of(CALLS_AND_RESTARTS_ECHO)))
+            if (!Start(context, client, CASE_23, 0, test_programs::ECHO_RESTARTER))
             {
                 return failures + 1;
             }
@@ -5486,13 +5482,13 @@ namespace cli::commands
                 failures++;
             }
 
-            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, {}, "a client without the grant");
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_DENIED, test_programs::UNSIGNED, "a client without the grant");
 
             //  Killed 100 ms into a call the driver takes 2 s over.  Its exit must not wait for the reply.
 
             HelloCase held;
 
-            if (!Start(context, held, CASE_23, CASE_23_HOLD, GrantTable::Of(CALLS_ECHO)))
+            if (!Start(context, held, CASE_23, CASE_23_HOLD, test_programs::ECHO_CLIENT))
             {
                 return failures + 1;
             }
@@ -5560,7 +5556,7 @@ namespace cli::commands
 
             HelloCase driver;
 
-            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, GrantTable::Of(SERVES_ECHO)))
+            if (!Start(context, driver, CASE_19, CASE_19_CHECKS, test_programs::ECHO_SERVER))
             {
                 return failures + 1;
             }
@@ -5577,7 +5573,7 @@ namespace cli::commands
                 return failures + 1;
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, GrantTable::Of(SERVES_ECHO),
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_BUSY, test_programs::ECHO_SERVER,
                                    "a second driver");
 
             const size_t lengths[] = {1, 2, 3, 64, 511, 512, CHANNEL_MESSAGE_MAX - 1, CHANNEL_MESSAGE_MAX};
@@ -5652,11 +5648,11 @@ namespace cli::commands
                 context << "  channel calls OK\n";
             }
 
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, {},
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_DENIED, test_programs::UNSIGNED,
                                    "a driver without the grant");
-            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, GrantTable::Of(SERVES_ECHO, CALLS_ECHO),
+            failures += RunRefused(context, CASE_19, CASE_19_EXPECT_CYCLE, test_programs::ECHO_CYCLE,
                                    "a driver that may call itself");
-            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, GrantTable::Of(CALLS_ECHO),
+            failures += RunRefused(context, CASE_23, CASE_23_EXPECT_UNSERVED, test_programs::ECHO_CLIENT,
                                    "a client with no driver");
 
             return failures;
@@ -5801,11 +5797,11 @@ namespace cli::commands
 
                 //  It hangs the driver first, so that its own call has timed out when the other client's restart comes.
 
-                const bool started = Start(context, without_right, CASE_23, CASE_23_HUNG_WITHOUT_RIGHT, GrantTable::Of(CALLS_ECHO));
+                const bool started = Start(context, without_right, CASE_23, CASE_23_HUNG_WITHOUT_RIGHT, test_programs::ECHO_CLIENT);
 
                 PhysicalTimer::Wait(minstd::chrono::milliseconds(500));
 
-                if (Start(context, client, CASE_23, CASE_23_HUNG, GrantTable::Of(CALLS_AND_RESTARTS_ECHO)))
+                if (Start(context, client, CASE_23, CASE_23_HUNG, test_programs::ECHO_RESTARTER))
                 {
                     PhysicalTimer::Wait(minstd::chrono::seconds(10));
                     AwaitReport(client);

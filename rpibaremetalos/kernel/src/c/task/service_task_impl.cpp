@@ -62,7 +62,10 @@ namespace task
             return ValueResult<TaskResultCodes, uint64_t>::Failure(loaded.ResultCode());
         }
 
-        Grant(loaded.Value().grants_);
+        if (!Grant(loaded.Value().grants_))
+        {
+            return ValueResult<TaskResultCodes, uint64_t>::Failure(TaskResultCodes::UNABLE_TO_ALLOCATE_MEMORY_FOR_NEW_TASK);
+        }
 
         if (file)
         {

@@ -32,6 +32,14 @@
 #define USB_ARGUMENT(bus_address)       ((uint32_t)(bus_address))
 #define USB_ARGUMENT_BUS(argument)      ((uint32_t)(argument))
 
+//  What a client may ask for is on its lines for this channel (program_record.h): USB_OP_CAPACITY and USB_OP_SENSE need either of the last two.
+
+#define USB_SCOPE_LIST                  "list"
+#define USB_SCOPE_READ_BLOCKS           "read-blocks"
+#define USB_SCOPE_WRITE_BLOCKS          "write-blocks"
+
+#define USB_UNDERSTANDS                 "list read-blocks write-blocks"
+
 #define USB_OP_LIST                     1       /* a UsbRequest; a UsbListReply */
 #define USB_OP_CAPACITY                 2       /* a UsbBlockRequest naming the device; a UsbBlockReply */
 #define USB_OP_READ_BLOCKS              3       /* a UsbBlockRequest; a UsbBlockReply, with the blocks as its data */
@@ -43,6 +51,7 @@
 #define USB_IO_FAILED                   -2      /* the controller failed the transfer after its retries */
 #define USB_NO_DEVICE                   -3      /* no mass-storage device at that address */
 #define USB_COMMAND_FAILED              -4      /* the device failed the command: the reply carries its sense */
+#define USB_NOT_PERMITTED               -5      /* not in the client's record */
 
 #define USB_MAX_DEVICES                 16
 #define USB_PORT_PATH_LENGTH            16      /* "1", "1.1", "1.1.3", and its NUL */

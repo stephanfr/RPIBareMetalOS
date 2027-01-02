@@ -13,6 +13,7 @@
 #include "frame_text.h"
 #include "interface_report.h"
 #include "net/address_conversion.h"
+#include "network_rights.h"
 #include "network_state_layout.h"
 
 namespace
@@ -377,7 +378,7 @@ bool SocketService::AddInterface(minimaltcpip::network_interface &device)
 
 //  What the stack passes on follows its limits (kernel/config/minimaltcpip_config.h) too.
 
-static_assert((NETWORK_STATE_LAYOUT == 1) && (network_stack::STATE_LAYOUT == 1) && (minimaltcpip::network_stack_limits::SIGNATURE == 0xA8CEDFBA),
+static_assert((NETWORK_STATE_LAYOUT == 2) && (network_stack::STATE_LAYOUT == 1) && (minimaltcpip::network_stack_limits::SIGNATURE == 0xA8CEDFBA),
               "the state's layout has changed: raise NETWORK_STATE_LAYOUT, then follow it here");
 
 //  Puts each owner the stack restored into the slot that had it.  One that no slot had is closed.
@@ -452,7 +453,8 @@ void SocketService::Save(minimaltcpip::state_sink &sink)
 
             archive(id.slot_, id.generation_);
         }
-        else if (StartsAgain(socket.kind_))
+
+        if (KeepsRequest(socket.kind_))
         {
             archive.bytes(ViewOf(socket.opened_by_));
         }
@@ -534,7 +536,8 @@ bool SocketService::ReadHandles(minimaltcpip::state_reader &archive, RestoredOwn
             archive(id.slot_, id.generation_);
             owners.Expect(slot, id);
         }
-        else if (StartsAgain(socket.kind_))
+
+        if (KeepsRequest(socket.kind_))
         {
             archive.bytes(RegionOf(socket.opened_by_));
         }
@@ -564,7 +567,7 @@ void SocketService::ForgetHandles()
     }
 }
 
-NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request, uint64_t data_length)
+NetworkReply SocketService::Serve(uint32_t client, const ClientScopes &scopes, const NetworkRequest &request, uint64_t data_length)
 {
     if ((data_length > data_.length()) || !MakesSense(request))
     {
@@ -573,16 +576,54 @@ NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request
 
     switch (request.operation)
     {
+    case NETWORK_CONFIGURE:
+    case NETWORK_TRACE:
+    case NETWORK_TRACED:
+        if (!scopes.Unlimited())
+        {
+            return Answer(NETWORK_NOT_PERMITTED);
+        }
+        break;
+
+    case NETWORK_INTERFACE:
+    case NETWORK_DHCP:
+    case NETWORK_IPV6_STATUS:
+    case NETWORK_NEIGHBOURS:
+    case NETWORK_COUNTERS:
+    case NETWORK_CONNECT:
+    case NETWORK_LISTEN:
+    case NETWORK_OPEN_UDP:
+    case NETWORK_LOOKUP:
+    case NETWORK_PING:
+    {
+        const uint32_t connections = (request.operation == NETWORK_CONNECT) ? CountOf(client, Kind::CONNECTION) + 1 : 0;
+        const int32_t checked = CheckNetworkUse(scopes, {.operation_ = request.operation, .port_ = request.address.port, .connections_ = connections});
+
+        if (checked != NETWORK_SUCCESS)
+        {
+            return Answer(checked);
+        }
+        break;
+    }
+
+    //  Of what the client has open already, and Accept() checks its listener's port.
+
+    default:
+        break;
+    }
+
+    switch (request.operation)
+    {
     case NETWORK_INTERFACE:
         return DescribeInterface(request.interface);
     case NETWORK_CONFIGURE:
-        return Configure(client, request.interface, data_length);
+        return Configure(request.interface, data_length);
     case NETWORK_DHCP:
     case NETWORK_IPV6_STATUS:
     case NETWORK_NEIGHBOURS:
     case NETWORK_TRACE:
     case NETWORK_TRACED:
-        return DescribeState(client, request);
+        return DescribeState(request);
     case NETWORK_COUNTERS:
         return ListCounters();
     case NETWORK_CONNECT:
@@ -590,7 +631,7 @@ NetworkReply SocketService::Serve(uint32_t client, const NetworkRequest &request
     case NETWORK_LISTEN:
         return Listen(client, request);
     case NETWORK_ACCEPT:
-        return Accept(client, request.handle);
+        return Accept(client, scopes, request.handle);
     case NETWORK_OPEN_UDP:
         return Open(client, Kind::UDP, request);
     case NETWORK_LOOKUP:
@@ -714,6 +755,15 @@ SocketService::GroupResult SocketService::Group(uint32_t interface)
     return *group;
 }
 
+uint32_t SocketService::CountOf(uint32_t client, Kind kind)
+{
+    uint32_t open = 0;
+
+    sockets_.ForEach([&](uint32_t owner, uint64_t, const Socket &socket) { open += ((owner == client) && (socket.kind_ == kind)) ? 1 : 0; });
+
+    return open;
+}
+
 //  The kernel is one client for all its tasks, so only the stack's own limits hold for it.
 
 bool SocketService::MayOpen(uint32_t client, Kind kind)
@@ -730,11 +780,8 @@ bool SocketService::MayOpen(uint32_t client, Kind kind)
                           : (kind == Kind::UDP)      ? Half(MAX_UDP_SOCKETS)
                           : (kind == Kind::LOOKUP)   ? Half(MAX_LOOKUPS)
                                                      : Half(MAX_ECHOES);
-    uint32_t open = 0;
 
-    sockets_.ForEach([&](uint32_t owner, uint64_t, const Socket &socket) { open += ((owner == client) && (socket.kind_ == kind)) ? 1 : 0; });
-
-    return open < most;
+    return CountOf(client, kind) < most;
 }
 
 NetworkReply SocketService::Added(uint32_t client, Socket &&socket)
@@ -816,7 +863,7 @@ NetworkReply SocketService::DescribeInterface(uint32_t interface)
     return reply;
 }
 
-NetworkReply SocketService::DescribeState(uint32_t client, const NetworkRequest &request)
+NetworkReply SocketService::DescribeState(const NetworkRequest &request)
 {
     if ((request.interface == 0) || (request.interface > interface_count_))
     {
@@ -860,19 +907,14 @@ NetworkReply SocketService::DescribeState(uint32_t client, const NetworkRequest 
     }
     else
     {
-        return Trace(client, request, found.device_.get());
+        return Trace(request, found.device_.get());
     }
 
     return reply;
 }
 
-NetworkReply SocketService::Trace(uint32_t client, const NetworkRequest &request, minimaltcpip::network_interface &device)
+NetworkReply SocketService::Trace(const NetworkRequest &request, minimaltcpip::network_interface &device)
 {
-    if (client != CHANNEL_KERNEL_CLIENT)
-    {
-        return Answer(NETWORK_NOT_PERMITTED);
-    }
-
     if (request.operation == NETWORK_TRACE)
     {
         return Answer(device.start_trace() ? NETWORK_SUCCESS : NETWORK_BAD_REQUEST);
@@ -912,13 +954,8 @@ NetworkReply SocketService::ListCounters()
     return reply;
 }
 
-NetworkReply SocketService::Configure(uint32_t client, uint32_t interface, uint64_t data_length)
+NetworkReply SocketService::Configure(uint32_t interface, uint64_t data_length)
 {
-    if (client != CHANNEL_KERNEL_CLIENT)
-    {
-        return Answer(NETWORK_NOT_PERMITTED);
-    }
-
     if ((interface == 0) || (interface > interface_count_))
     {
         return Answer(NETWORK_NO_SUCH_INTERFACE);
@@ -1020,19 +1057,28 @@ NetworkReply SocketService::Listen(uint32_t client, const NetworkRequest &reques
 
     socket.kind_ = Kind::LISTENER;
     socket.listener_.emplace(minstd::move(*opened));
+    socket.opened_by_ = request;
 
     return Added(client, minstd::move(socket));
 }
 
 //  With no room for it, the connection stays the listener's.
 
-NetworkReply SocketService::Accept(uint32_t client, uint64_t handle)
+NetworkReply SocketService::Accept(uint32_t client, const ClientScopes &scopes, uint64_t handle)
 {
     SocketTable::find_result found = sockets_.Find(client, handle);
 
     if (!found || !(*found).listener_)
     {
         return Answer((found.result_code() == handle_result_code::STALE_HANDLE) ? NETWORK_STALE_HANDLE : NETWORK_BAD_HANDLE);
+    }
+
+    const int32_t checked = CheckNetworkUse(scopes, {.operation_ = NETWORK_ACCEPT, .port_ = (*found).opened_by_.address.port,
+                                                     .connections_ = CountOf(client, Kind::CONNECTION) + 1});
+
+    if (checked != NETWORK_SUCCESS)
+    {
+        return Answer(checked);
     }
 
     if (!MayOpen(client, Kind::CONNECTION) || !sockets_.HasRoomFor(client))

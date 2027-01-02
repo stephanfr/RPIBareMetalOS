@@ -991,17 +991,17 @@ namespace
         {
             const uint32_t from = slot.Serving().Id();
             const uint32_t to = slot.Other().Id();
-            const auto successor = task::GetTaskManager().FindTask(slot.Other().task_id_);
+            const auto found = task::GetTaskManager().FindTask(slot.Other().task_id_);
 
-            if (slot.Other().Released() || !successor.has_value())
+            if (slot.Other().Released() || !found.has_value())
             {
                 return false;
             }
 
-            const GrantTable &grants = static_cast<const task::TaskImpl &>(*successor).Grants();
+            const task::TaskImpl &successor = static_cast<const task::TaskImpl &>(*found);
 
-            return grants.Covers(slot.handed_channels_, slot.handed_devices_) && ReassignUserDevices(slot.handed_devices_, from, to) &&
-                   RebindChannels(slot.handed_channels_, grants.Called(), from, to);
+            return successor.Grants().Covers(slot.handed_channels_, slot.handed_devices_) && ReassignUserDevices(slot.handed_devices_, from, to) &&
+                   RebindChannels(slot.handed_channels_, from, successor);
         }
 
         //  Callers wait for the program that serves next, but no longer than their limit, nor for one that isn't coming.

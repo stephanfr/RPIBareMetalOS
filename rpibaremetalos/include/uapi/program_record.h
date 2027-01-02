@@ -19,7 +19,11 @@
 //      ProgramRecordEntry  [ attribute ]...            what may be used
 //      ProgramRecordAttribute  [ value ]               within which limits
 //
-//  Entries only allow.  Whatever the kernel doesn't know in a record, an attribute included, makes it refuse the file, as it may be a limit.
+//  Entries only allow.  Several for one channel are separate scopes: a request is allowed if one of them allows all of it.
+//
+//  Whatever isn't understood is refused, as it may be a limit.  The kernel refuses the file for a type of entry or a name it doesn't know,
+//      and for an attribute of anything but a channel.  A channel's attributes are for its server, but for the kernel's own below: as long
+//      as the server doesn't understand one that a client has, it gets no request of that client's (CHANNEL_NOT_PERMITTED).
 
 #include <stdint.h>
 
@@ -46,10 +50,15 @@
 
 #define PROGRAM_ATTRIBUTE_NAME_LENGTH   16      /* including the terminating NUL */
 
-//  The kernel's own, of a PROGRAM_ENTRY_CHANNEL, and without a value.
+//  The kernel's own, of a PROGRAM_ENTRY_CHANNEL, and without a value.  A line with 'rings' has no others but these: a server sees
+//      no request for what goes through its rings, so it could enforce nothing there.
 
 #define PROGRAM_ATTRIBUTE_RINGS             "rings"             /* sc_ChannelMapRings, and signalling the server */
 #define PROGRAM_ATTRIBUTE_RESTART_SERVER    "restart-server"    /* sc_ServerRestart */
+
+//  Of a PROGRAM_ENTRY_SERVE: the attributes that the server enforces on its clients, as a text with a space between each two.
+
+#define PROGRAM_ATTRIBUTE_UNDERSTANDS       "understands"
 
 #define PROGRAM_RECORD_MAX_ENTRIES  64
 #define PROGRAM_RECORD_FIXED_SIZE   64

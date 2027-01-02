@@ -155,7 +155,7 @@ CPP_FLAGS += $(TEST_DEFINES)
 
 INCLUDE_DIRS := -I../deps/minimalcrypto/include -I../deps/fat32filesystem/include -I../deps/minimalclib/include -I../deps/minimalstdio/include -I../deps/minimalstdlib/include -I../deps/minimaltcpip/include -Ikernel/config -Ikernel/include -Iinclude -I$(CRYPTO_ROOT)/include -I$(BUILD_ROOT)/generated $(INCLUDE_DIRS)
 LDFLAGS += -L../deps/minimaltcpip/lib/aarch64 -L../deps/minimalclib/lib/aarch64 -L../deps/minimalstdio/lib/aarch64 -L../deps/minimalstdlib/lib/aarch64 -L../deps/minimalcrypto/lib/aarch64
-LDLIBS = -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalclib -lminimalstdlib
+LDLIBS = -lminimaltcpip -lminimalcrypto -lminimalstdio -lminimalstdlib -lminimalclib
 
 #  The libraries under ../deps are built here rather than trusted as prebuilt archives.  They
 #  share headers with the kernel -- minstd::unique_ptr, for one, is inline and its layout is
@@ -419,7 +419,16 @@ $(USER_BUILD)/test_echo_altered.drv: $(USER_BUILD)/test_echo.drv
 	printf '\377' | dd of=$@ bs=1 seek=8192 conv=notrunc status=none
 	! cmp -s $< $@
 
-user: checkdirs $(DRIVER_FILES) $(SERVICE_FILES)
+#  The tests' programs: hello.bin again, each with the rights of its record, as a program has only those of its file.
+
+ifneq ($(RELEASE),1)
+TEST_PROGRAM_FILES := $(patsubst $(APPS_DIR)/records/%.record,$(USER_BUILD)/%.exe,$(wildcard $(APPS_DIR)/records/*.record))
+endif
+
+$(USER_BUILD)/%.exe: $(USER_BIN) $(APPS_DIR)/records/%.record $(PROGRAM_FILE_TOOLS)
+	$(MAKE_PROGRAM_FILE)
+
+user: checkdirs $(DRIVER_FILES) $(SERVICE_FILES) $(TEST_PROGRAM_FILES)
 
 BUNDLE_PROGRAM_FILES := $(foreach driver,$(BUNDLE_DRIVERS),$(USER_BUILD)/$(driver).drv) $(foreach service,$(BUNDLE_SERVICES),$(USER_BUILD)/$(service).svc)
 HYPERVISOR_TEST_IMAGES := $(foreach kind,valid old kernel,hypervisor/image/update_test_$(kind).bin)
@@ -517,15 +526,19 @@ UNSIGNED_IMG := $(BUILD_ROOT)/kernel8_unsigned.img
 SD_IMAGE := $(BUILD_ROOT)/sd.img
 SD_BOOT_PARTITION := $(SD_IMAGE)@@$(SD_BOOT_PARTITION_OFFSET)
 
-#  What the tests load from the card: hello.bin, and hypervisors to update to.  The unsigned one is for QEMU's suite alone.
+#  What the tests load from the card: hello.bin, the signed programs, and hypervisors to update to.  The unsigned one is for QEMU's suite
+#      alone.  The three folders in tests/ are for the programs with rights to some of the files only.
 
 ifneq ($(RELEASE),1)
-TEST_FILES := $(USER_BIN) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN)
+TEST_FILES := $(USER_BIN) $(TEST_PROGRAM_FILES) $(HYPERVISOR_UPDATE_TEST_BIN) $(HYPERVISOR_UNSIGNED_BIN)
 
 define COPY_TEST_FILES
 	/bin/cp $(USER_BIN) $(IMAGE_DIR)/hello.bin
 	/bin/cp $(HYPERVISOR_BIN) $(IMAGE_DIR)/hypervisor.bin
 	/bin/cp $(HYPERVISOR_UPDATE_TEST_BIN) $(IMAGE_DIR)/hypervisor_v0_2.bin
+	mkdir -p $(addprefix $(IMAGE_DIR)/tests/,read-only scoped-files not-for-programs)
+	/bin/cp $(TEST_PROGRAM_FILES) $(IMAGE_DIR)/tests/.
+	for folder in read-only scoped-files not-for-programs; do printf 'for test scopes\n' > $(IMAGE_DIR)/tests/$$folder/a-file.txt || exit 1; done
 endef
 endif
 

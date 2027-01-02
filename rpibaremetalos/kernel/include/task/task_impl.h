@@ -8,6 +8,7 @@
 #include "os_config.h"
 
 #include <atomic>
+#include <bytes>
 #include <fixed_string>
 #include <map>
 
@@ -19,6 +20,7 @@
 #include "task/grant_table.h"
 #include "services/program_manager.h"
 #include "services/kept_program_file.h"
+#include "uapi/program_record.h"
 
 #include "platform/exception_manager.h"
 #include "platform/address_space.h"
@@ -38,6 +40,8 @@
 
 namespace task
 {
+    using RecordEntries = minstd::byte_buffer<PROGRAM_RECORD_ENTRIES_SIZE>;
+
     //  Declare a type for a pointer to a Runnable wrapper function
 
     typedef void (*RunnableWrapper)(Runnable *);
@@ -336,13 +340,23 @@ namespace task
             program_file_offered_.store(true, minstd::memory_order_release);
         }
 
-        //  Before the task reaches EL0, and only what a signed file asks for.
+        //  Before the task reaches EL0, and only what a signed file asks for.  False without the memory to keep its entries.
 
-        void Grant(const ProgramGrants &grants)
+        bool Grant(const ProgramGrants &grants)
         {
+            record_entries_ = make_dynamic_unique<RecordEntries>();
+
+            if (!record_entries_)
+            {
+                return false;
+            }
+
+            record_entries_->append(grants.entries_);
             user_heap_limit_ = USER_HEAP_BASE + grants.max_heap_;
             user_stack_bottom_ = USER_STACK_BOTTOM;
             SetGrants(grants.table_);
+
+            return true;
         }
 
     private:
@@ -465,7 +479,8 @@ namespace task
         uint64_t user_heap_limit_ = USER_HEAP_BASE + USER_UNSIGNED_HEAP_SIZE;   //  a signed program's is its record's
         uint64_t user_stack_bottom_ = USER_UNSIGNED_STACK_BOTTOM;
         uint32_t user_visible_id_ = 0;                          //  what tpidrro_el0 holds
-        GrantTable grants_;                                     //  never changes once granted_ is set
+        GrantTable grants_;                                     //  never changes once granted_ is set, nor do the next two
+        minstd::unique_ptr<RecordEntries> record_entries_;      //  a signed program's, which its grants were made from
         ProgramHoldings holdings_ = HoldingsOf(GrantTable(), false);    //  the kinds of grant in it
         minstd::atomic<bool> granted_{false};
         minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program_;  //  empty: not a system program
@@ -491,6 +506,10 @@ namespace task
         //  What its program may use.  For the task's own system calls, and for the reaper.
 
         const GrantTable &Grants() const { return grants_; }
+
+        //  Its record's entries, empty for an unsigned program.  For whoever may use Grants(), or has FinalGrants().
+
+        minstd::byte_view GrantEntries() const { return record_entries_ ? record_entries_->view() : minstd::byte_view(); }
 
         //  The same for any other task, which must hold on to this one.  Empty until they are final.
 

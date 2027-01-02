@@ -1,0 +1,2 @@
+program echo-restarter application version 1
+channel test-echo restart-server

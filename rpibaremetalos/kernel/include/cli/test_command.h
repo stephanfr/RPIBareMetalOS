@@ -225,6 +225,21 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
+    //  test scopes: programs with a part of what a driver or service offers (kernel/src/c/cli/test_scopes_command.cpp)
+
+    class CLITestScopesCommand : public CLICommandExecutor
+    {
+    public:
+        static const CLITestScopesCommand instance;
+
+        CLITestScopesCommand()
+            : CLICommandExecutor("scopes")
+        {
+        }
+
+        void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
+    };
+
     //  test fpsimd: FP/SIMD registers across tasks, interrupts and kernel sections (kernel/src/c/cli/test_fpsimd_command.cpp)
 
     class CLITestFPSIMDCommand : public CLICommandExecutor
@@ -315,7 +330,7 @@ namespace cli::commands
         void ProcessToken(CommandParser &parser, CLISessionContext &context) const override;
     };
 
-    class CLITestCommand : public CLIParentCommand<22>
+    class CLITestCommand : public CLIParentCommand<23>
     {
     public:
         static const CLITestCommand instance;
@@ -337,6 +352,7 @@ namespace cli::commands
                                         CLITestStage2Command::instance,
                                         CLITestDriversCommand::instance,
                                         CLITestNetClientCommand::instance,
+                                        CLITestScopesCommand::instance,
                                         CLITestFPSIMDCommand::instance,
                                         CLITestSignatureCommand::instance,
                                         CLITestMailboxCommand::instance,

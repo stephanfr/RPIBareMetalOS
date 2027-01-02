@@ -19,6 +19,7 @@
 #include "services/management.h"
 #include "services/program_manager.h"
 #include "services/stats_db/user_statistics.h"
+#include "uapi/program_record.h"
 
 
 namespace syscall
@@ -354,6 +355,32 @@ namespace syscall
         return result;
     }
 
+    //  buffer and length are USER pointers.
+
+    int ChannelClientGrant(uint32_t handle, uint32_t client, void *buffer, uint64_t capacity, uint64_t *length)
+    {
+        auto scopes = make_dynamic_unique<minstd::array<uint8_t, PROGRAM_RECORD_ENTRIES_SIZE>>();
+
+        if (!scopes)
+        {
+            return CHANNEL_NO_MEMORY;
+        }
+
+        size_t needed = 0;
+
+        const size_t room = static_cast<size_t>(minstd::min(capacity, static_cast<uint64_t>(PROGRAM_RECORD_ENTRIES_SIZE)));
+        const int result = ReadClientScopes(task::TaskImpl::GetTask(), handle, client, minstd::byte_region(scopes->data(), room), needed);
+        const uint64_t scopes_length = needed;
+
+        if (!task::CopyToUserSpaceFromKernelSpace((uint64_t)length, &scopes_length, sizeof(scopes_length)) ||
+            ((result == CHANNEL_SUCCESS) && !task::CopyToUserSpaceFromKernelSpace((uint64_t)buffer, scopes->data(), needed)))
+        {
+            return CHANNEL_BAD_ADDRESS;
+        }
+
+        return result;
+    }
+
     //  name, handle and data_size are USER pointers.
 
     int ChannelConnect(const char *name, uint32_t *handle, uint64_t *data_size)
@@ -628,6 +655,7 @@ extern "C" void *const __system_call_table[] = {
     (void *)syscall::ConsoleRead,
     (void *)syscall::Manage,
     (void *)syscall::Inspect,
+    (void *)syscall::ChannelClientGrant,
 };
 
 static_assert(sizeof(__system_call_table) / sizeof(__system_call_table[0]) == NUMBER_OF_SYSTEM_CALLS, "one entry per system call number");

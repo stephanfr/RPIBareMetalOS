@@ -259,6 +259,8 @@ namespace
             {"a missing file", client.Open("/no_such_file.bin"), FILESYSTEM_NOT_FOUND},
             {"a missing directory", client.Open("/no_such_directory/hello.bin"), FILESYSTEM_NOT_FOUND},
             {"a directory's own name", client.Open("/drivers/"), FILESYSTEM_BAD_PATH},
+            {"a directory's parent", client.Open("/drivers/../hello.bin"), FILESYSTEM_BAD_PATH},
+            {"a control character", client.Open("/hello.bin\x01"), FILESYSTEM_BAD_PATH},
             {"a relative path", client.Open("hello.bin"), FILESYSTEM_BAD_PATH},
             {"an empty path", client.Open(""), FILESYSTEM_BAD_PATH},
             {"a missing volume", client.Open("/hello.bin", 0, 1000), FILESYSTEM_NO_SUCH_VOLUME},

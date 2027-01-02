@@ -297,14 +297,22 @@ Pure code can be host-tested by including the source in a test, as `wifi_chip_er
 - **A swap goes by the new version's own grants:** it is refused unless they cover each channel the old one serves and each device
   it has open, and the old one goes on.  `list grants [NAME]` shows what each running program has.
 - **A record's entries only allow, and the kernel refuses a file with anything in it that it doesn't know,** as that may be a limit: another
-  type of entry, name or attribute.  The kernel enforces two attributes, both on a `channel` line: `rings`, to map the channel's packet rings, and `restart-server`, for `sc_ServerRestart()`.
-  No server enforces one yet (`path /etc`), so for now all others are refused.  `userland/tools/program_record.py`
-  makes the record, and its `show` prints that of a signed file.
+  type of entry, or a name.  The kernel enforces two attributes, both on a `channel` line: `rings`, to map the channel's packet rings, and `restart-server`, for `sc_ServerRestart()`.
+  All others there are for the channel's server.  `userland/tools/program_record.py` makes the record, and its `show` prints that of a signed file.
+- **A server limits its clients by the attributes of their `channel` lines,** such as `channel filesystem read path /data`.  Its own line names all that it
+  knows, `serve filesystem understands "read write path ..."`, and the kernel passes on no request of a client with another: `CHANNEL_NOT_PERMITTED`, also after a swap
+  to a version that no longer knows it.  The names, and that list, are in the protocol's header (`FILESYSTEM_SCOPE_*`, `FILESYSTEM_UNDERSTANDS`), and `program_records_test.cpp` compares it with the record.
+- **Such a server asks `ScopesOfClients::Of()`** (`userland/runtime/client_scopes.h`, over `sc_ChannelClientGrant()`) for each request, and `Forget()`s a client on `CHANNEL_CLIENT_EXITED`.  What a
+  client may do is in a pure header that the host tests include (`file_rights.h`, `network_rights.h`, `usb_rights.h`).  Each line is a scope of its own: a request needs one line that allows all of it.  A line
+  without attributes gives nothing there.  Only a request that the kernel itself sent is unlimited, and the client's id alone doesn't say that.  A server without `understands` serves all its clients alike.
+- **A path is checked folder by folder, by where each is on the volume** (`FolderCheck`), and the service goes on with the folder that it checked, never with the path again.  `.` and `..` are refused to all.  What is directly in the
+  boot volume's root, and in its folders `drivers`, `services`, `apps`, `modules`, `firmware` and `overlays`, needs `system-files` too.
 - **Each system call names what a program must hold to make it,** in `NeededFor()` (`task/system_call_needs.h`), and the kernel checks that
   before the call's handler runs: `SYS_NOT_PERMITTED`.  A call missing there is refused to all, so add a new one.
 - **What a program may do never depends on the build.**  An unsigned one runs in every build, with the safe calls only: it writes text
-  without control characters, has at most 16 MB of heap and 8 MB of stack, exits, yields, sleeps, and reads its own statistics.  Only the kernel's own tests give
-  one a device or a channel, and with it that one's calls.
+  without control characters, has at most 16 MB of heap and 8 MB of stack, exits, yields, sleeps, and reads its own statistics.
+- **A test's program has rights only from a signed file too:** `hello.bin` with a record from `userland/apps/records/`, as `tests/NAME.exe` on the card.  A new one is a record there,
+  a row in `cli/test_programs.h`, and one in `program_records_test.cpp`.  `HelloProgram` and `ForkTestProgram()` start it; `ForkServiceTask()` is for the unsigned `hello.bin`.
 - **What a program asks for and must wait on,** such as a WiFi scan, runs on a kernel task (`RequestTask`, `task/request_task.h`).
   `EVENT_COMMAND_FINISHED` tells of the end, and `sc_Inspect()` gives the result.
 - **The kernel gives its state as structs** (`include/uapi/inspection.h`, `services/inspection.cpp`), a page of a list at a time,

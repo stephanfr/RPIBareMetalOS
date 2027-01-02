@@ -35,6 +35,7 @@ CPP_SRC :=  kernel/src/c/cli/command_parser.cpp \
 			kernel/src/c/services/stats_db/stats_db.cpp \
 			kernel/src/c/services/stats_db/user_statistics.cpp \
 			kernel/src/c/services/uuid.cpp \
+			kernel/src/c/task/channel_scopes.cpp \
 			kernel/src/c/utility/regex.cpp
 
 CPP_TEST_SRC := $(foreach sdir,$(CPP_TEST_SRC_DIRS),$(wildcard $(sdir)/*.cpp))
@@ -60,7 +61,7 @@ TEST_OBJ := $(patsubst $(CPP_TEST_SRC_ROOT)/%.cpp,$(TEST_BUILD_ROOT)/%.o,$(CPP_T
 
 TEST_EXE := $(TEST_OBJ_DIR)/cpputest_main.exe
 
-INCLUDE_DIRS := -I../deps/minimalcrypto/include -Iuserland/library -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I$(CRYPTO_ROOT)/include -I$(SIGNING_FIXTURE_DIR) -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
+INCLUDE_DIRS := -I../deps/minimalcrypto/include -Iuserland/library -Iuserland/runtime -Ikernel/config -Ikernel/include -Iinclude -Ihypervisor/include -I$(CRYPTO_ROOT)/include -I$(SIGNING_FIXTURE_DIR) -I../deps/minimaltcpip/include -I../deps/fat32filesystem/include -I../deps/minimalstdio/include -I../deps/minimalclib/include -I../deps/minimalstdlib/include $(INCLUDE_DIRS) -I$(CPPUTEST_PATH)/include -Iinclude/uapi
 LDFLAGS += -L../deps/minimalcrypto/lib/$(NATIVE_BUILD_DIR) -L../deps/minimaltcpip/lib/$(NATIVE_BUILD_DIR) -L../deps/fat32filesystem/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalclib/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdio/lib/$(NATIVE_BUILD_DIR) -L../deps/minimalstdlib/lib/$(NATIVE_BUILD_DIR) -L$(CPPUTEST_PATH)/lib
 LDLIBS = -lCppUTest -lCppUTestExt -lfat32filesystem -lminimaltcpip -lminimalcrypto -lminimalclib -lminimalstdio -lminimalstdlib -lpthread
 
@@ -129,7 +130,7 @@ $(SIGNING_FIXTURE_DIR)/signing_keys.h: $(SIGNING_TOOL) $(TEST_SIGNING_KEY)
 #      image and signed, and every program's by itself.
 
 RECORD_TOOL := userland/tools/program_record.py
-PROGRAM_RECORDS := $(wildcard userland/drivers/records/*.record userland/services/records/*.record)
+PROGRAM_RECORDS := $(wildcard userland/drivers/records/*.record userland/services/records/*.record userland/apps/records/*.record)
 
 $(SIGNING_FIXTURE_DIR)/program_record_tool.tested: test/tools/program_record_test.py $(RECORD_TOOL) $(wildcard include/uapi/*.h)
 	@mkdir -p $(@D)

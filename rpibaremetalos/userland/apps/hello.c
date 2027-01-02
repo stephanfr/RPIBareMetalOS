@@ -54,12 +54,21 @@
 //      30 -> an unsigned program without a grant: makes every system call but the safe ones -> refused; then asks for more
 //                heap than it may have, and writes control characters, which are dropped
 //      31 -> an unsigned program: writes the last page of the stack it may have, then the one below it -> translation fault
+//      32 -> a client of the test-echo driver with two scopes: checks that the driver is given them, each time the kernel sets the gauge
+//                to CASE_32_EXPECT_ALLOWED, and that its call is refused for CASE_32_EXPECT_REFUSED.  Reports 0x3200 + its failure
+//                count first, after each, and for CASE_32_STOP as case 18 does
+//      33 -> a client of the filesystem service with rights to some folders (payload 0), or to all but the system's files
+//                (payload 1).  Reports 0x3300 + its failure count as case 18 does
+//      34 -> a client of the network service that may listen on one port and read the status.  Reports 0x3400 + its failure count as
+//                case 18 does
 
 #include <stdint.h>
 
 #include "console.h"
+#include "filesystem.h"
 #include "network.h"
 #include "packet_ring.h"
+#include "program_record.h"
 #include "start_information.h"
 #include "system_calls.h"
 #include "user_address_space.h"
@@ -339,6 +348,7 @@ static int TestDeviceCalls(unsigned long flags)
 #define ECHO_OP_EXITS           10              /* replies with how many clients have exited, then the last one's process id */
 #define ECHO_OP_HEAP            11              /* asks for a page of heap, and replies with 1 if it got one, else 0 */
 #define ECHO_OP_STATE           12              /* replies with the swaps since the driver last started, then the failures all of them counted */
+#define ECHO_OP_SCOPES          13              /* replies with sc_ChannelClientGrant()'s result for the sender and the length, and the scopes as data */
 
 #define ECHO_DATA_SIZE          0x10000         /* the test-echo channel's data area */
 
@@ -477,6 +487,9 @@ static uint32_t TakeProgramState(uint32_t *swaps)
 
     return failures;
 }
+
+static uint8_t scopes[PROGRAM_RECORD_ENTRIES_SIZE];
+static uint8_t scopes_again[PROGRAM_RECORD_ENTRIES_SIZE];
 
 static void ServeEchoChannel(unsigned long flags)
 {
@@ -696,6 +709,40 @@ static void ServeEchoChannel(unsigned long flags)
                 PutWord(reply + 4, failures);
                 result = sc_ChannelReply(channel, 8, 0);
                 break;
+
+            case ECHO_OP_SCOPES:
+            {
+                uint64_t length = 0;
+                uint64_t none = 1;
+                const int from_kernel = (from.client == CHANNEL_KERNEL_CLIENT);
+                const int given = sc_ChannelClientGrant(channel, from.client, scopes, sizeof(scopes), &length);
+
+                failures += Check((sc_ChannelClientGrant(channel, 0xFFFFFFFE, scopes_again, sizeof(scopes_again), &none) == CHANNEL_NO_CLIENT) && (none == 0),
+                                  "case 19: FAIL given the scopes of a process that isn't a client\n");
+                failures += Check(sc_ChannelClientGrant(0x100, from.client, scopes_again, sizeof(scopes_again), &none) == CHANNEL_INVALID_HANDLE,
+                                  "case 19: FAIL given scopes for a bad handle\n");
+
+                if (!from_kernel)
+                {
+                    failures += Check(sc_ChannelClientGrant(channel, CHANNEL_KERNEL_CLIENT, scopes_again, sizeof(scopes_again), &none) == CHANNEL_NO_CLIENT,
+                                      "case 19: FAIL a program's request passed for the kernel's\n");
+                    failures += Check((sc_ChannelClientGrant(channel, from.client, scopes_again, length - 1, &none) == CHANNEL_TOO_LONG) && (none == length),
+                                      "case 19: FAIL scopes longer than their buffer were not refused\n");
+                    failures += Check((sc_ChannelClientGrant(channel, from.client, (void *)KERNEL_VA_BASE, sizeof(scopes), &none) == CHANNEL_BAD_ADDRESS) &&
+                                          (sc_ChannelClientGrant(channel, from.client, scopes_again, sizeof(scopes_again), (uint64_t *)KERNEL_VA_BASE) == CHANNEL_BAD_ADDRESS),
+                                      "case 19: FAIL scopes into kernel memory were not refused\n");
+                }
+
+                for (uint64_t i = 0; i < length; i++)
+                {
+                    data[i] = scopes[i];
+                }
+
+                PutWord(reply, (uint32_t)given);
+                PutWord(reply + 4, (uint32_t)length);
+                result = sc_ChannelReply(channel, 8, length);
+                break;
+            }
 
             case ECHO_OP_EXITS:
                 PutWord(reply, exited_clients);
@@ -1577,6 +1624,304 @@ static int UseNetwork(unsigned long flags)
     return failures;
 }
 
+//  Case 32.
+
+#define CASE_32_REPORT          0x3200LL
+#define CASE_32_EXPECT_REFUSED  3               /* the gauge, as the kernel sets it */
+#define CASE_32_EXPECT_ALLOWED  4
+#define CASE_32_STOP            5
+#define CASE_32_WAIT_SECONDS    60
+
+static int AskForScopes(uint32_t channel, uint8_t *reply, uint64_t *length)
+{
+    const uint8_t question[1] = {ECHO_OP_SCOPES};
+    ChannelClientCall call = {.request = question, .request_length = sizeof(question), .reply = reply, .reply_capacity = 8,
+                              .data_in = client_in, .data_in_capacity = ECHO_DATA_SIZE, .timeout_microseconds = CLIENT_TIMEOUT_US};
+
+    const int result = sc_ChannelCall(channel, &call);
+
+    *length = call.data_in_length;
+
+    return result;
+}
+
+//  A line of this program's record as its server should have it, without the kernel's own attribute.  Returns its length.
+
+static uint32_t PutLine(uint8_t *to, const char *text)
+{
+    ProgramRecordEntry entry = {.type_ = PROGRAM_ENTRY_CHANNEL, .name_ = CHANNEL_NAME_TEST_ECHO};
+    ProgramRecordAttribute attribute = {.name_ = TEST_ECHO_SCOPE, .value_type_ = PROGRAM_VALUE_TEXT};
+    uint32_t text_length = 0;
+
+    while (text[text_length] != 0)
+    {
+        text_length++;
+    }
+
+    attribute.value_length_ = (uint16_t)text_length;
+    entry.length_ = (uint16_t)(sizeof(entry) + sizeof(attribute) + text_length);
+
+    for (uint32_t i = 0; i < entry.length_; i++)
+    {
+        to[i] = (i < sizeof(entry))                       ? ((const uint8_t *)&entry)[i]
+                : (i < sizeof(entry) + sizeof(attribute)) ? ((const uint8_t *)&attribute)[i - sizeof(entry)]
+                                                          : (uint8_t)text[i - sizeof(entry) - sizeof(attribute)];
+    }
+
+    return entry.length_;
+}
+
+static int ScopesArrive(uint32_t channel)
+{
+    uint8_t reply[8] = {0};
+    uint64_t length = 0;
+    uint32_t expected = PutLine(client_out, "first");
+
+    expected += PutLine(client_out + expected, "second");
+
+    if ((AskForScopes(channel, reply, &length) != CHANNEL_SUCCESS) || ((int)GetWord(reply) != CHANNEL_SUCCESS) || (length != expected) || (GetWord(reply + 4) != expected))
+    {
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < expected; i++)
+    {
+        if (client_in[i] != client_out[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static int UseScopes(void)
+{
+    uint32_t channel = 0;
+    uint64_t data_size = 0;
+    uint8_t reply[8];
+    uint64_t length;
+    int failures = 0;
+
+    if (sc_ChannelConnect(CHANNEL_NAME_TEST_ECHO, &channel, &data_size) != CHANNEL_SUCCESS)
+    {
+        return Check(0, "case 32: FAIL the test-echo channel did not connect\n");
+    }
+
+    failures += Check(ScopesArrive(channel), "case 32: FAIL its driver was not given its scopes\n");
+
+    for (;;)
+    {
+        const uint64_t deadline = CounterTicks() + (CASE_32_WAIT_SECONDS * CounterFrequency());
+
+        UserGaugeSet(&hello_gauge, CASE_32_REPORT + failures);
+
+        while ((UserStatisticGet(&hello_gauge) >= CASE_32_REPORT) && (CounterTicks() <= deadline))
+        {
+            sc_Sleep(1000);
+        }
+
+        switch (UserStatisticGet(&hello_gauge))
+        {
+            case CASE_32_EXPECT_REFUSED:
+                failures += Check(AskForScopes(channel, reply, &length) == CHANNEL_NOT_PERMITTED, "case 32: FAIL called a driver that doesn't know its attribute\n");
+                break;
+
+            case CASE_32_EXPECT_ALLOWED:
+                failures += Check(ScopesArrive(channel), "case 32: FAIL its driver was not given its scopes after a swap\n");
+                break;
+
+            case CASE_32_STOP:
+                return failures;
+
+            default:
+                return failures + Check(0, "case 32: FAIL the kernel said nothing for a minute\n");
+        }
+    }
+}
+
+//  Case 33.
+
+#define CASE_33_REPORT          0x3300LL
+
+typedef struct FileStep
+{
+    uint32_t operation;
+    const char *path;
+    const char *new_name;
+    uint32_t flags;
+    int32_t expected;
+    const char *failure;
+} FileStep;
+
+static uint64_t last_opened;
+
+static int32_t AskForFile(uint32_t channel, const FileStep *step, uint64_t handle)
+{
+    static FilesystemRequest request;
+    FilesystemReply reply = {.result = FILESYSTEM_BAD_REQUEST};
+    uint32_t length = 0;
+
+    request = (FilesystemRequest){.operation = step->operation, .volume = FILESYSTEM_BOOT_VOLUME, .handle = handle, .flags = step->flags};
+
+    for (const char *from = step->path; (from != 0) && (*from != 0); from++)
+    {
+        request.path[length++] = *from;
+        request.path_length++;
+    }
+
+    for (const char *from = step->new_name; (from != 0) && (*from != 0); from++)
+    {
+        request.path[length++] = *from;
+        request.new_name_length++;
+    }
+
+    ChannelClientCall call = {.request = &request, .request_length = sizeof(request), .reply = &reply, .reply_capacity = sizeof(reply),
+                              .data_in = client_in, .data_in_capacity = ECHO_DATA_SIZE, .timeout_microseconds = CHANNEL_HUNG_US};
+
+    if (sc_ChannelCall(channel, &call) != CHANNEL_SUCCESS)
+    {
+        return FILESYSTEM_BAD_REQUEST;
+    }
+
+    last_opened = reply.handle;
+
+    return reply.result;
+}
+
+static const FileStep folder_steps[] = {
+    {FILESYSTEM_OPEN, "/tests/read-only/a-file.txt", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL a file in its folder did not open\n"},
+    {FILESYSTEM_OPEN, "/TESTS/Read-Only/A-FILE.TXT", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL its folder by another case did not open\n"},
+    {FILESYSTEM_LIST, "/tests/read-only", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL its folder was not listed\n"},
+    {FILESYSTEM_OPEN, "/tests/read-only/a-file.txt", 0, FILESYSTEM_OPEN_WRITE, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened for writing what it may only read\n"},
+    {FILESYSTEM_CREATE_DIRECTORY, "/tests/read-only/new", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL changed a folder it may only read\n"},
+    {FILESYSTEM_DELETE_FILE, "/tests/read-only/a-file.txt", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL deleted what it may only read\n"},
+
+    {FILESYSTEM_OPEN, "/tests/not-for-programs/a-file.txt", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a file outside its folders\n"},
+    {FILESYSTEM_OPEN, "/TESTS/NOT-FOR-PROGRAMS/A-FILE.TXT", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a file outside by another case\n"},
+    {FILESYSTEM_OPEN, "/tests/NOT-FO~1/a-file.txt", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a file outside by a short name\n"},
+    {FILESYSTEM_OPEN, "/tests/read-only/../not-for-programs/a-file.txt", 0, 0, FILESYSTEM_BAD_PATH, "case 33: FAIL left its folder by '..'\n"},
+    {FILESYSTEM_LIST, "/tests/read-only/..", 0, 0, FILESYSTEM_BAD_PATH, "case 33: FAIL listed its folder's parent by '..'\n"},
+    {FILESYSTEM_OPEN, "/tests/no-such-folder/a-file.txt", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL learned that a folder outside doesn't exist\n"},
+    {FILESYSTEM_OPEN, "/tests/no-such-file.txt", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL learned that a file outside doesn't exist\n"},
+    {FILESYSTEM_LIST, "/tests", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL listed its folders' parent\n"},
+    {FILESYSTEM_LIST, "/", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL listed the root\n"},
+    {FILESYSTEM_OPEN, "/kernel8.img", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened the kernel\n"},
+
+    {FILESYSTEM_OPEN, "/tests/scoped-files/new.txt", 0, FILESYSTEM_OPEN_WRITE | FILESYSTEM_OPEN_CREATE, FILESYSTEM_SUCCESS, "case 33: FAIL did not create a file where it may write\n"},
+    {FILESYSTEM_RENAME_FILE, "/tests/scoped-files/new.txt", "newer.txt", 0, FILESYSTEM_SUCCESS, "case 33: FAIL did not rename its file\n"},
+    {FILESYSTEM_DELETE_FILE, "/tests/scoped-files/newer.txt", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL did not delete its file\n"},
+    {FILESYSTEM_CREATE_DIRECTORY, "/tests/scoped-files/folder", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL did not create a folder where it may write\n"},
+    {FILESYSTEM_DELETE_DIRECTORY, "/tests/scoped-files/folder", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL did not delete its folder\n"},
+    {FILESYSTEM_RENAME_DIRECTORY, "/tests/scoped-files", "mine", 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL renamed the folder its rights are for\n"},
+    {FILESYSTEM_CREATE_DIRECTORY, "/tests/folder", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL created a folder outside its own\n"},
+};
+
+static const FileStep root_steps[] = {
+    {FILESYSTEM_OPEN, "/tests/not-for-programs/a-file.txt", 0, FILESYSTEM_OPEN_WRITE, FILESYSTEM_SUCCESS, "case 33: FAIL a file did not open with rights to the root\n"},
+    {FILESYSTEM_LIST, "/", 0, 0, FILESYSTEM_SUCCESS, "case 33: FAIL the root was not listed\n"},
+    {FILESYSTEM_OPEN, "/kernel8.img", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened the kernel without the right to the system's files\n"},
+    {FILESYSTEM_OPEN, "/KERNEL8.IMG", 0, FILESYSTEM_OPEN_WRITE, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened the kernel by another case\n"},
+    {FILESYSTEM_OPEN, "/BOOT_B~1.BIN", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened the boot bundle by a short name\n"},
+    {FILESYSTEM_OPEN, "/new.txt", 0, FILESYSTEM_OPEN_WRITE | FILESYSTEM_OPEN_CREATE, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL created a file where the board boots from\n"},
+    {FILESYSTEM_CREATE_DIRECTORY, "/overlays", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL created a folder where the board boots from\n"},
+    {FILESYSTEM_RENAME_DIRECTORY, "/drivers", "mine", 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL renamed the drivers' folder\n"},
+    {FILESYSTEM_OPEN, "/drivers/usb.drv", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a driver's file\n"},
+    {FILESYSTEM_OPEN, "/DRIVERS/USB.DRV", 0, FILESYSTEM_OPEN_WRITE, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a driver's file by another case\n"},
+    {FILESYSTEM_OPEN, "/services/network.svc", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL opened a service's file\n"},
+    {FILESYSTEM_LIST, "/drivers", 0, 0, FILESYSTEM_NOT_PERMITTED, "case 33: FAIL listed the drivers\n"},
+};
+
+static int UseFiles(unsigned long root)
+{
+    static const FileStep close = {.operation = FILESYSTEM_CLOSE};
+
+    const FileStep *const steps = root ? root_steps : folder_steps;
+    const uint32_t count = root ? sizeof(root_steps) / sizeof(root_steps[0]) : sizeof(folder_steps) / sizeof(folder_steps[0]);
+    uint32_t channel = 0;
+    uint64_t data_size = 0;
+    int failures = 0;
+
+    if (sc_ChannelConnect(CHANNEL_NAME_FILESYSTEM, &channel, &data_size) != CHANNEL_SUCCESS)
+    {
+        return Check(0, "case 33: FAIL the filesystem channel did not connect\n");
+    }
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const int32_t result = AskForFile(channel, &steps[i], 0);
+
+        failures += Check(result == steps[i].expected, steps[i].failure);
+
+        if ((steps[i].operation == FILESYSTEM_OPEN) && (result == FILESYSTEM_SUCCESS))
+        {
+            failures += Check(AskForFile(channel, &close, last_opened) == FILESYSTEM_SUCCESS, "case 33: FAIL a file was not closed\n");
+        }
+    }
+
+    if (!root)
+    {
+        //  Two files at most on the line of the folder it may read, and no limit on the other's.
+
+        const FileStep *const first = &folder_steps[0];
+        const FileStep other = {.operation = FILESYSTEM_OPEN, .path = "/tests/scoped-files/a-file.txt"};
+
+        failures += Check((AskForFile(channel, first, 0) == FILESYSTEM_SUCCESS) && (AskForFile(channel, first, 0) == FILESYSTEM_SUCCESS) &&
+                              (AskForFile(channel, first, 0) == FILESYSTEM_TOO_MANY_FILES),
+                          "case 33: FAIL it got more open files than it may have, or fewer\n");
+        failures += Check(AskForFile(channel, &other, 0) == FILESYSTEM_SUCCESS, "case 33: FAIL the limit of one folder held for another\n");
+    }
+
+    return failures;
+}
+
+//  Case 34.
+
+#define CASE_34_REPORT          0x3400LL
+#define CASE_34_PORT            7001            /* in the program's record */
+
+static int UseOnePort(void)
+{
+    static const struct
+    {
+        uint32_t operation;
+        uint32_t port;
+    } refused[] = {{NETWORK_LISTEN, CASE_34_PORT + 1}, {NETWORK_LISTEN, 0}, {NETWORK_CONNECT, CASE_34_PORT}, {NETWORK_OPEN_UDP, CASE_34_PORT},
+                   {NETWORK_LOOKUP, 0}, {NETWORK_PING, 0}, {NETWORK_CONFIGURE, 0}, {NETWORK_TRACE, 0}, {NETWORK_TRACED, 0}};
+
+    uint32_t channel = 0;
+    uint64_t data_size = 0;
+    NetworkRequest request;
+    NetworkReply reply;
+    int failures = 0;
+
+    if (sc_ChannelConnect(CHANNEL_NAME_NETWORK, &channel, &data_size) != CHANNEL_SUCCESS)
+    {
+        return Check(0, "case 34: FAIL the network channel did not connect\n");
+    }
+
+    for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+    {
+        request = RequestFor(refused[i].operation, 0);
+        request.address.family = NETWORK_IPV4;
+        request.address.port = refused[i].port;
+
+        failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_NOT_PERMITTED), "case 34: FAIL the service did what its record doesn't allow\n");
+    }
+
+    request = RequestFor(NETWORK_COUNTERS, 0);
+    failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS), "case 34: FAIL the status was refused\n");
+
+    request = RequestFor(NETWORK_LISTEN, 0);
+    request.address.port = CASE_34_PORT;
+    failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_SUCCESS), "case 34: FAIL its own port was refused\n");
+
+    request = RequestFor(NETWORK_ACCEPT, reply.handle);
+    failures += Check(AskService(channel, &request, 0, &reply) && (reply.result == NETWORK_WOULD_BLOCK), "case 34: FAIL it could not accept on its own port\n");
+
+    return failures;
+}
+
 //  1MB of stack, touched one page at a time from the top down: 256 demand faults.
 
 static __attribute__((noinline)) int TouchDeepStack(void)
@@ -2352,6 +2697,18 @@ int main(const StartInformation *start)
             sc_Write("case 31: NOT KILLED\n");
             break;
         }
+
+        case 32:
+            ReportToTheKernel(CASE_32_REPORT + UseScopes());
+            break;
+
+        case 33:
+            ReportToTheKernel(CASE_33_REPORT + UseFiles(payload));
+            break;
+
+        case 34:
+            ReportToTheKernel(CASE_34_REPORT + UseOnePort());
+            break;
 
         default:
             sc_Write("unknown case\n");

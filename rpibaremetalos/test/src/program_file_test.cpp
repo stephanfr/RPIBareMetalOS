@@ -434,11 +434,6 @@ namespace
         CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
 
         builder.Clear();
-        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
-        builder.Attribute("count", 4);
-        CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
-
-        builder.Clear();
         builder.Record().kind_ = PROGRAM_KIND_SERVICE;
         expected.kind_ = ProgramKind::SERVICE;
         builder.Entry(PROGRAM_ENTRY_SYSTEM, SYSTEM_NAME_INSPECT);
@@ -511,7 +506,7 @@ namespace
         CHECK_TRUE(serves == GrantAt(joined->table_, 0));
     }
 
-    TEST(ProgramRecordTests, AnotherAttributeThanTheKernelEnforcesIsRefused)
+    TEST(ProgramRecordTests, TheKernelsAttributesAreRefusedWithAValueOrOnAnotherGrant)
     {
         AllowEverything();
 
@@ -533,17 +528,6 @@ namespace
         builder.Clear();
         builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
         builder.Attribute("restart-server", minstd::string_view("yes"));
-        CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
-
-        //  Another name, whatever its value.
-        builder.Clear();
-        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
-        builder.Attribute("plain");
-        CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
-
-        builder.Clear();
-        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
-        builder.Attribute("rings-server");
         CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
 
         //  Either of them on a grant of another type.
@@ -569,6 +553,81 @@ namespace
         builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
         builder.Entry(PROGRAM_ENTRY_SYSTEM, SYSTEM_NAME_INSPECT);
         builder.Attribute("restart-server");
+        CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
+    }
+
+    TEST(ProgramRecordTests, AnAttributeForTheServerIsKeptInTheEntries)
+    {
+        AllowEverything();
+
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+        builder.Attribute("plain");
+        builder.Attribute("count", uint64_t{4});
+        builder.Attribute("text", minstd::string_view("one"));
+        builder.Attribute("restart-server");
+
+        const ProgramGrantsResult grants = Check();
+
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(grants));
+        CHECK_TRUE(GrantAt(grants->table_, 0).restart_server_);
+        CHECK_TRUE(minstd::equal_bytes(builder.Entries(), grants->entries_));
+    }
+
+    //  Its server sees no request for what goes through the rings, so it couldn't keep to the attribute.
+
+    TEST(ProgramRecordTests, AnAttributeForTheServerIsRefusedOnALineWithRings)
+    {
+        AllowEverything();
+
+        for (const bool rings_first : {true, false})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+            builder.Attribute(rings_first ? "rings" : "plain");
+            builder.Attribute(rings_first ? "plain" : "rings");
+            CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
+        }
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+        builder.Attribute("rings");
+        builder.Entry(PROGRAM_ENTRY_CHANNEL, CHANNEL_NAME_WIFI);
+        builder.Attribute("plain");
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+    }
+
+    TEST(ProgramRecordTests, WhatAServerUnderstandsIsOneListOfNames)
+    {
+        AllowEverything();
+
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_WIFI);
+        builder.Attribute("understands", minstd::string_view("read write"));
+        CheckCode(ProgramFileResultCodes::SUCCESS, CodeOf(Check()));
+
+        builder.Attribute("understands", minstd::string_view("read write"));
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        for (const minstd::string_view list : {minstd::string_view(""), minstd::string_view(" read"), minstd::string_view("read  write"), minstd::string_view("read rings")})
+        {
+            builder.Clear();
+            builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_WIFI);
+            builder.Attribute("understands", list);
+            CheckRefused(ProgramFileResultCodes::MALFORMED);
+        }
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_WIFI);
+        builder.Attribute("understands");
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_SERVE, CHANNEL_NAME_WIFI);
+        builder.Attribute("understands", uint64_t{2});
+        CheckRefused(ProgramFileResultCodes::MALFORMED);
+
+        builder.Clear();
+        builder.Entry(PROGRAM_ENTRY_DEVICE, DEVICE_NAME_USB);
+        builder.Attribute("understands", minstd::string_view("read write"));
         CheckRefused(ProgramFileResultCodes::UNKNOWN_ATTRIBUTE);
     }
 

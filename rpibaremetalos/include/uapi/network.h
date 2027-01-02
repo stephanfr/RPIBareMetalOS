@@ -21,6 +21,10 @@
 //      that all of them may have.
 //
 //  The kernel, as a client, is told by a post, a NetworkPost.
+//
+//  What a program may open is in its record, on its lines for this channel (program_record.h): all else is NETWORK_NOT_PERMITTED.
+//
+//      channel network listen-tcp 5432 connections 100
 
 #include <stdint.h>
 
@@ -36,6 +40,17 @@
 #define NETWORK_DATA_SIZE               0x10000
 #define NETWORK_NAME_MAX                253         /* a host name, not NUL terminated */
 #define NETWORK_PING_MAX                1400        /* bytes of data in a ping */
+
+#define NETWORK_SCOPE_CONNECT           "connect"       /* TCP connections to any host */
+#define NETWORK_SCOPE_LISTEN_TCP        "listen-tcp"    /* and accept, on this port; a line may have several */
+#define NETWORK_SCOPE_LISTEN_ANY        "listen-any"    /* on every port */
+#define NETWORK_SCOPE_UDP               "udp"
+#define NETWORK_SCOPE_LOOKUP            "lookup"
+#define NETWORK_SCOPE_PING              "ping"
+#define NETWORK_SCOPE_STATUS            "status"        /* of the interfaces, and the stack's counters */
+#define NETWORK_SCOPE_CONNECTIONS       "connections"   /* how many the client may have when it makes or accepts another: at most the service's own limit */
+
+#define NETWORK_UNDERSTANDS             "connect listen-tcp listen-any udp lookup ping status connections"
 
 #define NETWORK_INTERFACE               1       /* interface -> its NetworkInterface, in the data area */
 #define NETWORK_CONFIGURE               2       /* interface, a NetworkConfiguration in the data area; for the kernel only */
@@ -102,7 +117,7 @@ typedef struct NetworkRequest
 #define NETWORK_BAD_REQUEST             -2
 #define NETWORK_BAD_HANDLE              -3      /* not one the client has open, or not of a kind that can do this */
 #define NETWORK_STALE_HANDLE            -4      /* from before the service restarted, or was swapped without its state */
-#define NETWORK_NOT_PERMITTED           -5
+#define NETWORK_NOT_PERMITTED           -5      /* for the kernel only, or not in the client's record */
 #define NETWORK_NO_ROOM                 -6      /* too many open, by this client or by all */
 #define NETWORK_NO_SUCH_INTERFACE       -7
 #define NETWORK_BAD_ADDRESS             -8      /* no host can have it, or it is one of ours */

@@ -14,7 +14,9 @@
 #include "filesystem/fat32_filesystem.h"
 #include "filesystem/filesystems.h"
 
+#include "client_scopes.h"
 #include "deadline.h"
+#include "file_rights.h"
 #include "filesystem.h"
 #include "handle_table.h"
 #include "sd_card_device.h"
@@ -64,9 +66,9 @@ public:
 
     bool Restore(const State &state, uint64_t length, const Deadline &deadline);
 
-    //  'data_length' bytes came with the request.
+    //  'scopes' are the client's.  'data_length' bytes came with the request.
 
-    FilesystemReply Serve(uint32_t client, const FilesystemRequest &request, uint64_t data_length);
+    FilesystemReply Serve(uint32_t client, const ClientScopes &scopes, const FilesystemRequest &request, uint64_t data_length);
 
     void ClientExited(uint32_t client)
     {
@@ -86,9 +88,10 @@ private:
     OpenFile Reopen(const FileSlotState &slot);
 
     FilesystemReply NameVolume(filesystems::fat32::FAT32Filesystem &volume);
-    FilesystemReply Open(uint32_t client, uint32_t volume, minstd::string_view path, uint32_t flags);
-    FilesystemReply Change(uint32_t operation, filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path, minstd::string_view new_name);
-    FilesystemReply List(filesystems::fat32::FAT32Filesystem &volume, minstd::string_view path, uint64_t first);
+    FolderCheck CheckFor(const ClientScopes &scopes, uint32_t volume);
+    FilesystemReply Open(uint32_t client, const ClientScopes &scopes, uint32_t volume, minstd::string_view path, uint32_t flags);
+    FilesystemReply Change(const ClientScopes &scopes, uint32_t operation, uint32_t volume, minstd::string_view path, minstd::string_view new_name);
+    FilesystemReply List(const ClientScopes &scopes, uint32_t volume, minstd::string_view path, uint64_t first);
     FilesystemReply Read(uint32_t client, const FilesystemRequest &request);
     FilesystemReply Write(uint32_t client, const FilesystemRequest &request, uint64_t data_length);
     FilesystemReply Close(uint32_t client, uint64_t handle);

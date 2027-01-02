@@ -7,6 +7,8 @@
 #include <__memory_resource/monotonic_buffer_resource.h>
 #include <__memory_resource/polymorphic_allocator.h>
 
+#include "filesystem/fat32_directory.h"
+
 #include "file_path.h"
 
 using filesystems::FilesystemResultCodes;
@@ -101,6 +103,89 @@ namespace
         const auto entry = file.DirectoryEntry();
 
         return entry.Successful() ? filesystems::fat32::FAT32OpenFileIdentity(UUID::NIL, filesystems::fat32::GetOpaqueData(*entry).directory_entry_address_).entry_location : 0;
+    }
+
+    bool IsDots(minstd::string_view name)
+    {
+        return (name == ".") || (name == "..");
+    }
+
+    uint32_t ClusterOf(const filesystems::FilesystemDirectory &folder)
+    {
+        return static_cast<uint32_t>(static_cast<const filesystems::fat32::FAT32Directory &>(folder).FirstCluster());
+    }
+
+    FolderCheck::folder_location LocationOfFolder(FAT32Filesystem &volume, minstd::string_view path)
+    {
+        if (path.length() > FILESYSTEM_PATH_MAX)
+        {
+            return minstd::nullopt;
+        }
+
+        const auto folder = volume.GetDirectory(path_string(path.data(), path.length()));
+
+        return folder.Successful() ? FolderCheck::folder_location(ClusterOf(**folder)) : minstd::nullopt;
+    }
+
+    using FolderPointer = minstd::unique_ptr<filesystems::FilesystemDirectory>;
+    using FolderResult = minstd::pointer_result<FilesystemResultCodes, filesystems::FilesystemDirectory>;
+
+    //  The folder of an absolute path, which 'check' has followed there.  What is done next goes through the folder it returns, so it
+    //      can't be another than the one that was checked.
+
+    FolderResult EnterFolder(FAT32Filesystem &volume, minstd::string_view path, FolderCheck &check)
+    {
+        auto root = volume.GetRootDirectory();
+
+        if (root.Failed())
+        {
+            return minstd::unexpected(root.ResultCode());
+        }
+
+        FolderPointer folder = minstd::move(*root);
+
+        check.Enter(ClusterOf(*folder));
+
+        for (size_t start = 1; start < path.length();)
+        {
+            size_t end = start;
+
+            while ((end < path.length()) && (path[end] != '/'))
+            {
+                end++;
+            }
+
+            const minstd::string_view name = path.substr(start, end - start);
+
+            //  '..' would leave a folder that 'check' takes the path to be in.
+
+            if (name.empty() || (name.length() > MAX_FILENAME_LENGTH) || IsDots(name) || (end + 1 == path.length()))
+            {
+                return minstd::unexpected(FilesystemResultCodes::ILLEGAL_PATH);
+            }
+
+            auto next = folder->GetDirectory(name_string(name.data(), name.length()));
+
+            if (next.Failed())
+            {
+                return minstd::unexpected(next.ResultCode());
+            }
+
+            folder = minstd::move(*next);
+            check.Enter(ClusterOf(*folder));
+            start = end + 1;
+        }
+
+        return minstd::move(folder);
+    }
+
+    //  The path ended at a folder short of its last.  Where a client may use nothing it always gets the same answer, so it can't tell what is there.
+
+    FilesystemReply ReplyOnTheWay(const FolderCheck &check, bool writes, FilesystemResultCodes code)
+    {
+        const bool bad_path = (code == FilesystemResultCodes::ILLEGAL_PATH);
+
+        return (bad_path || check.Allows({.writes_ = writes})) ? Reply(code) : Reply(FILESYSTEM_NOT_PERMITTED);
     }
 
     //  The channel's data area as the library's buffer, so a file's bytes are copied into it once.
@@ -320,7 +405,7 @@ FileService::FileTable::find_result FileService::FindOpen(uint32_t client, uint6
     return found;
 }
 
-FilesystemReply FileService::Serve(uint32_t client, const FilesystemRequest &request, uint64_t data_length)
+FilesystemReply FileService::Serve(uint32_t client, const ClientScopes &scopes, const FilesystemRequest &request, uint64_t data_length)
 {
     if ((request.path_length > FILESYSTEM_PATH_MAX) || (request.new_name_length > FILESYSTEM_PATH_MAX - request.path_length) || (request.length > FILESYSTEM_DATA_SIZE))
     {
@@ -360,21 +445,24 @@ FilesystemReply FileService::Serve(uint32_t client, const FilesystemRequest &req
         return Reply(FILESYSTEM_NO_SUCH_VOLUME);
     }
 
-    FAT32Filesystem &volume = volumes_[request.volume]->get();
+    if (HasControlCharacter(path) || HasControlCharacter(new_name) || (new_name.find('/') != minstd::string_view::npos))
+    {
+        return Reply(FILESYSTEM_BAD_PATH);
+    }
 
     switch (request.operation)
     {
     case FILESYSTEM_VOLUME:
-        return NameVolume(volume);
+        return MayUseVolume(scopes, request.volume) ? NameVolume(volumes_[request.volume]->get()) : Reply(FILESYSTEM_NOT_PERMITTED);
 
     case FILESYSTEM_OPEN:
-        return Open(client, request.volume, path, request.flags);
+        return Open(client, scopes, request.volume, path, request.flags);
 
     case FILESYSTEM_LIST:
-        return List(volume, path, request.offset);
+        return List(scopes, request.volume, path, request.offset);
 
     default:
-        return Change(request.operation, volume, path, new_name);
+        return Change(scopes, request.operation, request.volume, path, new_name);
     }
 }
 
@@ -387,7 +475,12 @@ FilesystemReply FileService::NameVolume(FAT32Filesystem &volume)
     return FilesystemReply{.result = FILESYSTEM_SUCCESS, .length = static_cast<uint32_t>(name.length()), .handle = 0, .size = 0};
 }
 
-FilesystemReply FileService::Open(uint32_t client, uint32_t volume, minstd::string_view path, uint32_t flags)
+FolderCheck FileService::CheckFor(const ClientScopes &scopes, uint32_t volume)
+{
+    return FolderCheck(scopes, volume, [this, volume](minstd::string_view path) { return LocationOfFolder(volumes_[volume]->get(), path); });
+}
+
+FilesystemReply FileService::Open(uint32_t client, const ClientScopes &scopes, uint32_t volume, minstd::string_view path, uint32_t flags)
 {
     if ((flags & ~FILESYSTEM_OPEN_FLAGS) != 0)
     {
@@ -396,19 +489,31 @@ FilesystemReply FileService::Open(uint32_t client, uint32_t volume, minstd::stri
 
     const minstd::optional<SplitPath> split = SplitPath::From(path);
 
-    if (!split || (split->name_.length() > MAX_FILENAME_LENGTH))
+    if (!split || (split->name_.length() > MAX_FILENAME_LENGTH) || IsDots(split->name_))
     {
         return Reply(FILESYSTEM_BAD_PATH);
     }
 
-    auto directory = volumes_[volume]->get().GetDirectory(path_string(split->directory_.data(), split->directory_.length()));
+    FolderCheck check = CheckFor(scopes, volume);
+    const FolderUse use = {.writes_ = (flags != 0), .item_ = true};
+    FolderResult directory = EnterFolder(volumes_[volume]->get(), split->directory_, check);
 
-    if (directory.Failed())
+    if (!directory)
     {
-        return Reply(directory.ResultCode());
+        return ReplyOnTheWay(check, use.writes_, directory.error());
     }
 
-    auto file = directory->OpenFile(name_string(split->name_.data(), split->name_.length()), ModeFor(flags));
+    if (!check.Allows(use))
+    {
+        return Reply(FILESYSTEM_NOT_PERMITTED);
+    }
+
+    if (!check.Allows({.writes_ = use.writes_, .item_ = true, .open_files_ = static_cast<uint32_t>(files_.CountOf(client)) + 1}))
+    {
+        return Reply(FILESYSTEM_TOO_MANY_FILES);
+    }
+
+    auto file = (*directory)->OpenFile(name_string(split->name_.data(), split->name_.length()), ModeFor(flags));
 
     if (file.Failed())
     {
@@ -519,25 +624,31 @@ FilesystemReply FileService::Write(uint32_t client, const FilesystemRequest &req
     return FilesystemReply{.result = FILESYSTEM_SUCCESS, .length = 0, .handle = request.handle, .size = open.size_};
 }
 
-//  A directory is deleted through its own handle, everything else through the directory it is in.
+//  Every change is to the directory that the path's last name is in, so the folder of a client's scope isn't the client's to change.
 
-FilesystemReply FileService::Change(uint32_t operation, FAT32Filesystem &volume, minstd::string_view path, minstd::string_view new_name)
+FilesystemReply FileService::Change(const ClientScopes &scopes, uint32_t operation, uint32_t volume, minstd::string_view path, minstd::string_view new_name)
 {
     const minstd::optional<SplitPath> split = SplitPath::From(path);
 
-    if (!split || (split->name_.length() > MAX_FILENAME_LENGTH) || (new_name.length() > MAX_FILENAME_LENGTH))
+    if (!split || (split->name_.length() > MAX_FILENAME_LENGTH) || (new_name.length() > MAX_FILENAME_LENGTH) || IsDots(split->name_) || IsDots(new_name))
     {
         return Reply(FILESYSTEM_BAD_PATH);
     }
 
-    const minstd::string_view parent = (operation == FILESYSTEM_DELETE_DIRECTORY) ? path : split->directory_;
-    auto directory = volume.GetDirectory(path_string(parent.data(), parent.length()));
+    FolderCheck check = CheckFor(scopes, volume);
+    FolderResult entered = EnterFolder(volumes_[volume]->get(), split->directory_, check);
 
-    if (directory.Failed())
+    if (!entered)
     {
-        return Reply(directory.ResultCode());
+        return ReplyOnTheWay(check, true, entered.error());
     }
 
+    if (!check.Allows({.writes_ = true, .item_ = true}))
+    {
+        return Reply(FILESYSTEM_NOT_PERMITTED);
+    }
+
+    filesystems::FilesystemDirectory &directory = **entered;
     const name_string name(split->name_.data(), split->name_.length());
     const name_string to(new_name.data(), new_name.length());
 
@@ -545,22 +656,26 @@ FilesystemReply FileService::Change(uint32_t operation, FAT32Filesystem &volume,
     {
     case FILESYSTEM_CREATE_DIRECTORY:
     {
-        const auto created = directory->CreateDirectory(name);
+        const auto created = directory.CreateDirectory(name);
 
         return Reply(created.ResultCode());
     }
 
     case FILESYSTEM_DELETE_FILE:
-        return Reply(directory->DeleteFile(name));
+        return Reply(directory.DeleteFile(name));
 
     case FILESYSTEM_DELETE_DIRECTORY:
-        return Reply(directory->RemoveDirectory());
+    {
+        auto doomed = directory.GetDirectory(name);
+
+        return Reply(doomed.Failed() ? doomed.ResultCode() : doomed->RemoveDirectory());
+    }
 
     case FILESYSTEM_RENAME_FILE:
-        return Reply(directory->RenameFile(name, to));
+        return Reply(directory.RenameFile(name, to));
 
     default:
-        return Reply(directory->RenameDirectory(name, to));
+        return Reply(directory.RenameDirectory(name, to));
     }
 }
 
@@ -578,7 +693,7 @@ FilesystemReply FileService::Close(uint32_t client, uint64_t handle)
     return Reply(FILESYSTEM_SUCCESS);
 }
 
-FilesystemReply FileService::List(FAT32Filesystem &volume, minstd::string_view path, uint64_t first)
+FilesystemReply FileService::List(const ClientScopes &scopes, uint32_t volume, minstd::string_view path, uint64_t first)
 {
     using filesystems::FilesystemDirectoryEntry;
     using filesystems::FilesystemDirectoryVisitorCallbackStatus;
@@ -588,11 +703,17 @@ FilesystemReply FileService::List(FAT32Filesystem &volume, minstd::string_view p
         return Reply(FILESYSTEM_BAD_PATH);
     }
 
-    auto directory = volume.GetDirectory(path_string(path.data(), path.length()));
+    FolderCheck check = CheckFor(scopes, volume);
+    FolderResult directory = EnterFolder(volumes_[volume]->get(), path, check);
 
-    if (directory.Failed())
+    if (!directory)
     {
-        return Reply(directory.ResultCode());
+        return ReplyOnTheWay(check, false, directory.error());
+    }
+
+    if (!check.Allows({}))
+    {
+        return Reply(FILESYSTEM_NOT_PERMITTED);
     }
 
     uint64_t index = 0;
@@ -623,7 +744,7 @@ FilesystemReply FileService::List(FAT32Filesystem &volume, minstd::string_view p
         return FilesystemDirectoryVisitorCallbackStatus::NEXT;
     };
 
-    const FilesystemResultCodes visited = directory->VisitDirectory(visit);
+    const FilesystemResultCodes visited = (*directory)->VisitDirectory(visit);
 
     if (visited != FilesystemResultCodes::SUCCESS)
     {

@@ -120,7 +120,7 @@ typedef struct ProgramInformation
     uint32_t kind_;                     /* PROGRAM_KIND_* (program_record.h) */
 } ProgramInformation;
 
-//  What a program may use, an entry for each line of its record (program_record.h) but for lines that the kernel joined.
+//  What a program may use, an entry for each line of its record (program_record.h).
 
 #define GRANT_INFORMATION_PROGRAM       0       /* type_, of the first: the process itself, with no name_ */
 
@@ -128,7 +128,7 @@ typedef struct GrantInformation
 {
     char program_[32];
     char name_[32];
-    char attributes_[64];               /* as in the record's text, or empty */
+    char attributes_[128];              /* as in the record's text, or empty; "..." at the end of one that is cut off */
     uint32_t process_id_;
     uint32_t type_;                     /* PROGRAM_ENTRY_* */
     uint64_t max_heap_;                 /* bytes, in the first */

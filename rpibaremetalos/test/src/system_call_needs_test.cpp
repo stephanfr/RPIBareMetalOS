@@ -82,8 +82,8 @@ namespace
     {
         const GrantTable server = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .serves_ = true});
 
-        CHECK_EQUAL(SWAP_CALLS | Calls(SYS_CHANNEL_OPEN_NUMBER, SYS_CHANNEL_RECEIVE_NUMBER, SYS_CHANNEL_RECEIVE_FROM_NUMBER,
-                                       SYS_CHANNEL_REPLY_NUMBER, SYS_CHANNEL_POST_NUMBER, SYS_CHANNEL_NOTIFY_NUMBER, SYS_EVENT_WAIT_NUMBER),
+        CHECK_EQUAL(Calls(SYS_CHANNEL_OPEN_NUMBER, SYS_CHANNEL_RECEIVE_NUMBER, SYS_CHANNEL_RECEIVE_FROM_NUMBER, SYS_CHANNEL_CLIENT_GRANT_NUMBER,
+                          SYS_CHANNEL_REPLY_NUMBER, SYS_CHANNEL_POST_NUMBER, SYS_CHANNEL_NOTIFY_NUMBER, SYS_EVENT_WAIT_NUMBER),
                     CallsAdded(server));
 
         const GrantTable client = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::WIFI, .serves_ = false});

@@ -370,10 +370,10 @@ namespace task
 
         virtual ValueResult<TaskResultCodes, UUID> ForkKernelTask(Runnable *runnable, const TaskDefinition& task_definition) = 0;
         virtual ValueResult<TaskResultCodes, UUID> ForkUserTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition) = 0;
-        //  For the kernel's tests: 'grants' come from no signed file.
 
-        virtual ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition,
-                                                                   const GrantTable &grants = {}) = 0;
+        //  An unsigned program whose statistics the kernel registers, for the kernel's tests.  It has the safe calls only, as any other.
+
+        virtual ValueResult<TaskResultCodes, UUID> ForkServiceTask(const minstd::string &binary_path, unsigned long arg, const TaskDefinition &task_definition) = 0;
 
         //  A service task from a program's file, with the devices and channels its record asks for.  'expected' must outlive
         //      the task.  The file is 'kept', which must stay until it has loaded, or if that is empty read from 'path'.

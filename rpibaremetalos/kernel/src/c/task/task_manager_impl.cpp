@@ -458,20 +458,20 @@ namespace task
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkServiceTask(const minstd::string &binary_path, unsigned long arg,
-                                                                        const TaskDefinition &task_definition, const GrantTable &grants)
+                                                                        const TaskDefinition &task_definition)
     {
-        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true, grants);
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &binary_path, arg, true);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkProgramTask(const minstd::string &path, unsigned long arg, const TaskDefinition &task_definition,
                                                                         const ExpectedProgram &expected, minstd::byte_view kept)
     {
-        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, {}, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
+        return ForkKernelTaskInternal(nullptr, &internal::StartUserTaskWrapper, task_definition, &path, arg, true, minstd::reference_wrapper<const ExpectedProgram>(expected), kept);
     }
 
     ValueResult<TaskResultCodes, UUID> TaskManagerImpl::ForkKernelTaskInternal(Runnable *runnable, void (*wrapper)(Runnable *), const TaskDefinition &task_definition,
                                                                               const minstd::string *user_binary_path, unsigned long user_arg,
-                                                                              bool service, const GrantTable &grants,
+                                                                              bool service,
                                                                               minstd::optional<minstd::reference_wrapper<const ExpectedProgram>> expected_program,
                                                                               minstd::byte_view kept_program_file)
     {
@@ -535,11 +535,11 @@ namespace task
             new_task->expected_program_ = expected_program;
             new_task->kept_program_file_ = kept_program_file;
 
-            //  A program's come from its file, once that is loaded and checked.
+            //  Its grants come from its file, once that is loaded and checked.  An unsigned program has none.
 
             if (!expected_program.has_value())
             {
-                new_task->SetGrants(grants);
+                new_task->SetGrants({});
             }
         }
 

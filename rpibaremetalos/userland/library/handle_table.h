@@ -122,6 +122,18 @@ public:
         }
     }
 
+    size_t CountOf(uint32_t client) const
+    {
+        size_t count = 0;
+
+        for (const Slot &slot : slots_)
+        {
+            count += (slot.used_ && (slot.client_ == client)) ? 1 : 0;
+        }
+
+        return count;
+    }
+
     //  'visit(client, handle, item)' for each in use.  It may change the item, not the table.
 
     template <typename Visit>

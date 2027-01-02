@@ -1,0 +1,2 @@
+program timer-only driver version 1
+device  test-timer

@@ -365,7 +365,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # A 1 MB read is many calls: only the one the driver held fails, so a kill between two of them fails none
         killed_reads = output.count('sd-card: a read failed when its driver was killed')
         check('test drivers', output, 'PASS: drivers test', 'case 18: device calls OK', 'case 18: device refused OK',
-              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 9 is back', 'swaps by rights OK',
+              'channel clients OK', 'channel calls OK', 'case 19: channel refused OK', 'program manager OK', 'driver swap OK', 'refused files OK', 'short replies OK', 'driver rollback: version 1000 exited 3 times, and version 10 is back', 'swaps by rights OK',
               'console: written through a swap ' + '0123456789' * 10, 'and none failed; the longest took',
               'console: written before its driver is killed', 'console: written while its driver restarts',
               'console: written after its driver restarted', 'console OK', 'video OK: ',
@@ -404,7 +404,8 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
             print("\nFAIL [list grants]: another program's grants listed with the network service's")
             failures += 1
         output = send_command('list grants')
-        check('list grants', output, 'sd-card (process ', 'serve    sd-card', 'filesystem (process ', 'channel  sd-card restart-server', 'system   console-input')
+        check('list grants', output, 'sd-card (process ', 'serve    sd-card', 'filesystem (process ', 'channel  sd-card restart-server', 'system   console-input',
+              'channel  filesystem restart-server read write path / system-files', 'serve    filesystem understands')
         output = send_command('list grants nothing')
         check('list grants', output, "No driver or service 'nothing' is running")
 
@@ -437,6 +438,13 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
             elif 'Unable' in output or 'not found' in output:
                 print(f'\nFAIL [{command}]: {output.strip()}')
                 failures += 1
+
+        # test scopes -- signed programs with a part of what a server offers: the test-echo driver is given its client's scopes, and sent
+        # nothing while a version without `understands` serves; then some of the files, and one of the ports.
+        output = send_command('test scopes', timeout=120)
+        check('test scopes', output, 'PASS: scopes test',
+              "a driver: given its client's scopes, and sent nothing while it did not know their attribute",
+              "files: kept to its folders, by any name, and from the system's files", "network: kept to its port and the interfaces' status")
 
         # test netclient -- hello.bin as a client of the network service, which is swapped under it, and then with the test NIC's
         # rings itself, alone and while it serves a channel.  It leaves a new service, whose counters start with test net's.
@@ -850,6 +858,7 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         # The console, video and test NIC drivers, and raspi3b's usb driver, were swapped once each, and the sd-card driver
         # twice, once by `driver swap`: a start and a kill each.
         # test drivers also killed a channel client in a call.
+        # test scopes started the test-echo driver, swapped it twice and stopped it: 3 starts, 3 kills.
         # test netclient started the test NIC driver, swapped it and restarted it after a kill, then stopped it.  test net
         # started it again and restarted it five times, each after a kill, twice for a protocol error, and stopped it:
         # 9 starts, 6 restarts, 9 kills, besides the swap counted above.
@@ -858,9 +867,9 @@ def run(qemu: str, armstub: str, kernel: str, bundle: str, sdimage: str,
         hw_rng = 1 if machine == 'raspi3b' else 0
         usb_driver = 1 if machine == 'raspi3b' else 0
         swapped = 5 + usb_driver
-        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 9 + 4 + 1),
+        for stat_id, name, expected in ((48, 'programs.starts', 12 + 16 + 6 + 6 + 3 * hw_rng + 7 + 2 * usb_driver + swapped + 5 + 3 + 9 + 4 + 1),
                                         (49, 'programs.restarts', 6 + 1 + hw_rng + 6 + usb_driver + 3 + 4),
-                                        (50, 'tasks.kills', 7 + 15 + 1 + 6 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 7 + 4)):
+                                        (50, 'tasks.kills', 7 + 15 + 1 + 6 + 2 * hw_rng + 7 + usb_driver + swapped + 3 + 3 + 7 + 4)):
             found = re.search(rf'^\s*0\s+{stat_id}\s+counter\s+{re.escape(name)}\s+(\d+)\s*$', output, re.MULTILINE)
             if found is None or int(found.group(1)) != expected:
                 print(f'\nFAIL [list statistics]: expected {name} to be {expected}, got '

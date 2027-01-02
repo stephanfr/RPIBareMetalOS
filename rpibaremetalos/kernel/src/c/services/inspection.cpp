@@ -30,16 +30,19 @@
 #include "processor_cores.h"
 #include "psci.h"
 #include "services/program_manager.h"
+#include "services/record_entries.h"
 #include "services/stats_db/stats_db.h"
 #include "task/task_impl.h"
 #include "task/tasks.h"
 #include "task/user_access.h"
 #include "uapi/inspection.h"
 #include "uapi/management.h"
+#include "uapi/program_record.h"
 #include "uapi/system_calls.h"
 
 namespace
 {
+    using minstd::byte_view;
     using minstd::string_view;
 
     //  Where the caller wants what, in its own memory.
@@ -306,9 +309,59 @@ namespace
         return page.Send();
     }
 
+    using attributes_text = minstd::fixed_string<sizeof(GrantInformation::attributes_)>;
+
+    //  As the text of the record has them (userland/tools/program_record.py).
+
+    attributes_text TextOfAttributes(byte_view attributes)
+    {
+        constexpr string_view CUT_OFF = "...";
+
+        attributes_text text;
+
+        for (AttributeReader reader(attributes); !reader.Done();)
+        {
+            const AttributeReader::Result attribute = reader.Next();
+
+            if (!attribute)
+            {
+                break;
+            }
+
+            const bool quoted = (attribute->value_type_ == PROGRAM_VALUE_TEXT) && (attribute->text_[0] != '/');
+            minstd::fixed_string<32> number;
+
+            if (attribute->value_type_ == PROGRAM_VALUE_NUMBER)
+            {
+                minstd::format(number, " {}", attribute->number_);
+            }
+
+            const size_t length = 1 + attribute->name_.length() + number.length() + ((attribute->value_type_ == PROGRAM_VALUE_TEXT) ? attribute->text_.length() + 3 : 0);
+
+            if (text.length() + length + CUT_OFF.length() + 1 >= sizeof(GrantInformation::attributes_))
+            {
+                text.append(CUT_OFF.data(), CUT_OFF.length());
+                break;
+            }
+
+            text += text.empty() ? "" : " ";
+            text.append(attribute->name_.data(), attribute->name_.length());
+            text += number;
+
+            if (attribute->value_type_ == PROGRAM_VALUE_TEXT)
+            {
+                text += quoted ? " \"" : " ";
+                text.append(attribute->text_.data(), attribute->text_.length());
+                text += quoted ? "\"" : "";
+            }
+        }
+
+        return text;
+    }
+
     //  False once there is room for no more.
 
-    bool AddGrants(EntryPage<GrantInformation> &page, const task::TaskImpl &task, const GrantTable &grants)
+    bool AddGrants(EntryPage<GrantInformation> &page, const task::TaskImpl &task)
     {
         const auto add = [&page, &task](uint32_t type, string_view name, string_view attributes = {}, uint64_t max_heap = 0)
         {
@@ -328,36 +381,24 @@ namespace
             return false;
         }
 
-        for (const UserDeviceId device : grants.Devices())
+        for (EntryReader reader(task.GrantEntries()); !reader.Done();)
         {
-            if (!add(PROGRAM_ENTRY_DEVICE, UserDeviceName(GetPlatformInfo().GetBoardType(), device)))
+            const EntryReader::Result entry = reader.Next();
+
+            if (!entry)
+            {
+                break;
+            }
+
+            const attributes_text attributes = TextOfAttributes(entry->attributes_);
+
+            if (!add(entry->type_, entry->name_, string_view(attributes.data(), attributes.length())))
             {
                 return false;
             }
         }
 
-        for (const ChannelGrant &channel : grants.Channels())
-        {
-            minstd::fixed_string<sizeof(GrantInformation::attributes_)> attributes;
-
-            if (channel.rings_)
-            {
-                attributes += PROGRAM_ATTRIBUTE_RINGS;
-            }
-
-            if (channel.restart_server_)
-            {
-                attributes += attributes.empty() ? "" : " ";
-                attributes += PROGRAM_ATTRIBUTE_RESTART_SERVER;
-            }
-
-            if (!add(channel.serves_ ? PROGRAM_ENTRY_SERVE : PROGRAM_ENTRY_CHANNEL, ChannelName(channel.channel_), attributes))
-            {
-                return false;
-            }
-        }
-
-        return grants.System().ForEach([&add](SystemGroup group) { return add(PROGRAM_ENTRY_SYSTEM, SystemGroupName(group)); });
+        return true;
     }
 
     int InspectGrants(const Destination &destination)
@@ -367,14 +408,13 @@ namespace
         task::GetTaskManager().VisitTaskList([&page](const task::Task &visited) -> task::TaskListVisitorCallbackStatus
         {
             const task::TaskImpl &task = static_cast<const task::TaskImpl &>(visited);
-            const auto grants = task.FinalGrants();
 
-            if (!grants || task.ProgramName().empty() || (task.State() == task::Task::ExecutionState::ZOMBIE))
+            if (!task.FinalGrants() || task.ProgramName().empty() || (task.State() == task::Task::ExecutionState::ZOMBIE))
             {
                 return task::TaskListVisitorCallbackStatus::NEXT;
             }
 
-            return AddGrants(page, task, grants->get()) ? task::TaskListVisitorCallbackStatus::NEXT : task::TaskListVisitorCallbackStatus::FINISHED;
+            return AddGrants(page, task) ? task::TaskListVisitorCallbackStatus::NEXT : task::TaskListVisitorCallbackStatus::FINISHED;
         });
 
         return page.Send();

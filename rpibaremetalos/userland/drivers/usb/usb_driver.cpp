@@ -11,6 +11,7 @@
 #include "usb.h"
 #include "usb_bus.h"
 #include "usb_mass_storage.h"
+#include "usb_rights.h"
 
 static_assert((DWC2_SPEED_HIGH == USB_SPEED_HIGH) && (DWC2_SPEED_FULL == USB_SPEED_FULL) && (DWC2_SPEED_LOW == USB_SPEED_LOW),
               "the records carry the controller's speed as it is");
@@ -139,12 +140,37 @@ namespace
         sc_ChannelReply(channel, sizeof(UsbBlockReply), data_returned);
     }
 
-    void Serve(uint32_t channel, uint64_t page, int length, uint64_t data_length, const UsbBus &bus, UsbMassStorage &storage)
+    void Refuse(uint32_t channel, uint64_t page, uint32_t operation)
+    {
+        if (operation == USB_OP_LIST)
+        {
+            volatile UsbListReply *reply = reinterpret_cast<volatile UsbListReply *>(page + CHANNEL_REPLY_OFFSET);
+
+            reply->result = USB_NOT_PERMITTED;
+            reply->count = 0;
+            sc_ChannelReply(channel, sizeof(UsbListReply), 0);
+            return;
+        }
+
+        const UsbBlockReply refused = {.result = USB_NOT_PERMITTED, .block_size = 0, .block_count = 0, .blocks = 0,
+                                       .sense_key = 0, .sense_code = 0, .sense_qualifier = 0, .reserved = 0};
+
+        __builtin_memcpy(reinterpret_cast<void *>(page + CHANNEL_REPLY_OFFSET), &refused, sizeof(refused));
+        sc_ChannelReply(channel, sizeof(refused), 0);
+    }
+
+    void Serve(uint32_t channel, uint64_t page, int length, uint64_t data_length, const ClientScopes &client, const UsbBus &bus, UsbMassStorage &storage)
     {
         const volatile UsbRequest *request = reinterpret_cast<const volatile UsbRequest *>(page + CHANNEL_REQUEST_OFFSET);
         volatile UsbListReply *reply = reinterpret_cast<volatile UsbListReply *>(page + CHANNEL_REPLY_OFFSET);
 
         const uint32_t operation = (length >= static_cast<int>(sizeof(UsbRequest))) ? request->operation : 0;
+
+        if ((operation >= USB_OP_LIST) && (operation <= USB_OP_SENSE) && !MayAskUsbFor(client, operation))
+        {
+            Refuse(channel, page, operation);
+            return;
+        }
 
         if ((operation >= USB_OP_CAPACITY) && (operation <= USB_OP_SENSE))
         {
@@ -259,11 +285,13 @@ extern "C" int main(const StartInformation *start)
         return 1;
     }
 
+    static ScopesOfClients<UsbRights, 4> clients;
+
     for (;;)
     {
-        uint64_t data_length = 0;
+        ChannelRequest from = {};
 
-        const int length = sc_ChannelReceive(channel, static_cast<uint64_t>(PORT_POLL_MS) * 1000, &data_length);
+        const int length = sc_ChannelReceiveFrom(channel, static_cast<uint64_t>(PORT_POLL_MS) * 1000, &from);
 
         //  The kernel power-cycles the controller before the next driver has it.
 
@@ -275,7 +303,11 @@ extern "C" int main(const StartInformation *start)
 
         if (length >= 0)
         {
-            Serve(channel, page, length, data_length, bus, storage);
+            Serve(channel, page, length, from.data_length, clients.Of(channel, from.client), bus, storage);
+        }
+        else if (length == CHANNEL_CLIENT_EXITED)
+        {
+            clients.Forget(from.client);
         }
         else if ((length != CHANNEL_EVENT) && (length != CHANNEL_TIMED_OUT))
         {

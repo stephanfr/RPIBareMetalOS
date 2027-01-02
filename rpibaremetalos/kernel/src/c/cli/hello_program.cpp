@@ -30,13 +30,20 @@ namespace cli::commands
         }
     } // namespace
 
-    HelloProgram::HelloProgram(CLISessionContext &context, minstd::string_view name, uint32_t test_case, uint64_t payload, const GrantTable &grants)
+    ValueResult<task::TaskResultCodes, UUID> ForkTestProgram(const TestProgram &program, unsigned long argument, minstd::string_view task_name)
+    {
+        const minstd::fixed_string<MAX_FILENAME_LENGTH> file(program.file_.data(), program.file_.length());
+        const task::TaskDefinition definition{task_name.data()};
+        task::TaskManager &tasks = task::GetTaskManager();
+
+        return program.IsSigned() ? tasks.ForkProgramTask(file, argument, definition, program.expected_) : tasks.ForkServiceTask(file, argument, definition);
+    }
+
+    HelloProgram::HelloProgram(CLISessionContext &context, const TestProgram &program, uint32_t test_case, uint64_t payload)
         : context_(context),
           report_(ReportOf(test_case))
     {
-        minstd::fixed_string<MAX_FILENAME_LENGTH> binary("hello.bin");
-
-        auto forked = task::GetTaskManager().ForkServiceTask(binary, test_case | (payload << 8), task::TaskDefinition{name.data()}, grants);
+        auto forked = ForkTestProgram(program, test_case | (payload << 8), program.IsSigned() ? program.expected_.name_ : program.file_);
 
         if (!forked.Successful())
         {

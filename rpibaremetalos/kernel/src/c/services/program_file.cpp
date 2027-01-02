@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "services/record_entries.h"
+#include "task/channel_scopes.h"
 #include "task/system_groups.h"
 #include "uapi/program_record.h"
 #include "uapi/user_devices.h"
@@ -54,11 +55,13 @@ namespace
         }
     }
 
-    //  The attributes of a channel that the kernel enforces itself.  No server enforces any yet, so another is refused, as is any on
-    //      a grant of another type.
+    //  The kernel's own attributes go into 'grant'.  A channel's others are for its server, which isn't known here: see ChannelScopes.
 
     Code ReadAttributes(const RecordEntry &entry, ChannelGrant &grant)
     {
+        bool understands = false;
+        bool servers = false;
+
         for (AttributeReader reader(entry.attributes_); !reader.Done();)
         {
             const AttributeReader::Result attribute = reader.Next();
@@ -68,26 +71,37 @@ namespace
                 return Code::MALFORMED;
             }
 
-            if ((entry.type_ != PROGRAM_ENTRY_CHANNEL) || (attribute->value_type_ != PROGRAM_VALUE_NONE))
+            if ((entry.type_ == PROGRAM_ENTRY_SERVE) && (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_UNDERSTANDS)))
+            {
+                if (understands || (attribute->value_type_ != PROGRAM_VALUE_TEXT) || !IsListOfAttributes(attribute->text_))
+                {
+                    return Code::MALFORMED;
+                }
+
+                understands = true;
+                continue;
+            }
+
+            if (entry.type_ != PROGRAM_ENTRY_CHANNEL)
             {
                 return Code::UNKNOWN_ATTRIBUTE;
             }
 
-            if (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_RINGS))
+            if (!IsKernelsAttribute(attribute->name_))
             {
-                grant.rings_ = true;
+                servers = true;
+                continue;
             }
-            else if (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_RESTART_SERVER))
-            {
-                grant.restart_server_ = true;
-            }
-            else
+
+            if (attribute->value_type_ != PROGRAM_VALUE_NONE)
             {
                 return Code::UNKNOWN_ATTRIBUTE;
             }
+
+            (attribute->name_ == string_view(PROGRAM_ATTRIBUTE_RINGS) ? grant.rings_ : grant.restart_server_) = true;
         }
 
-        return Code::SUCCESS;
+        return (grant.rings_ && servers) ? Code::UNKNOWN_ATTRIBUTE : Code::SUCCESS;
     }
 
     //  What the entry asks for, added to 'table'.
@@ -270,6 +284,7 @@ ProgramGrantsResult CheckProgramRecord(byte_view record, const ExpectedProgram &
     ProgramGrants grants = *asked;
     const ProgramLimits &most = expected.most_;
 
+    grants.entries_ = entries.first(entries_size);
     grants.max_heap_ = record.le64(offsetof(ProgramRecord, max_heap_));
 
     if ((grants.max_heap_ % HEAP_PAGE) != 0)
@@ -309,7 +324,7 @@ string_view ToString(ProgramFileResultCodes code)
     case Code::UNKNOWN_GRANT:
         return "asks for a device, a channel or a right this kernel doesn't have";
     case Code::UNKNOWN_ATTRIBUTE:
-        return "limits a grant in a way this kernel doesn't enforce";
+        return "limits a grant in a way that nothing enforces";
     case Code::GRANT_NOT_ALLOWED:
         return "asks for a device, a channel, a right or more heap than this program may have";
     }

@@ -1,8 +1,11 @@
-program cli service version 9
+program cli service version 10
 memory  4 MB
-channel filesystem restart-server
-channel network restart-server
-channel usb restart-server
+channel filesystem restart-server read write path / system-files
+channel filesystem read write path / volume 1                   # the card's other volumes
+channel filesystem read write path / volume 2
+channel filesystem read write path / volume 3
+channel network restart-server connect listen-any udp lookup ping status
+channel usb restart-server list read-blocks write-blocks
 system  power
 system  programs
 system  update

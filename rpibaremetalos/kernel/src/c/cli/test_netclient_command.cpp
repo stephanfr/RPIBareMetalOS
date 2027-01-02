@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//  test netclient: hello.bin, which only the kernel starts with rights of the test's choosing, as a client of the network service,
+//  test netclient: hello.bin as a client of the network service,
 //      and in the service's place as the client of the test NIC's rings.
 
 #include "cli/test_command.h"
@@ -10,6 +10,7 @@
 #include <format>
 
 #include "cli/hello_program.h"
+#include "cli/test_session.h"
 #include "devices/physical_timer.h"
 #include "net/network.h"
 #include "platform/address_space_layout.h"
@@ -29,80 +30,27 @@ namespace cli::commands
         using minimaltcpip::ipv4_address;
         using minstd::chrono::milliseconds;
 
-        constexpr milliseconds POLL(10);
-        constexpr milliseconds SWAP_LIMIT(36000); //  the program manager gives a new process 30 s to load
         constexpr milliseconds CALL_TIMEOUT(2000);
         constexpr uint32_t SERVED_CALLS = 200;
-
-        struct Session
-        {
-            CLISessionContext &context;
-            uint32_t failures;
-
-            bool Check(bool ok, minstd::string_view what)
-            {
-                if (!ok)
-                {
-                    minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
-
-                    context << minstd::format(buffer, "  FAIL: {}\n", what);
-                    failures++;
-                }
-
-                return ok;
-            }
-        };
-
-        template <typename Done>
-        bool Await(Done &&done, milliseconds limit = milliseconds(10000))
-        {
-            const auto deadline = PhysicalTimer::Now() + limit;
-
-            while (PhysicalTimer::Now() < deadline)
-            {
-                if (done())
-                {
-                    return true;
-                }
-
-                task::Task::GetTask().SleepFor(POLL);
-            }
-
-            return done();
-        }
 
         //  hello.bin case 27: a program with sockets.  The first exits with connections open, which the others can only have once
         //      they are closed.
 
         constexpr uint32_t SOCKET_CASE = 27;
-        const GrantTable SOCKETS = GrantTable::Of(ChannelGrant{.channel_ = ChannelId::NETWORK});
 
         void CheckProgram(Session &session)
         {
             constexpr uint32_t LEAVES_THEM_OPEN = 1;
             const uint32_t failures = session.failures;
 
-            session.Check(HelloProgram(session.context, "socket client", SOCKET_CASE, LEAVES_THEM_OPEN, SOCKETS).Finish() == 0, "the first program failed");
-            session.Check(HelloProgram(session.context, "socket client", SOCKET_CASE, LEAVES_THEM_OPEN, SOCKETS).Finish() == 0, "the second program failed");
-            session.Check(HelloProgram(session.context, "socket client", SOCKET_CASE, 0, SOCKETS).Finish() == 0, "the third program failed");
+            session.Check(HelloProgram(session.context, test_programs::SOCKET_CLIENT, SOCKET_CASE, LEAVES_THEM_OPEN).Finish() == 0, "the first program failed");
+            session.Check(HelloProgram(session.context, test_programs::SOCKET_CLIENT, SOCKET_CASE, LEAVES_THEM_OPEN).Finish() == 0, "the second program failed");
+            session.Check(HelloProgram(session.context, test_programs::SOCKET_CLIENT, SOCKET_CASE).Finish() == 0, "the third program failed");
 
             if (session.failures == failures)
             {
                 session.context << "  a program: kept to its share, its stream echoed intact, and what two others left open was closed\n";
             }
-        }
-
-        bool Swap(ProgramId id)
-        {
-            const ProgramStatus before = GetProgramStatus(id);
-            const auto ended = [&]()
-            {
-                const ProgramStatus now = GetProgramStatus(id);
-
-                return now.swaps + now.failed_swaps != before.swaps + before.failed_swaps;
-            };
-
-            return SwapProgram(id) && Await(ended, SWAP_LIMIT) && (GetProgramStatus(id).swaps == before.swaps + 1);
         }
 
         //  It streams on one of its connections, while the others are idle.
@@ -114,7 +62,7 @@ namespace cli::commands
 
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const uint32_t failures = session.failures;
-            const HelloProgram program(session.context, "socket client", SOCKET_CASE, UNTIL_STOPPED, SOCKETS);
+            const HelloProgram program(session.context, test_programs::SOCKET_CLIENT, SOCKET_CASE, UNTIL_STOPPED);
 
             session.Check(program.AwaitReport() == 0, "a program could not connect");
 
@@ -176,9 +124,9 @@ namespace cli::commands
             static constexpr unsigned long EXPECT_BUSY = 0x2;
             static constexpr unsigned long EXPECT_DENIED = 0x4;
 
-            RingClient(Session &session, unsigned long flags, const GrantTable &grants)
+            RingClient(Session &session, unsigned long flags, const TestProgram &program)
                 : session_(session),
-                  program_(session.context, "ring client", CASE, flags, grants)
+                  program_(session.context, program, CASE, flags)
             {
                 session.Check(program_.Started(), "the ring client could not be started");
             }
@@ -250,8 +198,6 @@ namespace cli::commands
             const HelloProgram program_;
         };
 
-        constexpr ChannelGrant NIC_RINGS = {.channel_ = ChannelId::TEST_NIC, .rings_ = true, .restart_server_ = true};
-
         //  An exited client has the rings until it is released.
 
         bool AwaitFreeRings()
@@ -265,8 +211,7 @@ namespace cli::commands
         {
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const uint32_t failures = session.failures;
-            const RingClient client(session, RingClient::SERVES,
-                                    GrantTable::Of(ChannelGrant{.channel_ = ChannelId::TEST_ECHO, .serves_ = true}, NIC_RINGS));
+            const RingClient client(session, RingClient::SERVES, test_programs::RING_SERVER);
             uint32_t answered = 0;
 
             session.Check(client.AwaitReport() == 0, "the serving ring client's first checks failed");
@@ -297,12 +242,9 @@ namespace cli::commands
 
         void CheckRingClient(Session &session)
         {
-            const ChannelGrant echo = {.channel_ = ChannelId::TEST_ECHO, .rings_ = true};       //  a channel without any
-            const GrantTable calls = GrantTable::Of(NIC_RINGS, echo);
-
             minstd::fixed_string<MAX_CLI_COMMAND_LENGTH> buffer;
             const uint32_t failures = session.failures;
-            const RingClient client(session, 0, calls);
+            const RingClient client(session, 0, test_programs::RING_CLIENT);
 
             if (!session.Check(client.AwaitReport() == 0, "the ring client's first checks failed"))
             {
@@ -313,8 +255,8 @@ namespace cli::commands
             session.Check(client.MapsOnlyTheRings(), "the ring client has more of the channel mapped than its rings, or less");
             session.Check(client.Echoes(), "the ring client's echoes stopped");
 
-            RingClient(session, RingClient::EXPECT_BUSY, calls).Stop("a second client was not kept from the rings");
-            RingClient(session, RingClient::EXPECT_DENIED, GrantTable::Of(echo, ChannelGrant{.channel_ = ChannelId::TEST_NIC})).Stop("a client without the right to the rings had them");
+            RingClient(session, RingClient::EXPECT_BUSY, test_programs::RING_CLIENT).Stop("a second client was not kept from the rings");
+            RingClient(session, RingClient::EXPECT_DENIED, test_programs::RING_REFUSED).Stop("a client without the right to the rings had them");
 
             const bool swapped = Swap(ProgramId::TEST_NIC);
             const uint32_t starts = GetProgramStatus(ProgramId::TEST_NIC).starts;

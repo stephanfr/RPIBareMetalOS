@@ -51,6 +51,12 @@
 //      receive returns CHANNEL_CLIENT_EXITED with its id, after its last request: the driver frees what it kept for it.
 //      It may be a client that never called this driver.  Process ids are not reused.
 //
+//  What a client may ask for is in its signed record (program_record.h), and the server enforces it.  sc_ChannelClientGrant(handle,
+//      client, buffer, capacity, &length) gives the client's lines for the channel as its record has them, ProgramRecordEntry after
+//      ProgramRecordEntry, but for the kernel's own attributes.  They never change while the client lives.  CHANNEL_FROM_KERNEL is the
+//      answer for the kernel's own request, which nothing limits, while the driver has it.  For any other answer, refuse the request:
+//      CHANNEL_NO_CLIENT if the client is gone, CHANNEL_TOO_LONG, with the length needed, if the buffer is too small.
+//
 //  A process has a word of pending events, a bit per channel it is a client of: CHANNEL_EVENT_BIT(handle).  A bit is set when
 //      the channel's driver calls sc_ChannelNotify(handle, client), when that driver exits, and at its successor's first
 //      receive.  Events merge, and don't say which it was: the client looks.  sc_EventWait(timeout, &events) returns
@@ -71,7 +77,7 @@
 
 #define CHANNEL_SUCCESS             0
 #define CHANNEL_NOT_FOUND           -1      /* no channel of that name */
-#define CHANNEL_NOT_PERMITTED       -2      /* not granted to the caller */
+#define CHANNEL_NOT_PERMITTED       -2      /* not granted to the caller, or limited in a way the server doesn't understand */
 #define CHANNEL_BUSY                -3      /* another process serves it */
 #define CHANNEL_BAD_ADDRESS         -4
 #define CHANNEL_INVALID_HANDLE      -5      /* not a channel the caller serves, or is a client of */
@@ -90,6 +96,7 @@
 #define CHANNEL_CYCLE               -18     /* serving it would have the caller's requests come back to itself */
 #define CHANNEL_QUIESCE             -19     /* not a failure: from a receive, the driver is to hand over (program_swap.h) */
 #define CHANNEL_NO_CLIENT           -20     /* no such process is a client of the channel */
+#define CHANNEL_FROM_KERNEL         -21     /* not a failure: from sc_ChannelClientGrant, the kernel sent the request */
 
 #define PROGRAM_MAX_CHANNELS        56      /* that one program serves and calls: its handles are below this */
 #define CHANNEL_NAME_LENGTH         32      /* including the terminating NUL */
@@ -117,6 +124,7 @@
 //  For testing the channel calls: `test drivers` sends hello.bin requests on it.  It has a 64 KB data area.
 
 #define CHANNEL_NAME_TEST_ECHO      "test-echo"
+#define TEST_ECHO_SCOPE             "test-scope"    /* an attribute its server understands, and gives no meaning */
 
 #ifndef __ASSEMBLER__
 

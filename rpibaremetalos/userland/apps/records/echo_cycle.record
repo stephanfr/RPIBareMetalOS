@@ -1,0 +1,3 @@
+program echo-cycle driver version 1
+serve   test-echo                # a server that could call itself
+channel test-echo

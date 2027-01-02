@@ -1,0 +1,2 @@
+program socket-client application version 1
+channel network connect
